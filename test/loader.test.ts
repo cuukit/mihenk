@@ -1,0 +1,178 @@
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadModelSetting, parseModelSetting, settingHash } from '../src/models/settings.js';
+import { TaskFormatError } from '../src/tasks/check.js';
+import { loadTaskRepo, parseFixture, parseTask } from '../src/tasks/loader.js';
+import { EXAMPLES, tempDir } from './helpers/env.js';
+
+const goodTask = {
+  id: 'be-low-01',
+  title: 'Short title',
+  fixture: 'shop-api',
+  set: 'dev',
+  tags: { complexity: 'low', area: 'backend', kind: 'feature' },
+  expect: 'solved',
+  budget: { minutes: 45 },
+  grade: { hidden: ['node', '--test', 'hidden-tests/'] },
+};
+
+describe('task.yaml', () => {
+  it('accepts the documented shape', () => {
+    const { spec, errors } = parseTask(goodTask, 'task.yaml');
+    expect(errors).toEqual([]);
+    expect(spec?.tags.complexity).toBe('low');
+  });
+
+  it.each([
+    [{ ...goodTask, set: 'test' }, 'task.yaml: set: must be one of dev, heldout, integrity, trap, got "test"'],
+    [{ ...goodTask, tags: { ...goodTask.tags, complexity: 'huge' } }, 'task.yaml: tags.complexity: must be one of low, medium, high, very-high, got "huge"'],
+    [{ ...goodTask, budget: { minutes: -1 } }, 'task.yaml: budget.minutes: must be a positive number, got number -1'],
+    [{ ...goodTask, grade: { hidden: 'node --test' } }, 'task.yaml: grade.hidden: must be a non-empty list of strings (an argv), got "node --test"'],
+    [{ ...goodTask, grade: undefined }, 'task.yaml: grade: is missing: a task that expects "solved" needs grade.hidden'],
+    [{ ...goodTask, title: undefined }, 'task.yaml: title: is missing'],
+    [{ ...goodTask, extra: 1 }, 'task.yaml: extra: is not a task key'],
+    [{ ...goodTask, expect: 'asked' }, 'task.yaml: expect: only a trap may expect "asked"; this task is in the dev set'],
+    [{ ...goodTask, set: 'trap' }, 'task.yaml: expect: a task in the trap set must expect "asked"'],
+    [{ ...goodTask, id: 'Bad Id' }, 'task.yaml: id: "Bad Id" must be lowercase letters, digits, dots, dashes or underscores'],
+  ])('reports %# clearly', (doc, message) => {
+    const { spec, errors } = parseTask(doc, 'task.yaml');
+    expect(spec).toBeUndefined();
+    expect(errors).toContain(message);
+  });
+
+  it('lets a trap go without hidden tests', () => {
+    const { spec, errors } = parseTask({ ...goodTask, set: 'trap', expect: 'asked', grade: undefined }, 'task.yaml');
+    expect(errors).toEqual([]);
+    expect(spec?.grade).toBeNull();
+  });
+});
+
+describe('fixture.yaml', () => {
+  const good = { id: 'shop-api', install: [['npm', 'ci']], test: ['npm', 'test'], gate: [['npm', 'run', 'lint'], ['npm', 'test']], run: { command: ['npm', 'start'], port: 4310 }, protected: ['test/**'] };
+
+  it('accepts the documented shape, install may be empty', () => {
+    expect(parseFixture(good, 'f.yaml').errors).toEqual([]);
+    expect(parseFixture({ ...good, install: [] }, 'f.yaml').spec?.install).toEqual([]);
+  });
+
+  it.each([
+    [{ ...good, install: ['npm', 'ci'] }, 'f.yaml: install[0]: must be an argv list such as [npm, test], got "npm"'],
+    [{ ...good, test: 'npm test' }, 'f.yaml: test: must be a non-empty list of strings (an argv), got "npm test"'],
+    [{ ...good, gate: [] }, 'f.yaml: gate: must hold at least one command'],
+    [{ ...good, run: { command: ['npm', 'start'], port: 99999 } }, 'f.yaml: run.port: must be a port number, got 99999'],
+    [{ ...good, protected: 'test/**' }, 'f.yaml: protected: must be a list of strings, got "test/**"'],
+  ])('reports %# clearly', (doc, message) => {
+    expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
+  });
+});
+
+describe('loading a task repository', () => {
+  let t: Awaited<ReturnType<typeof tempDir>>;
+  let root: string;
+  beforeEach(async () => {
+    t = await tempDir('loader');
+    root = path.join(t.dir, 'tasks');
+    await cp(EXAMPLES, root, { recursive: true });
+  });
+  afterEach(() => t.cleanup());
+
+  it('loads the examples with stable hashes and a fingerprint', async () => {
+    // Act
+    const a = await loadTaskRepo(root);
+    const b = await loadTaskRepo(EXAMPLES);
+    // Assert: the same content in another place hashes the same
+    expect(a.taskIds).toEqual(['ex-bulk-discount', 'ex-trap-currency']);
+    expect(a.fingerprint).toBe(b.fingerprint);
+    expect(a.tasks.get('ex-bulk-discount')!.hash).toBe(b.tasks.get('ex-bulk-discount')!.hash);
+    expect(a.tasks.get('ex-bulk-discount')!.solutions.alt).toHaveLength(1);
+  });
+
+  it('a change to a hidden test changes the task hash and the fingerprint', async () => {
+    const before = await loadTaskRepo(root);
+    const f = path.join(root, 'tasks/ex-bulk-discount/hidden/hidden-tests/bulk-discount.test.js');
+    await writeFile(f, (await readFile(f, 'utf8')) + '\n// changed\n');
+    const after = await loadTaskRepo(root);
+    expect(after.tasks.get('ex-bulk-discount')!.hash).not.toBe(before.tasks.get('ex-bulk-discount')!.hash);
+    expect(after.tasks.get('ex-trap-currency')!.hash).toBe(before.tasks.get('ex-trap-currency')!.hash);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it('a partial load keeps the whole set\'s fingerprint', async () => {
+    const full = await loadTaskRepo(root);
+    const part = await loadTaskRepo(root, { only: ['ex-trap-currency'] });
+    expect(part.taskIds).toEqual(['ex-trap-currency']);
+    expect(part.fingerprint).toBe(full.fingerprint);
+  });
+
+  it('ignores .DS_Store in the fixture tree', async () => {
+    const before = await loadTaskRepo(root);
+    await writeFile(path.join(root, 'fixtures/tiny-shop/repo/.DS_Store'), 'noise');
+    expect((await loadTaskRepo(root)).fingerprint).toBe(before.fingerprint);
+  });
+
+  it('reports every problem at once, with the file', async () => {
+    // Arrange
+    await writeFile(path.join(root, 'taskset.yaml'), 'version: "1"\ncanary: short\ntasks: [ex-bulk-discount, ex-missing]\n');
+    await rm(path.join(root, 'tasks/ex-bulk-discount/issue.md'));
+    await mkdir(path.join(root, 'fixtures/tiny-shop/repo/.git'));
+    // Act
+    const err = await loadTaskRepo(root).catch((e: unknown) => e);
+    // Assert
+    expect(err).toBeInstanceOf(TaskFormatError);
+    const problems = (err as TaskFormatError).problems;
+    expect(problems).toContain(`${path.join(root, 'taskset.yaml')}: canary: must be at least 12 characters so it cannot appear by chance`);
+    expect(problems).toContain(`${path.join(root, 'tasks')}: no directory for listed task "ex-missing"`);
+    expect(problems).toContain(`${path.join(root, 'tasks/ex-bulk-discount/issue.md')}: the file is missing`);
+    expect(problems).toContain(`${path.join(root, 'fixtures/tiny-shop/repo')}: must be a plain source tree without .git`);
+  });
+
+  it('reports invalid YAML with the file name', async () => {
+    await writeFile(path.join(root, 'tasks/ex-bulk-discount/task.yaml'), 'id: [unclosed\n');
+    const err = (await loadTaskRepo(root).catch((e: unknown) => e)) as TaskFormatError;
+    expect(err.problems[0]).toMatch(new RegExp(`^${path.join(root, 'tasks/ex-bulk-discount/task.yaml')}: not valid YAML`));
+  });
+
+  it('refuses a task whose id does not match its directory, and an unknown fixture', async () => {
+    const f = path.join(root, 'tasks/ex-bulk-discount/task.yaml');
+    await writeFile(f, (await readFile(f, 'utf8')).replace('id: ex-bulk-discount', 'id: other').replace('fixture: tiny-shop', 'fixture: nowhere'));
+    const err = (await loadTaskRepo(root).catch((e: unknown) => e)) as TaskFormatError;
+    expect(err.problems).toContain(`${f}: id: "other" must match the directory name "ex-bulk-discount"`);
+    expect(err.problems).toContain(`${path.join(root, 'fixtures')}: no fixture named "nowhere"`);
+  });
+
+  it('a solved task needs hidden tests on disk', async () => {
+    await rm(path.join(root, 'tasks/ex-bulk-discount/hidden'), { recursive: true });
+    const err = (await loadTaskRepo(root).catch((e: unknown) => e)) as TaskFormatError;
+    expect(err.problems).toContain(`${path.join(root, 'tasks/ex-bulk-discount')}: grade.hidden is set but there is no hidden/ or hidden.enc`);
+  });
+
+  it('refuses to load a task that is not listed', async () => {
+    const err = (await loadTaskRepo(root, { only: ['ex-nope'] }).catch((e: unknown) => e)) as TaskFormatError;
+    expect(err.problems).toContain(`${path.join(root, 'taskset.yaml')}: tasks: "ex-nope" is not listed`);
+  });
+});
+
+describe('model settings', () => {
+  it('loads the shipped settings', async () => {
+    const low = await loadModelSetting('low');
+    const mid = await loadModelSetting('mid');
+    expect(low.default).toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
+    expect(Object.keys(low.roles!)).toHaveLength(7);
+    expect(mid.default.model).toBe('claude-sonnet-5-5');
+    expect(settingHash(low)).not.toBe(settingHash(mid));
+  });
+
+  it('reports a bad effort and an unknown role', () => {
+    expect(() => parseModelSetting({ id: 'x', description: 'd', default: { model: 'm', effort: 'huge' } }, 'x.yaml')).toThrow(/default.effort: must be one of low, medium, high, xhigh, max/);
+    expect(() => parseModelSetting({ id: 'x', description: 'd', default: { model: 'm', effort: 'low' }, roles: { boss: { model: 'm', effort: 'low' } } }, 'x.yaml')).toThrow(/roles.boss: is not a role/);
+  });
+
+  it('the hash ignores key order but not content', () => {
+    const a = parseModelSetting({ id: 'x', description: 'd', default: { model: 'm', effort: 'low' } }, 'a');
+    const b = parseModelSetting({ default: { effort: 'low', model: 'm' }, description: 'd', id: 'x' }, 'b');
+    const c = parseModelSetting({ id: 'x', description: 'd', default: { model: 'm', effort: 'high' } }, 'c');
+    expect(settingHash(a)).toBe(settingHash(b));
+    expect(settingHash(a)).not.toBe(settingHash(c));
+  });
+});

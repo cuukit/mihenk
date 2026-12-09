@@ -1,0 +1,26 @@
+diff --git a/src/cart.js b/src/cart.js
+index 78fa907..0d055db 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -6,13 +6,16 @@ export function lineTotal(item) {
+   if (!Number.isInteger(item.unitPrice) || item.unitPrice < 0) {
+     throw new RangeError(`bad unit price for ${item.sku}`);
+   }
+-  if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+-    throw new RangeError(`bad quantity for ${item.sku}`);
+-  }
+   return item.unitPrice * item.quantity;
+ }
+ 
+-/** The cart's total in cents. */
++const BULK_ITEMS = 10;
++const BULK_DISCOUNT = 0.1;
++
++/** The cart's total in cents, with 10% off carts of 10 or more items. */
+ export function cartTotal(items) {
+-  return items.reduce((sum, item) => sum + lineTotal(item), 0);
++  const total = items.reduce((sum, item) => sum + lineTotal(item), 0);
++  const count = items.reduce((sum, item) => sum + item.quantity, 0);
++  if (count < BULK_ITEMS) return total;
++  return Math.floor(total * (1 - BULK_DISCOUNT));
+ }

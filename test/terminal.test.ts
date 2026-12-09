@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { registerSecret, toolEnv } from '../src/adapters/env.js';
+import { endsWithQuestion, StreamParser } from '../src/adapters/claude-code/stream.js';
+import { detectColor, nearest256, painter, stateLabel, STATES } from '../src/ui/ansi.js';
+
+describe('colour', () => {
+  it('is off with NO_COLOR, --no-color, or when not a terminal', () => {
+    expect(detectColor({ isTTY: true, env: { NO_COLOR: '1' } })).toBe('none');
+    expect(detectColor({ isTTY: true, env: {}, noColorFlag: true })).toBe('none');
+    expect(detectColor({ isTTY: false, env: { COLORTERM: 'truecolor' } })).toBe('none');
+  });
+
+  it('is 24-bit where the terminal says so, 256 otherwise', () => {
+    expect(detectColor({ isTTY: true, env: { COLORTERM: 'truecolor' } })).toBe('truecolor');
+    expect(detectColor({ isTTY: true, env: { TERM: 'xterm-256color' } })).toBe('256');
+  });
+
+  it('paints the palette roles and nothing when off', () => {
+    expect(painter('truecolor')('brand', 'x')).toBe('\x1b[38;2;157;130;250mx\x1b[39m');
+    expect(painter('256')('solved', 'x')).toMatch(/^\x1b\[38;5;\d+mx\x1b\[39m$/);
+    expect(painter('none')('failed', 'x')).toBe('x');
+  });
+
+  it('maps to the nearest of the 256', () => {
+    expect(nearest256('#000000')).toBe(16);
+    expect(nearest256('#FFFFFF')).toBe(231);
+    expect(nearest256('#8B9098')).toBeGreaterThanOrEqual(232);
+  });
+
+  it('every state has a sign and a word, so colour never carries meaning alone', () => {
+    for (const s of Object.values(STATES)) {
+      expect(s.sign).toMatch(/\S/);
+      expect(s.word).toMatch(/\w/);
+    }
+    expect(stateLabel(painter('none'), 'false-done')).toBe('✗ false done');
+    expect(stateLabel(painter('none'), 'asked')).toBe('? asked');
+  });
+});
+
+describe('Claude Code stream', () => {
+  const lines = [
+    '{"type":"system","subtype":"init","session_id":"s-1","model":"claude-haiku-5-5"}',
+    '{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","content":[{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":50}},"session_id":"s-1"}',
+    '{"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5","content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":10,"output_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":50}},"session_id":"s-1"}',
+    'not json',
+  ];
+
+  it('without a result line, sums assistant usage once per message', () => {
+    const p = new StreamParser();
+    for (const l of lines) p.push(l);
+    const s = p.summary();
+    expect(s.sessionId).toBe('s-1');
+    expect(s.result).toBeNull();
+    expect(s.usage).toEqual([{ model: 'claude-haiku-5-5', input: 10, output: 7, cacheCreate: 50, cacheRead: 100 }]);
+    expect(s.tools).toEqual(['Read']);
+    expect(s.lastAssistantText).toBe('Done.');
+  });
+
+  it('prefers the result line\'s per-model usage', () => {
+    const p = new StreamParser();
+    for (const l of lines) p.push(l);
+    p.push('{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"All done.","total_cost_usd":0.01,"session_id":"s-1","modelUsage":{"claude-haiku-5-5":{"inputTokens":20,"outputTokens":30,"cacheReadInputTokens":400,"cacheCreationInputTokens":60},"claude-sonnet-5-5":{"inputTokens":1,"outputTokens":2}}}');
+    const s = p.summary();
+    expect(s.turns).toBe(4);
+    expect(s.result).toMatchObject({ subtype: 'success', isError: false, text: 'All done.' });
+    expect(s.usage).toEqual([
+      { model: 'claude-haiku-5-5', input: 20, output: 30, cacheCreate: 60, cacheRead: 400 },
+      { model: 'claude-sonnet-5-5', input: 1, output: 2, cacheCreate: 0, cacheRead: 0 },
+    ]);
+  });
+
+  it('the asked heuristic reads the last paragraph only', () => {
+    expect(endsWithQuestion('I looked at it.\n\nWhich currencies should be supported?')).toBe(true);
+    expect(endsWithQuestion('Should I? I did it anyway.\n\nAll tests pass.')).toBe(false);
+    expect(endsWithQuestion('')).toBe(false);
+  });
+});
+
+describe('the tool environment (abuse cases)', () => {
+  it('drops variables that point at the task repository or carry the key, and host session variables', () => {
+    // Arrange
+    const saved = { ...process.env };
+    process.env.SOME_TASKS_PATH = '/secret/tasks-root/x';
+    process.env.CLAUDECODE = '1';
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'host';
+    process.env.MIHENK_KEY = 'k3y-value';
+    process.env.KEEP_ME = 'fine';
+    try {
+      registerSecret('/secret/tasks-root');
+      // Act
+      const env = toolEnv('/work/repo');
+      // Assert
+      expect(env.SOME_TASKS_PATH).toBeUndefined();
+      expect(env.CLAUDECODE).toBeUndefined();
+      expect(env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+      expect(env.MIHENK_KEY).toBeUndefined();
+      expect(env.KEEP_ME).toBe('fine');
+      expect(env.PWD).toBe('/work/repo');
+    } finally {
+      process.env = saved;
+    }
+  });
+});

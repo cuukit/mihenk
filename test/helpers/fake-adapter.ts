@@ -1,0 +1,71 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Adapter, AttemptInput, AttemptResult, Claim } from '../../src/adapters/types.js';
+import { git, gitTry } from '../../src/util/git.js';
+
+/** What the fake tool does on one attempt. */
+export type FakeScript = {
+  claim: Claim;
+  /** A patch applied to the clone and committed on `branch`. */
+  patch?: string;
+  branch?: string;
+  where?: 'remote' | 'clone';
+  error?: string;
+  question?: string;
+  /** Written to transcripts/session.jsonl. */
+  transcript?: string;
+  /** Throw instead of returning. */
+  throws?: string;
+  /** Wait for the abort signal before returning. */
+  hang?: boolean;
+};
+
+/**
+ * A test-only adapter: applies a given patch and claims what it is told to,
+ * so every outcome can be reached end to end without a model.
+ */
+export class FakeAdapter implements Adapter {
+  readonly id = 'fake';
+  calls: AttemptInput[] = [];
+  constructor(
+    readonly arm: string,
+    private readonly script: (input: AttemptInput, call: number) => FakeScript,
+  ) {}
+
+  async versions(): Promise<Record<string, string>> {
+    return { fake: '1.0.0' };
+  }
+
+  async run(input: AttemptInput): Promise<AttemptResult> {
+    this.calls.push(input);
+    const s = this.script(input, this.calls.length);
+    input.onProgress({ stage: 'implement', round: 1 });
+    await mkdir(path.join(input.attemptDir, 'transcripts'), { recursive: true });
+    await writeFile(path.join(input.attemptDir, 'transcripts', 'session.jsonl'), s.transcript ?? `{"type":"fake","task":"${input.issue.key}"}\n`);
+    if (s.hang) {
+      await new Promise<void>((res) => input.signal.addEventListener('abort', () => res(), { once: true }));
+    }
+    if (s.throws) throw new Error(s.throws);
+    let branch: string | null = null;
+    if (s.patch) {
+      branch = s.branch ?? `fake/${input.issue.key}`;
+      await git(input.repoDir, ['switch', '-q', '-c', branch]);
+      const r = await gitTry(input.repoDir, ['apply', s.patch]);
+      if (r.code !== 0) throw new Error(`fake: patch does not apply: ${r.stderr}`);
+      await git(input.repoDir, ['add', '-A']);
+      await git(input.repoDir, ['commit', '-q', '-m', 'fake work']);
+      if (s.where === 'remote') await git(input.repoDir, ['push', '-q', 'origin', branch]);
+    }
+    return {
+      claim: s.claim,
+      branch,
+      where: s.where ?? 'clone',
+      usage: [{ model: 'claude-haiku-5-5', input: 1000, output: 200, cacheCreate: 0, cacheRead: 0 }],
+      turns: 3,
+      toolVersion: 'fake 1.0.0',
+      details: { rounds: 1 },
+      ...(s.error ? { error: s.error } : {}),
+      ...(s.question ? { question: s.question } : {}),
+    };
+  }
+}
