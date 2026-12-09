@@ -100,10 +100,11 @@ export class ClaudeCodeAdapter implements Adapter {
     };
 
     let usage: ModelUsage[] = [];
+    const cacheCreate1h: Record<string, number> = {};
     let turns = 0;
     let rounds = 0;
     let reportedCost = 0;
-    const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices) : null);
+    const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices, cacheCreate1h) : null);
 
     const call = async (text: string, stage: string): Promise<CallOutcome> => {
       rounds++;
@@ -143,6 +144,7 @@ export class ClaudeCodeAdapter implements Adapter {
       await new Promise<void>((res) => out.end(res));
       const summary = parser.summary();
       usage = addUsage(usage, summary.usage);
+      for (const [m, v] of Object.entries(summary.cacheCreate1h)) cacheCreate1h[m] = (cacheCreate1h[m] ?? 0) + v;
       turns += summary.turns ?? 0;
       reportedCost += summary.result?.reportedCostUsd ?? 0;
       return { exec: r, summary };
@@ -189,6 +191,7 @@ export class ClaudeCodeAdapter implements Adapter {
     const details: Record<string, unknown> = {
       sessionId,
       rounds,
+      cacheCreate1h,
       reviewClean,
       reportedCostUsd: reportedCost,
       sessionTranscripts: copied.length,

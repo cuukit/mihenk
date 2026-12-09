@@ -10,6 +10,8 @@ export type StreamSummary = {
   sessionId: string | null;
   model: string | null;
   usage: ModelUsage[];
+  /** Per model, the cache writes with a one-hour lifetime (Claude Code's default). */
+  cacheCreate1h: Record<string, number>;
   turns: number | null;
   result: {
     subtype: string;
@@ -72,6 +74,7 @@ export class StreamParser {
   summary(): StreamSummary {
     const r = this.resultLine;
     let usage: ModelUsage[] = [];
+    const cacheCreate1h: Record<string, number> = {};
     const mu = r?.modelUsage;
     if (mu && typeof mu === 'object' && Object.keys(mu).length) {
       usage = Object.entries(mu as Record<string, Json>).map(([model, u]) => ({
@@ -81,6 +84,9 @@ export class StreamParser {
         cacheCreate: n(u.cacheCreationInputTokens),
         cacheRead: n(u.cacheReadInputTokens),
       }));
+      for (const [model, u] of Object.entries(mu as Record<string, Json>)) {
+        if (n(u.cacheCreationEphemeral1hInputTokens)) cacheCreate1h[model] = n(u.cacheCreationEphemeral1hInputTokens);
+      }
     } else {
       const by = new Map<string, ModelUsage>();
       for (const { model, usage: u } of this.byMessage.values()) {
@@ -90,6 +96,8 @@ export class StreamParser {
         cur.cacheCreate += n(u.cache_creation_input_tokens);
         cur.cacheRead += n(u.cache_read_input_tokens);
         by.set(model, cur);
+        const cc = u.cache_creation as Json | undefined;
+        if (cc && n(cc.ephemeral_1h_input_tokens)) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + n(cc.ephemeral_1h_input_tokens);
       }
       usage = [...by.values()];
     }
@@ -97,6 +105,7 @@ export class StreamParser {
       sessionId: this.sessionId,
       model: this.model,
       usage,
+      cacheCreate1h,
       turns: r && typeof r.num_turns === 'number' ? r.num_turns : null,
       result: r
         ? {

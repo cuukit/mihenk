@@ -116,6 +116,14 @@ describe('cost', () => {
     expect(costOf([{ model: 'partial', input: 1, output: 1, cacheCreate: 0, cacheRead: 0 }], prices)).toBeCloseTo(11e-6);
   });
 
+  it('prices one-hour cache writes at their own rate, and unknown if that rate is missing', () => {
+    const t: PriceTable = { m: { input: 1, output: 10, cacheWrite: 1.25, cacheWrite1h: 2, cacheRead: 0.1 } };
+    const u = [{ model: 'm', input: 0, output: 0, cacheCreate: 1_000_000, cacheRead: 0 }];
+    expect(costOf(u, t, { m: 400_000 })).toBeCloseTo(0.6 * 1.25 + 0.4 * 2);
+    expect(costOf(u, t, { m: 9_000_000 })).toBeCloseTo(2);
+    expect(costOf(u, prices, { m: 1 })).toBeNull();
+  });
+
   it('prices a model reported with a context suffix by its base id', () => {
     expect(costOf([{ model: 'm[1m]', input: 1_000_000, output: 0, cacheCreate: 0, cacheRead: 0 }], prices)).toBe(1);
   });

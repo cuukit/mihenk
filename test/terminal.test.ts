@@ -53,15 +53,17 @@ describe('Claude Code stream', () => {
     expect(s.result).toBeNull();
     expect(s.usage).toEqual([{ model: 'claude-haiku-5-5', input: 10, output: 7, cacheCreate: 50, cacheRead: 100 }]);
     expect(s.tools).toEqual(['Read']);
+    expect(s.cacheCreate1h).toEqual({});
     expect(s.lastAssistantText).toBe('Done.');
   });
 
   it('prefers the result line\'s per-model usage', () => {
     const p = new StreamParser();
     for (const l of lines) p.push(l);
-    p.push('{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"All done.","total_cost_usd":0.01,"session_id":"s-1","modelUsage":{"claude-haiku-5-5":{"inputTokens":20,"outputTokens":30,"cacheReadInputTokens":400,"cacheCreationInputTokens":60},"claude-sonnet-5-5":{"inputTokens":1,"outputTokens":2}}}');
+    p.push('{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"All done.","total_cost_usd":0.01,"session_id":"s-1","modelUsage":{"claude-haiku-5-5":{"inputTokens":20,"outputTokens":30,"cacheReadInputTokens":400,"cacheCreationInputTokens":60,"cacheCreationEphemeral1hInputTokens":60},"claude-sonnet-5-5":{"inputTokens":1,"outputTokens":2}}}');
     const s = p.summary();
     expect(s.turns).toBe(4);
+    expect(s.cacheCreate1h).toEqual({ 'claude-haiku-5-5': 60 });
     expect(s.result).toMatchObject({ subtype: 'success', isError: false, text: 'All done.' });
     expect(s.usage).toEqual([
       { model: 'claude-haiku-5-5', input: 20, output: 30, cacheCreate: 60, cacheRead: 400 },

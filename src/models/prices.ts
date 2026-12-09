@@ -5,7 +5,7 @@ import type { ModelUsage } from '../adapters/types.js';
 import { packageDir } from './settings.js';
 
 /** USD per million tokens. A missing field is an unknown price, never zero. */
-export type Price = { input?: number; output?: number; cacheWrite?: number; cacheRead?: number };
+export type Price = { input?: number; output?: number; cacheWrite?: number; cacheWrite1h?: number; cacheRead?: number };
 export type PriceTable = Record<string, Price>;
 
 export async function loadPrices(file = path.join(packageDir(), 'models', 'prices.yaml')): Promise<PriceTable> {
@@ -13,7 +13,7 @@ export async function loadPrices(file = path.join(packageDir(), 'models', 'price
   const out: PriceTable = {};
   for (const [model, p] of Object.entries(doc?.models ?? {})) {
     const num = (k: string) => (typeof p[k] === 'number' ? (p[k] as number) : undefined);
-    out[model] = { input: num('input'), output: num('output'), cacheWrite: num('cache_write'), cacheRead: num('cache_read') };
+    out[model] = { input: num('input'), output: num('output'), cacheWrite: num('cache_write'), cacheWrite1h: num('cache_write_1h'), cacheRead: num('cache_read') };
   }
   return out;
 }
@@ -24,17 +24,32 @@ function lookup(table: PriceTable, model: string): Price | undefined {
 }
 
 /**
+ * Cache writes with a one-hour lifetime, per model: the part of `cacheCreate`
+ * priced at the one-hour rate. An adapter reports it in
+ * `details.cacheCreate1h` (ModelUsage has a single cache-write count).
+ */
+export type OneHourWrites = Record<string, number>;
+
+export function oneHourWrites(details: Record<string, unknown> | undefined): OneHourWrites {
+  const v = details?.cacheCreate1h;
+  if (!v || typeof v !== 'object') return {};
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, n]) => typeof n === 'number')) as OneHourWrites;
+}
+
+/**
  * Cost from token counts at list price. `null` when any token kind that was
  * used has no known price: an unknown cost is shown as unknown, not guessed.
  */
-export function costOf(usage: ModelUsage[], table: PriceTable): number | null {
+export function costOf(usage: ModelUsage[], table: PriceTable, oneHour: OneHourWrites = {}): number | null {
   let usd = 0;
   for (const u of usage) {
     const p = lookup(table, u.model);
+    const long = Math.min(u.cacheCreate, oneHour[u.model] ?? 0);
     const parts: [number, number | undefined][] = [
       [u.input, p?.input],
       [u.output, p?.output],
-      [u.cacheCreate, p?.cacheWrite],
+      [u.cacheCreate - long, p?.cacheWrite],
+      [long, p?.cacheWrite1h],
       [u.cacheRead, p?.cacheRead],
     ];
     for (const [tokens, price] of parts) {

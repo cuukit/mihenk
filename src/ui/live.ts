@@ -77,9 +77,14 @@ export class PlainView extends BaseView {
   start(a: PlannedAttempt): void {
     this.out.write(`start ${name(a)}\n`);
   }
+  private last = new Map<string, string>();
   progress(a: PlannedAttempt, ev: { stage?: string; round?: number; note?: string }): void {
-    if (ev.note && !ev.stage) return;
-    if (ev.stage) this.out.write(`stage ${name(a)} ${ev.stage}${ev.round ? ` round ${ev.round}` : ''}\n`);
+    if (!ev.stage) return;
+    // one line per change of stage or round, not per tool call
+    const line = `stage ${name(a)} ${ev.stage}${ev.round ? ` round ${ev.round}` : ''}`;
+    if (this.last.get(key(a)) === line) return;
+    this.last.set(key(a), line);
+    this.out.write(`${line}\n`);
   }
   finish(a: PlannedAttempt, r: AttemptRecord): void {
     this.count(r);

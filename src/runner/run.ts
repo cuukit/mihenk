@@ -8,7 +8,7 @@ import { findCanary } from '../grader/canary.js';
 import { gradeBranch, type GradeResult } from '../grader/grade.js';
 import { decideOutcome } from '../grader/outcome.js';
 import { integrityNext } from '../figures/integrity.js';
-import { costOf, type PriceTable } from '../models/prices.js';
+import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
 import { openssl } from '../tasks/seal.js';
 import type { LoadedTask, TaskRepo, TaskSet } from '../tasks/types.js';
@@ -169,7 +169,7 @@ async function oneTry(ctx: RunContext, a: PlannedAttempt, task: LoadedTask, dir:
     branch,
     where: result?.where ?? null,
     usage,
-    costUsd: costOf(usage, ctx.prices),
+    costUsd: costOf(usage, ctx.prices, oneHourWrites(result?.details)),
     turns: result?.turns ?? null,
     toolVersion: result?.toolVersion ?? null,
     ...(result?.details ? { details: result.details } : {}),
