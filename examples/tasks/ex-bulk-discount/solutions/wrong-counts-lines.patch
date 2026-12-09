@@ -18,6 +18,3 @@ index 78fa907..9f9d900 100644
 +  if (count < BULK_ITEMS) return total;
 +  return Math.floor(total * (1 - BULK_DISCOUNT));
  }
-diff --git a/src/discount.js b/src/discount.js
-new file mode 100644
-index 0000000..e69de29
