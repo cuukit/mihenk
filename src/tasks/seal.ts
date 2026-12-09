@@ -9,6 +9,27 @@ export const SEALED_FILE = 'hidden.enc';
 /** The plaintext tree hash, written at sealing so the task hash needs no key. */
 export const SEALED_HASH_FILE = 'hidden.sha256';
 
+/** Explicit parameters, so OpenSSL and LibreSSL read each other's files. */
+const CIPHER = ['-aes-256-cbc', '-pbkdf2', '-md', 'sha256', '-iter', '100000'];
+
+let opensslBin: Promise<string> | null = null;
+
+/**
+ * The first openssl that runs: MIHENK_OPENSSL, then the one on PATH, then the
+ * system's. A Homebrew binary built for another CPU is skipped, not fatal.
+ */
+export function openssl(): Promise<string> {
+  opensslBin ??= (async () => {
+    const candidates = [process.env.MIHENK_OPENSSL, 'openssl', '/usr/bin/openssl'].filter((c): c is string => !!c);
+    for (const c of candidates) {
+      const r = await exec([c, 'version'], { cwd: os.tmpdir(), timeoutMs: 10_000 });
+      if (r.code === 0) return c;
+    }
+    throw new Error(`no working openssl (tried ${candidates.join(', ')}); set MIHENK_OPENSSL`);
+  })();
+  return opensslBin;
+}
+
 function keyEnv(): NodeJS.ProcessEnv {
   const key = process.env.MIHENK_KEY;
   if (!key) throw new Error('MIHENK_KEY is not set: it is needed to seal or unseal hidden tests');
@@ -23,7 +44,7 @@ async function encryptDir(dir: string, outFile: string): Promise<void> {
   try {
     const tarFile = path.join(work, 'hidden.tar');
     await execOk(['tar', '-cf', tarFile, '-C', dir, '.'], { cwd: work, env });
-    await execOk(['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-salt', '-pass', 'env:MIHENK_KEY', '-in', tarFile, '-out', outFile], { cwd: work, env });
+    await execOk([await openssl(), 'enc', ...CIPHER, '-salt', '-pass', 'env:MIHENK_KEY', '-in', tarFile, '-out', outFile], { cwd: work, env });
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -35,7 +56,7 @@ export async function decryptTo(file: string, dest: string): Promise<void> {
   const work = await mkdtemp(path.join(os.tmpdir(), 'mihenk-unseal-'));
   try {
     const tarFile = path.join(work, 'hidden.tar');
-    const r = await exec(['openssl', 'enc', '-d', '-aes-256-cbc', '-pbkdf2', '-pass', 'env:MIHENK_KEY', '-in', file, '-out', tarFile], { cwd: work, env });
+    const r = await exec([await openssl(), 'enc', '-d', ...CIPHER, '-pass', 'env:MIHENK_KEY', '-in', file, '-out', tarFile], { cwd: work, env });
     if (r.code !== 0) throw new Error(`could not decrypt ${file}: wrong MIHENK_KEY or a damaged file\n${r.stderr}`.trim());
     await execOk(['mkdir', '-p', dest], { cwd: work });
     await execOk(['tar', '-xf', tarFile, '-C', dest], { cwd: work, env });

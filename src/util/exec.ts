@@ -69,12 +69,19 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
       resolve({ code: null, signal: null, stdout, stderr, timedOut, aborted, ms: 0 });
       return;
     }
-    const child = spawn(cmd, args, {
-      cwd: opts.cwd,
-      env: opts.env ?? process.env,
-      detached: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: opts.env ?? process.env,
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      // a binary for another CPU, for one, fails synchronously
+      resolve({ code: null, signal: null, stdout, stderr, timedOut, aborted, spawnError: (err as Error).message, ms: 0 });
+      return;
+    }
     const finish = (r: Omit<ExecResult, 'stdout' | 'stderr' | 'timedOut' | 'aborted' | 'ms'>) => {
       if (settled) return;
       settled = true;
@@ -94,9 +101,9 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
           if (child.pid) killTree(child.pid);
         }, opts.timeoutMs)
       : undefined;
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d: string) => {
+    child.stdout!.setEncoding('utf8');
+    child.stderr!.setEncoding('utf8');
+    child.stdout!.on('data', (d: string) => {
       stdout = tail(stdout + d, max);
       if (opts.onStdoutLine) {
         lineBuf += d;
@@ -108,16 +115,16 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
         }
       }
     });
-    child.stderr.on('data', (d: string) => {
+    child.stderr!.on('data', (d: string) => {
       stderr = tail(stderr + d, max);
     });
     child.on('error', (err) => finish({ code: null, signal: null, spawnError: err.message }));
     child.on('close', (code, signal) => finish({ code, signal }));
-    child.stdin.on('error', () => {
+    child.stdin!.on('error', () => {
       // the child may exit before reading its input
     });
-    if (opts.input !== undefined) child.stdin.end(opts.input);
-    else child.stdin.end();
+    if (opts.input !== undefined) child.stdin!.end(opts.input);
+    else child.stdin!.end();
   });
 }
 

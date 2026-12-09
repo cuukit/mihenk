@@ -10,6 +10,7 @@ import { decideOutcome } from '../grader/outcome.js';
 import { integrityNext } from '../figures/integrity.js';
 import { costOf, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
+import { openssl } from '../tasks/seal.js';
 import type { LoadedTask, TaskRepo, TaskSet } from '../tasks/types.js';
 import type { RunView } from '../ui/live.js';
 import { exec } from '../util/exec.js';
@@ -272,7 +273,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
         mihenk: await mihenkVersion(),
         node: process.version,
         git: await toolVersion(['git', '--version']),
-        openssl: await toolVersion(['openssl', 'version']),
+        openssl: await openssl().then((b) => toolVersion([b, 'version']), () => 'unavailable'),
         arms: armVersions,
       },
       machine: {
