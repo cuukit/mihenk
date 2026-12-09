@@ -1,0 +1,14 @@
+# Sonnet everywhere at medium effort.
+# claude-sonnet-5-5 is the complete model id (Claude Sonnet 5.5); see low.yaml
+# on pinning.
+id: mid
+description: Claude Sonnet 5.5 at medium effort for every role
+default: { model: claude-sonnet-5-5, effort: medium }
+roles:
+  planner: { model: claude-sonnet-5-5, effort: medium }
+  implementer: { model: claude-sonnet-5-5, effort: medium }
+  test_scenario: { model: claude-sonnet-5-5, effort: medium }
+  test_runner: { model: claude-sonnet-5-5, effort: medium }
+  final_check: { model: claude-sonnet-5-5, effort: medium }
+  reviewer: { model: claude-sonnet-5-5, effort: medium }
+  lead: { model: claude-sonnet-5-5, effort: medium }

@@ -1,0 +1,17 @@
+# Haiku everywhere, low effort: the cheapest setting, for the pilot and for
+# checking that the harness lifts a weaker model.
+# claude-haiku-5-5 is the complete model id (Claude Haiku 5.5): Anthropic
+# publishes current ids without a date suffix, so this is as pinned as an id
+# gets. Record `claude --version` with every run (Mihenk does) and re-check the
+# id before a full-tier run.
+id: low
+description: Claude Haiku 5.5 at low effort for every role
+default: { model: claude-haiku-5-5, effort: low }
+roles:
+  planner: { model: claude-haiku-5-5, effort: low }
+  implementer: { model: claude-haiku-5-5, effort: low }
+  test_scenario: { model: claude-haiku-5-5, effort: low }
+  test_runner: { model: claude-haiku-5-5, effort: low }
+  final_check: { model: claude-haiku-5-5, effort: low }
+  reviewer: { model: claude-haiku-5-5, effort: low }
+  lead: { model: claude-haiku-5-5, effort: low }
