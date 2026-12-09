@@ -92,6 +92,15 @@ export async function usageOfDir(dir: string): Promise<TranscriptUsage & { files
   return { ...c.summary(), files: files.length };
 }
 
+/** Whether any file lies below `dir`. */
+async function holdsFiles(dir: string): Promise<boolean> {
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    if (!e.isDirectory()) return true;
+    if (await holdsFiles(path.join(dir, e.name))) return true;
+  }
+  return false;
+}
+
 /** The working directories a transcript folder's lines name. */
 async function cwdsOf(dir: string): Promise<Set<string>> {
   const out = new Set<string>();
@@ -134,7 +143,7 @@ export async function attemptProjectDirs(projectsDir: string, roots: readonly st
     if (!(await stat(dir).then((s) => s.isDirectory(), () => false))) continue;
     const cwds = [...(await cwdsOf(dir))].sort();
     const entry = { name, dir, cwds };
-    if (cwds.length > 0 && cwds.every((c) => isUnderAny(c, roots))) matched.push(entry);
+    if (cwds.length > 0 ? cwds.every((c) => isUnderAny(c, roots)) : !(await holdsFiles(dir))) matched.push(entry);
     else refused.push(entry);
   }
   return { matched, refused };

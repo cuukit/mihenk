@@ -108,6 +108,20 @@ describe("the attempt's transcript folders", () => {
     expect(refused.map((r) => r.name)).toEqual(['-a-run1-x']);
   });
 
+  it('takes a matching folder that holds no file at all, and refuses one with files but no working directory', async () => {
+    // Arrange
+    await mkdir(path.join(projects, projectDirName('/a/run1/repo'), 'memory'), { recursive: true });
+    await mkdir(path.join(projects, projectDirName('/a/run1/other')), { recursive: true });
+    await writeFile(path.join(projects, projectDirName('/a/run1/other'), 'notes.md'), 'kept');
+
+    // Act
+    const { matched, refused } = await attemptProjectDirs(projects, [root]);
+
+    // Assert
+    expect(matched.map((m) => m.name)).toEqual(['-a-run1-repo']);
+    expect(refused.map((m) => m.name)).toEqual(['-a-run1-other']);
+  });
+
   it('refuses a folder whose transcripts also name a working directory outside the roots', async () => {
     // Arrange
     await folder('/a/run1/repo', '/home/person/project');

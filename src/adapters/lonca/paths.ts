@@ -16,19 +16,28 @@ export function isUnderAny(child: string, roots: readonly string[]): boolean {
   return roots.some((r) => isUnder(child, r));
 }
 
-/** Each root as given and as the file system resolves it (`/var` is `/private/var` on macOS). */
+/**
+ * Each root as given and as the file system resolves it (`/var` is
+ * `/private/var` on macOS). A root that does not exist yet (Lonca's worktrees
+ * folder, before the first task) resolves through its nearest existing
+ * ancestor, so the spelling Claude Code later records still matches.
+ */
 export function withRealpaths(roots: readonly string[]): string[] {
   const out = new Set<string>();
   for (const r of roots) {
-    out.add(path.resolve(r));
-    try {
-      out.add(realpathSync(r));
-    } catch {
-      // not there (yet): the resolved parent may be
+    const abs = path.resolve(r);
+    out.add(abs);
+    const rest: string[] = [];
+    let at = abs;
+    for (;;) {
       try {
-        out.add(path.join(realpathSync(path.dirname(r)), path.basename(r)));
+        out.add(path.join(realpathSync(at), ...rest));
+        break;
       } catch {
-        // neither
+        const parent = path.dirname(at);
+        if (parent === at) break;
+        rest.unshift(path.basename(at));
+        at = parent;
       }
     }
   }

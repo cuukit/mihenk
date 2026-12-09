@@ -31,6 +31,31 @@ async function replaceFile(file: string, text: string): Promise<void> {
   await rename(tmp, target);
 }
 
+/**
+ * Trust the attempt's clone in Claude Code, as the person trusts a
+ * repository before Lonca runs on it: Lonca trusts a task's worktree only
+ * when its repository's main checkout is trusted, and otherwise stops the
+ * task with a question for the person. Under each spelling Claude Code may
+ * key the folder by; `forgetTrust` removes them with the rest.
+ */
+export async function trustFolder(claudeJson: string, folder: string): Promise<string[]> {
+  let doc: { projects?: Record<string, Record<string, unknown>> } = {};
+  try {
+    doc = JSON.parse(await readFile(claudeJson, 'utf8')) as typeof doc;
+  } catch (e) {
+    // A file that is there but unreadable is Claude Code's whole state: never written over.
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`cannot read ${claudeJson}: ${(e as Error).message}`);
+    await writeFile(claudeJson, '{}\n', { mode: 0o600, flag: 'wx' }).catch(() => undefined);
+    doc = JSON.parse(await readFile(claudeJson, 'utf8')) as typeof doc;
+  }
+  const real = await realpath(folder).catch(() => folder);
+  const keys = [...new Set([folder, folder.normalize('NFC'), real, real.normalize('NFC')])];
+  doc.projects = doc.projects && typeof doc.projects === 'object' ? doc.projects : {};
+  for (const key of keys) doc.projects[key] = { ...(doc.projects[key] ?? {}), hasTrustDialogAccepted: true };
+  await replaceFile(claudeJson, `${JSON.stringify(doc, null, 2)}\n`);
+  return keys;
+}
+
 /** Remove the `projects` entries of .claude.json whose path lies under a root. */
 export async function forgetTrust(claudeJson: string, roots: readonly string[]): Promise<string[]> {
   let text: string;
