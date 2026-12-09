@@ -1,0 +1,89 @@
+import type { Comparison } from '../../figures/index.js';
+import { diffDomain, intervalStrip, axisRow } from './charts.js';
+import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
+import { html } from './html.js';
+import { page } from './page.js';
+import { conditions, LIMITS, INFRA_RULE } from './run.js';
+
+const share = (p: number) => `${Math.round(100 * p)}%`;
+
+/** The comparison page, from the object `compare --json` prints. */
+export function renderComparisonHtml(c: Comparison): string {
+  const p = c.paired;
+  const dd = diffDomain(p.interval ? [p.interval.lo, p.interval.hi] : [], p.margin);
+  const visible = c.tasks.filter((t) => !t.heldOut);
+  const held = c.tasks.filter((t) => t.heldOut);
+  const heldDiff = held.length ? held.reduce((s, t) => s + t.difference, 0) / held.length : null;
+  const gate = (k: 'falseDone' | 'brokeExisting' | 'stuck', word: string) => {
+    const a = c.gates.a[k];
+    const b = c.gates.b[k];
+    const st = b > a ? badge('bad', '✗', 'more') : b < a ? badge('ok', '✓', 'fewer') : badge('quiet', '=', 'same');
+    return html`<tr><th scope="row">${word}</th><td class="num">${a}</td><td class="num">${b}</td><td>${st}</td></tr>`;
+  };
+  const title = `B minus A: ${pts(p.difference)} ${interval(p.interval, true)}, margin ${p.margin}`;
+  const body = html`<section class="first" id="runs"><h2>The two runs</h2>
+<p>A comparison is made only between runs on the same task set and model setting; Mihenk refuses any other.</p>
+<div class="side">
+<div><h3>A: <span class="id">${c.a.run}</span>, arm <span class="id">${c.a.arm}</span></h3>${conditions(c.headers.a, [c.a.arm])}</div>
+<div><h3>B: <span class="id">${c.b.run}</span>, arm <span class="id">${c.b.arm}</span></h3>${conditions(c.headers.b, [c.b.arm])}</div>
+</div>
+<div class="stone" data-figure="paired">
+<p class="label">B − A, the per-task difference in solve rate, in points, paired on ${p.tasks} tasks, with its 95% interval</p>
+<p class="big">${pts(p.difference)}<span class="ci">${interval(p.interval, true)}</span></p>
+<div class="chart">${intervalStrip({
+    value: p.difference,
+    interval: p.interval,
+    domain: dd.domain,
+    ticks: dd.ticks,
+    axis: true,
+    refs: [{ at: 0, label: '0' }, { at: -p.margin, label: '−δ', dashed: true }],
+    title,
+    size: 'hero',
+    signed: true,
+  })}</div>
+<p class="facts">Margin δ ${p.margin} points, declared with run B before it ran. Scores: A ${score(c.a.score)}, B ${score(c.b.score)}.</p>
+<p>${verdictBadge(p.verdict)}</p>
+<p class="facts">“Not worse” needs the whole interval above −δ, “better” above 0, “worse” below 0; anything else is inconclusive, never “no difference”.</p>
+</div>
+</section>
+<section id="gates"><h2>Gates</h2>
+<div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col">Change</th></tr></thead><tbody>${gate('falseDone', 'false done')}${gate('brokeExisting', 'broke existing')}${gate('stuck', 'stuck')}</tbody></table></div>
+</section>
+<section id="flips"><h2>Flips</h2>
+<p>Tasks every repeat of A solved and no repeat of B did: the most sensitive regression signal at this size. A flip is confirmed only with at least 5 repeats on both sides.</p>
+${
+  c.flips.length
+    ? html`<ul class="plain">${c.flips.map(
+        (f) =>
+          html`<li>${badge('bad', '✗', 'flip')} ${f.heldOut ? 'a held-out task' : html`<span class="id">${f.task}</span>`}: ${f.repeatsA} of ${f.repeatsA} solved, then 0 of ${f.repeatsB}; ${f.confirmed ? 'confirmed' : 'unconfirmed below 5 repeats'}</li>`,
+      )}</ul>`
+    : html`<p>${badge('ok', '✓', 'no flips')}</p>`
+}
+</section>
+<section id="changes"><h2>Per-task changes</h2>
+<p>Each paired task’s solve rate in A and in B, worst change first.</p>
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Task</th><th scope="col" class="num">A solved</th><th scope="col" class="num">B solved</th><th scope="col" class="num">Change</th><th scope="col" class="chart">${axisRow([-100, 100], [-100, -50, 0, 50, 100], true)}</th></tr></thead><tbody>${visible.map(
+    (t) =>
+      html`<tr><th scope="row"><span class="id">${t.task}</span></th><td class="num">${share(t.pA)} <span class="quiet small">of ${t.attemptsA}</span></td><td class="num">${share(t.pB)} <span class="quiet small">of ${t.attemptsB}</span></td><td class="num">${t.difference === 0 ? badge('quiet', '=', 'same') : t.difference > 0 ? badge('ok', '▲', pts(t.difference)) : badge('bad', '▼', pts(t.difference))}</td><td class="chart">${intervalStrip({
+        value: t.difference,
+        interval: null,
+        domain: [-100, 100],
+        ticks: [-100, -50, 0, 50, 100],
+        refs: [{ at: 0, label: '' }],
+        title: `${t.task}: ${pts(t.difference)} points`,
+        signed: true,
+      })}</td></tr>`,
+  )}</tbody></table></div>
+${held.length ? html`<p>Held-out tasks, aggregates only: ${held.length} paired, mean change ${pts(heldDiff)} points; ${held.filter((t) => t.difference < 0).length} fell, ${held.filter((t) => t.difference > 0).length} rose.</p>` : ''}
+</section>
+<section id="limits"><h2>Limits</h2>
+<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}<li>The strong baseline is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
+<p>${INFRA_RULE}</p>
+</section>`;
+  return page({
+    title: `Mihenk compare ${c.a.run} and ${c.b.run}`,
+    heading: 'Mihenk comparison',
+    sub: html`A <span class="id">${c.a.run}</span> (${c.a.arm}) against B <span class="id">${c.b.run}</span> (${c.b.arm}), task set ${c.taskset.version} <code>${short(c.taskset.fingerprint)}</code>, ${when(c.headers.b.startedAt)}`,
+    body,
+  });
+}

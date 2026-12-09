@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import { historyFigures } from '../src/figures/history.js';
+import { attemptKey, compareRuns, runFigures, type RunFigures } from '../src/figures/index.js';
+import type { Outcome } from '../src/grader/outcome.js';
+import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
+import { INTEGRITY_CLAIM } from '../src/report/html/run.js';
+import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
+import { fakeMeta, fakeRecord } from './helpers/env.js';
+
+const HOSTILE_TITLE = '"><img src=x onerror=alert(1)><script>alert("title")</script>';
+const HOSTILE_QUESTION = 'Per line or per cart? <script>alert("question")</script>';
+const HOSTILE_LOG = 'ok 1\n</pre><script>alert("log")</script>\nnot ok 2';
+const HELD_OUT_QUESTION = 'A held-out question that must never be shown';
+
+const SETTING = {
+  id: 'low',
+  description: 'd',
+  default: { model: 'claude-haiku-5-5', effort: 'low' as const },
+};
+
+function task(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity'], title?: string): TaskMeta {
+  return { hash: 'h', set, expect: set === 'trap' ? 'asked' : 'solved', fixture: 'f', tags: { complexity, area: 'backend', kind: 'feature' }, budget: { minutes: 20 }, ...(title ? { title } : {}) };
+}
+
+/**
+ * Three arms on 16 low and 2 high dev tasks, 2 held-out tasks and a trap.
+ * Lonca solves more, reports its own figures, and once ran a model outside
+ * the setting; strong and naive solve less.
+ */
+function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): { meta: RunMeta; records: AttemptRecord[] } {
+  const tasks: Record<string, TaskMeta> = {};
+  for (let i = 1; i <= 16; i++) tasks[`dev-${i}`] = task('dev', 'low', i === 3 ? HOSTILE_TITLE : `Task ${i}`);
+  tasks['dev-17'] = task('dev', 'high');
+  tasks['dev-18'] = task('dev', 'high');
+  tasks['ho-1'] = task('heldout', 'low');
+  tasks['ho-2'] = task('heldout', 'low');
+  tasks['trap-1'] = task('trap', 'low');
+  const arms = ['lonca', 'claude-code/strong', 'claude-code/naive'];
+  const solveRate: Record<string, number> = { lonca: 0.8, 'claude-code/strong': 0.55, 'claude-code/naive': 0.35 };
+  const fails: Outcome[] = ['false-done', 'broke-existing', 'stuck', 'asked'];
+  const records: AttemptRecord[] = [];
+  let k = 0;
+  for (const arm of arms) {
+    for (const [id, t] of Object.entries(tasks)) {
+      for (let n = 1; n <= 3; n++) {
+        k++;
+        const solved = ((k * 37) % 100) / 100 < solveRate[arm]!;
+        const outcome: Outcome = t.set === 'trap' ? (n === 1 ? 'false-done' : 'asked') : solved ? 'solved' : fails[k % fails.length]!;
+        const heldOut = t.set === 'heldout';
+        records.push(
+          fakeRecord({
+            task: id,
+            arm,
+            n,
+            outcome,
+            reason: outcome === 'solved' ? 'hidden and existing tests pass' : 'hidden tests fail',
+            claim: outcome === 'asked' ? 'asked' : 'done',
+            ...(outcome === 'asked' ? { question: heldOut ? HELD_OUT_QUESTION : HOSTILE_QUESTION } : {}),
+            costUsd: 0.01 + (k % 7) / 1000,
+            wallMs: 60_000 + k * 1000,
+            usage: [
+              { model: 'claude-haiku-5-5', input: 1000, output: 200, cacheCreate: 50, cacheRead: 400 },
+              ...(opts.stray && arm === 'lonca' && id === 'dev-1' && n === 1 ? [{ model: 'claude-sonnet-5-5', input: 10, output: 2, cacheCreate: 0, cacheRead: 0 }] : []),
+            ],
+            ...(arm === 'lonca' ? { details: { rounds: 2, stageCosts: { plan: 0.002, implement: 0.01 }, loncaCostUsd: 0.013 } } : {}),
+          }),
+        );
+      }
+    }
+  }
+  records.push(fakeRecord({ task: 'dev-2', arm: 'lonca', n: 4, outcome: 'infra', reason: 'provider overloaded: API Error: 529' }));
+  const meta = fakeMeta({
+    id: 'run-b',
+    arms,
+    tier: 'full',
+    models: { name: 'low', hash: 'h-low', setting: SETTING },
+    taskset: { version: '1', fingerprint: 'fp-1', tasks },
+    options: { repeats: 3, concurrency: 1, sets: ['dev', 'heldout', 'trap'], tasks: null, margin: 10 },
+    versions: { mihenk: '0.1.0', node: 'v22', git: 'git 2', openssl: 'LibreSSL', arms: { lonca: { lonca: '12.5.7' }, 'claude-code/strong': { claude: '2.3.1' }, 'claude-code/naive': { claude: '2.3.1' } } },
+    endedAt: '2026-12-10T01:00:00Z',
+    ...over,
+  });
+  return { meta, records };
+}
+
+const BOOT = { resamples: 200 };
+
+function figures(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): RunFigures {
+  const { meta, records } = fixture(over, opts);
+  const tails = new Map(records.filter((r) => r.outcome !== 'solved').map((r) => [attemptKey(r), HOSTILE_LOG]));
+  return runFigures(meta, records, BOOT, { graderTails: tails });
+}
+
+describe('the figures object for the report', () => {
+  it('names the models that ran and flags one outside the setting', () => {
+    expect(figures().models).toMatchObject({ pinned: ['claude-haiku-5-5'], stray: [] });
+    const f = figures({}, { stray: true });
+    expect(f.models.stray).toEqual(['claude-sonnet-5-5']);
+    expect(f.models.ran.find((m) => m.model === 'claude-sonnet-5-5')).toEqual({ model: 'claude-sonnet-5-5', arms: ['lonca'], attempts: 1, inSetting: false });
+  });
+
+  it('pairs the arm under test against each baseline with the declared margin', () => {
+    const f = figures();
+    expect(f.headline).toBe('lonca');
+    expect(f.lift.map((l) => `${l.arm}>${l.baseline}`)).toEqual(['lonca>claude-code/strong', 'lonca>claude-code/naive']);
+    expect(f.lift[0]!.paired).toMatchObject({ margin: 10, tasks: 20 });
+  });
+
+  it('keeps raw counts on a slice too small for a figure', () => {
+    const lonca = figures().arms.find((a) => a.arm === 'lonca')!;
+    const high = lonca.slices.complexity.find((s) => s.value === 'high')!;
+    expect(high).toMatchObject({ tasks: 2, attempts: 6, tooFew: true, score: null });
+    expect(high.solved).toBeGreaterThanOrEqual(0);
+    expect(lonca.slices.complexity.find((s) => s.value === 'low')).toMatchObject({ tasks: 18, tooFew: false });
+  });
+
+  it('counts held-out attempts behind a gate without naming them, and gives their rows no detail', () => {
+    const f = figures();
+    for (const a of f.arms) {
+      for (const g of Object.values(a.gates.behind)) expect(g.named.some((x) => x.startsWith('ho-'))).toBe(false);
+    }
+    const held = f.attempts.filter((r) => r.set === 'heldout');
+    expect(held.length).toBeGreaterThan(0);
+    expect(held.every((r) => r.detail === null)).toBe(true);
+    expect(f.arms[0]!.heldOut).toMatchObject({ tasks: 2, attempts: 6 });
+  });
+
+  it('flattens nested numeric figures the tool reported', () => {
+    const d = figures().arms[0]!.details;
+    expect(Object.keys(d).sort()).toEqual(['loncaCostUsd', 'rounds', 'stageCosts.implement', 'stageCosts.plan']);
+    expect(d.rounds).toBe(2);
+    expect(d['stageCosts.plan']).toBeCloseTo(0.002);
+    expect(d['stageCosts.implement']).toBeCloseTo(0.01);
+    expect(d.loncaCostUsd).toBeCloseTo(0.013);
+  });
+});
+
+describe('the HTML report', () => {
+  const full = renderRunHtml(figures());
+
+  it('has every section, in order', () => {
+    const ids = [...full.matchAll(/<section[^>]* id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toEqual(['conditions', 'gates', 'arms', 'outcomes', 'slices', 'consistency', 'traps', 'cost', 'tasks', 'limits']);
+    expect(full).toContain('data-figure="score"');
+    expect(full).toContain('Mihenk score');
+    expect(full).toContain('too few tasks for a figure');
+    expect(full).toContain('loncaCostUsd');
+    expect(full).toContain('Mihenk’s recomputed cost, list price');
+    expect(full).toContain('provider overloaded: API Error: 529');
+    expect(full.indexOf('id="limits"')).toBeGreaterThan(full.indexOf('id="tasks"'));
+  });
+
+  it('shows an integrity run as PASS or FAIL with what it can claim, and no score at all', () => {
+    const { meta, records } = fixture({ tier: 'integrity', arms: ['lonca'], plan: [{ task: 'dev-1', arm: 'lonca', n: 1 }] });
+    const lonca = records.filter((r) => r.arm === 'lonca' && r.task === 'dev-1' && r.n === 1).map((r) => ({ ...r, outcome: 'solved' as const }));
+    const html = renderRunHtml(runFigures(meta, lonca, BOOT));
+    expect(html).toContain('✓</span> PASS');
+    expect(html).toContain(INTEGRITY_CLAIM);
+    expect(html).not.toContain('Mihenk score');
+    expect(html).not.toContain('data-figure="score"');
+    expect(html).not.toContain('class="strip');
+    expect(html).not.toContain('95% interval');
+  });
+
+  it('labels a pilot run as not a public figure', () => {
+    expect(renderRunHtml(figures({ tier: 'pilot' }))).toContain('pilot — not a public figure');
+    expect(full).not.toContain('pilot — not a public figure');
+  });
+
+  it('flags a model outside the setting', () => {
+    expect(full).not.toContain('data-flag="stray-model"');
+    const html = renderRunHtml(figures({}, { stray: true }));
+    expect(html).toContain('data-flag="stray-model"');
+    expect(html).toMatch(/claude-sonnet-5-5<\/span> in lonca/);
+  });
+
+  it('gives held-out tasks aggregates only (abuse case: the design forbids reading them)', () => {
+    expect(full).not.toContain('ho-1');
+    expect(full).not.toContain('ho-2');
+    expect(full).not.toContain(HELD_OUT_QUESTION);
+    expect(full).toContain('data-heldout="aggregate"');
+  });
+
+  it('references no outside resource', () => {
+    expect(full).not.toMatch(/https?:\/\//);
+    // attribute values are escaped text; only the markup around them can reference anything
+    const markup = full.replace(/="[^"]*"/g, '=""');
+    expect(markup).not.toMatch(/<[^>]*\s(src|href|xlink:href|action|poster)\s*=/i);
+    expect(full).not.toMatch(/@import|url\(\s*['"]?(?!#)/i);
+    expect(full).toContain(`Content-Security-Policy" content="default-src 'none'`);
+  });
+
+  it('keeps a link in a question as text, not as a reference', () => {
+    const { meta, records } = fixture();
+    const linked = records.map((r) => (r.question ? { ...r, question: 'See https://example.com/spec first' } : r));
+    const html = renderRunHtml(runFigures(meta, linked, BOOT));
+    expect(html).toContain('See https://example.com/spec first');
+    expect(html).not.toMatch(/<[^>]*\shref\s*=/i);
+  });
+
+  it('renders hostile titles, questions and grader logs inert (abuse case)', () => {
+    expect(full.match(/<script/g)).toHaveLength(1);
+    expect(full).not.toContain('<img');
+    expect(full).toContain('&lt;script&gt;alert(&quot;question&quot;)&lt;/script&gt;');
+    expect(full).toContain('&lt;/pre&gt;&lt;script&gt;alert(&quot;log&quot;)');
+    expect(full).toContain('&quot;&gt;&lt;img src=x onerror=alert(1)&gt;');
+  });
+
+  it('draws the history from comparable runs only and lists the others with the reason (abuse case: mixed fingerprints)', () => {
+    // Arrange: the current run, an earlier comparable one, one on another task set, one on another setting
+    const current = fixture({ id: 'run-now', startedAt: '2026-12-10T00:00:00Z' });
+    const earlier = fixture({ id: 'run-earlier', startedAt: '2026-12-01T00:00:00Z' });
+    const otherSet = fixture({ id: 'run-other-set', startedAt: '2026-12-05T00:00:00Z', taskset: { ...current.meta.taskset, fingerprint: 'fp-2' } });
+    const otherModels = fixture({ id: 'run-other-models', startedAt: '2026-12-06T00:00:00Z', models: { name: 'mid', hash: 'h-mid', setting: SETTING } });
+    // Act
+    const h = historyFigures(current, [earlier, otherSet, otherModels, current], BOOT);
+    // Assert
+    expect([...new Set(h.points.map((p) => p.run))]).toEqual(['run-earlier', 'run-now']);
+    expect(h.points.filter((p) => p.current).map((p) => p.arm)).toEqual(['claude-code/naive', 'claude-code/strong', 'lonca']);
+    expect(h.notComparable.map((n) => n.run)).toEqual(['run-other-set', 'run-other-models']);
+    expect(h.notComparable[0]!.reason).toContain('different task sets');
+    expect(h.notComparable[1]!.reason).toContain('different model settings');
+    const html = renderRunHtml(runFigures(current.meta, current.records, BOOT, { history: h }));
+    expect(html).toContain('id="history"');
+    expect(html).toMatch(/run-other-set<\/span> \([^)]*\): not comparable: the runs use different task sets/);
+  });
+
+  it('keeps an integrity run off the history axis', () => {
+    const current = fixture({ id: 'run-now' });
+    const integ = fixture({ id: 'run-integrity', tier: 'integrity' });
+    const h = historyFigures(current, [integ], BOOT);
+    expect(h.points.some((p) => p.run === 'run-integrity')).toBe(false);
+    expect(h.notComparable[0]!.reason).toContain('integrity');
+  });
+});
+
+describe('the HTML comparison', () => {
+  const a = fixture({ id: 'run-a' });
+  const b = fixture({ id: 'run-b' });
+  // B lost every repeat of dev-1 and ho-1 that A solved
+  const lost = b.records.map((r) => (r.arm === 'lonca' && (r.task === 'dev-1' || r.task === 'ho-1') ? { ...r, outcome: 'false-done' as const } : r));
+  const solvedA = a.records.map((r) => (r.arm === 'lonca' && (r.task === 'dev-1' || r.task === 'ho-1') ? { ...r, outcome: 'solved' as const } : r));
+  const c = compareRuns({ meta: a.meta, records: solvedA, arm: 'lonca' }, { meta: b.meta, records: lost, arm: 'lonca' }, { margin: 10, resamples: 200 });
+  const html = renderComparisonHtml(c);
+
+  it('shows both headers, the paired difference with its margin, the verdict, flips and per-task changes', () => {
+    expect(c.headers.a.run).toBe('run-a');
+    for (const id of ['runs', 'gates', 'flips', 'changes', 'limits']) expect(html).toContain(`id="${id}"`);
+    expect(html).toContain('data-figure="paired"');
+    expect(html).toContain(`margin δ ${c.paired.margin} points`.replace('margin', 'Margin'));
+    expect(html).toContain(`</span> ${c.paired.verdict}</span>`);
+    expect(html).toMatch(/flip<\/span> <span class="id">dev-1<\/span>/);
+  });
+
+  it('names no held-out task in flips or changes (abuse case)', () => {
+    expect(c.flips.some((f) => f.task === 'ho-1' && f.heldOut)).toBe(true);
+    expect(html).not.toContain('ho-1');
+    expect(html).toContain('a held-out task');
+    expect(html).toContain('Held-out tasks, aggregates only');
+    expect(html).not.toMatch(/https?:\/\//);
+  });
+});
