@@ -1,5 +1,6 @@
 import type { PriceTable } from '../models/prices.js';
 import { ClaudeCodeAdapter } from './claude-code/adapter.js';
+import { LoncaAdapter } from './lonca/adapter.js';
 import type { Adapter } from './types.js';
 
 export type AdapterFactory = (ctx: { prices: PriceTable }) => Adapter;
@@ -8,6 +9,7 @@ export type AdapterFactory = (ctx: { prices: PriceTable }) => Adapter;
 export const ADAPTERS: Record<string, AdapterFactory> = {
   'claude-code/naive': ({ prices }) => new ClaudeCodeAdapter({ variant: 'naive', prices }),
   'claude-code/strong': ({ prices }) => new ClaudeCodeAdapter({ variant: 'strong', prices }),
+  lonca: ({ prices }) => new LoncaAdapter({ prices }),
 };
 
 export function makeAdapters(arms: string[], prices: PriceTable): Map<string, Adapter> {

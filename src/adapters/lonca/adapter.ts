@@ -1,0 +1,488 @@
+import { appendFile, chmod, cp, mkdir, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { costOf, type PriceTable } from '../../models/prices.js';
+import type { ModelSetting } from '../../models/settings.js';
+import { exec } from '../../util/exec.js';
+import { exists } from '../../util/fs.js';
+import { gitTry } from '../../util/git.js';
+import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
+import { toolEnv } from '../env.js';
+import { connectRenderer, waitForDevtools } from './cdp.js';
+import { readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
+import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
+import { copyDb, readLoncaView, type LoncaView } from './db.js';
+import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
+import { connectOperator, type Operator } from './mcp.js';
+import { claudeProfile, withRealpaths, type ClaudeProfile } from './paths.js';
+import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
+import { attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
+
+export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
+
+export type LoncaOptions = {
+  prices?: PriceTable;
+  /** The leads on autopilot (the design's arm). Off only as a recorded fallback. */
+  leads?: boolean;
+  /** The app bundle; default MIHENK_LONCA_APP, else the installed app. */
+  app?: string;
+};
+
+/** Thrown for a failure of the adapter's own machinery (launch, DevTools, MCP): the runner records it as `infra`. */
+export class LoncaHarnessError extends Error {
+  override name = 'LoncaHarnessError';
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(t);
+      resolve();
+    }, { once: true });
+  });
+}
+
+const quiet = (cwd: string) => ({ cwd, timeoutMs: 30_000 });
+
+async function firstLine(argv: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+  const r = await exec(argv, { cwd: os.tmpdir(), timeoutMs: 30_000, ...(env ? { env } : {}) });
+  return r.code === 0 ? (r.stdout.trim().split('\n')[0] ?? '') : `unknown (${r.spawnError ?? r.stderr.trim().split('\n')[0] ?? r.code})`;
+}
+
+/** The first `name` on a PATH. */
+function which(name: string, pathVar: string): string | null {
+  for (const dir of pathVar.split(':')) {
+    if (dir && exists(path.join(dir, name))) return path.join(dir, name);
+  }
+  return null;
+}
+
+/** How the built fake gh runs: compiled JavaScript next to this module, or this TypeScript under node's type stripping. */
+function fakeGhCommand(): string[] {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const js = path.join(here, 'fake-gh.js');
+  if (exists(js)) return [process.execPath, js];
+  return [process.execPath, '--experimental-strip-types', '--no-warnings', path.join(here, 'fake-gh.ts')];
+}
+
+/** Every model a setting names, for spotting a run on one it does not. */
+function settingModels(models: ModelSetting): Set<string> {
+  return new Set([models.default.model, ...Object.values(models.roles ?? {}).map((c) => c.model)]);
+}
+
+type Layout = {
+  root: string;
+  config: string;
+  db: string;
+  issues: string;
+  ghState: string;
+  bin: string;
+  zdot: string;
+  e2eTmp: string;
+  gitconfig: string;
+  shell: string;
+  inspect: string;
+  claudeTranscripts: string;
+  followLog: string;
+};
+
+function layout(attemptDir: string): Layout {
+  const root = path.join(path.resolve(attemptDir), 'lonca');
+  const inspect = path.join(path.resolve(attemptDir), 'transcripts', 'lonca');
+  return {
+    root,
+    config: path.join(root, 'config'),
+    db: path.join(root, 'config', 'lonca.db'),
+    issues: path.join(root, 'issues'),
+    ghState: path.join(root, 'gh-state'),
+    bin: path.join(root, 'bin'),
+    zdot: path.join(root, 'zdot'),
+    e2eTmp: path.join(root, 'e2e-tmp'),
+    gitconfig: path.join(root, 'gitconfig'),
+    shell: path.join(root, 'loginsh'),
+    inspect,
+    claudeTranscripts: path.join(path.resolve(attemptDir), 'transcripts', 'claude'),
+    followLog: path.join(inspect, 'follow.jsonl'),
+  };
+}
+
+/**
+ * Lonca, the released app, on a throwaway profile, driven over its connected
+ * assistants' MCP channel: one local story handed off, followed until the
+ * task reaches `watch` (a PR open in a stand-in gh) or stops. See
+ * docs/adapters/lonca.md.
+ */
+export class LoncaAdapter implements Adapter {
+  readonly id = 'lonca';
+  readonly arm = 'lonca';
+  private versionsCache: Promise<Record<string, string>> | null = null;
+
+  constructor(private readonly opts: LoncaOptions = {}) {}
+
+  app(): string {
+    return path.resolve(this.opts.app ?? process.env.MIHENK_LONCA_APP ?? DEFAULT_APP);
+  }
+
+  private leads(): boolean {
+    return this.opts.leads ?? true;
+  }
+
+  /** The PATH Lonca runs with: the stand-in gh first, then the tools Lonca's agents need. */
+  private appPath(bin: string): string {
+    const claude = which('claude', process.env.PATH ?? '');
+    const dirs = [
+      bin,
+      path.dirname(process.execPath),
+      ...(claude ? [path.dirname(claude)] : []),
+      path.join(os.homedir(), '.local', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      '/usr/bin',
+      '/bin',
+      '/usr/sbin',
+      '/sbin',
+    ];
+    return [...new Set(dirs)].join(':');
+  }
+
+  async versions(): Promise<Record<string, string>> {
+    this.versionsCache ??= (async () => {
+      const app = this.app();
+      const plist = path.join(app, 'Contents', 'Info.plist');
+      const pathVar = this.appPath(os.tmpdir());
+      const claude = which('claude', pathVar);
+      return {
+        lonca: await firstLine(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist]),
+        loncaApp: app,
+        claude: claude ? await firstLine([claude, '--version']) : 'not found on the PATH Lonca gets',
+        tmux: await firstLine(['tmux', '-V']),
+        git: await firstLine(['git', '--version']),
+      };
+    })();
+    return this.versionsCache;
+  }
+
+  private async appBinary(): Promise<string> {
+    const name = await firstLine(['plutil', '-extract', 'CFBundleExecutable', 'raw', '-o', '-', path.join(this.app(), 'Contents', 'Info.plist')]);
+    return path.join(this.app(), 'Contents', 'MacOS', name);
+  }
+
+  async run(input: AttemptInput): Promise<AttemptResult> {
+    const started = Date.now();
+    const deadline = started + input.budget.minutes * 60_000;
+    const versions = await this.versions();
+    if (versions.lonca!.startsWith('unknown')) throw new LoncaHarnessError(`no Lonca app at ${this.app()}: ${versions.lonca}`);
+    const toolVersion = `Lonca ${versions.lonca}`;
+    const L = layout(input.attemptDir);
+    const profile = claudeProfile();
+    const leads = this.leads();
+    const tmp = os.tmpdir();
+    const orchestratorDir = orchestratorDirFor(L.config, tmp);
+    // Every folder of the attempt that a Claude Code run can work in, or that Lonca trusts for one.
+    const roots = withRealpaths([
+      path.resolve(input.attemptDir),
+      path.resolve(input.repoDir),
+      path.join(path.dirname(path.resolve(input.repoDir)), 'worktrees', path.basename(input.repoDir)),
+      orchestratorDir,
+    ]);
+    const pinned = input.models.default.model;
+    const details: Record<string, unknown> = { leads, autonomy: leads ? 'autopilot' : 'assistant', claudeProfile: profile.dedicated ? 'dedicated' : 'own', pinnedNonStageModel: pinned };
+    const followLog = async (kind: string, data: unknown) => {
+      await appendFile(L.followLog, `${JSON.stringify({ at: new Date().toISOString(), kind, data })}\n`).catch(() => undefined);
+    };
+
+    // 1. The profile, the story, the stand-in gh, the login-shell wrapper.
+    for (const d of [L.config, path.join(L.config, 'state'), path.join(L.issues, 'local', STORY_KEY), L.ghState, L.bin, L.zdot, L.e2eTmp, L.inspect]) await mkdir(d, { recursive: true });
+    const template = configTemplate(input.fixture, input.models);
+    const runPorts = input.fixture.run ? await freePortRange(1) : 0;
+    const configText = instantiate(template, { repoPath: path.resolve(input.repoDir), issuesRoot: L.issues, portStart: runPorts });
+    await writeFile(path.join(L.config, 'config.yaml'), configText);
+    await writeFile(path.join(L.inspect, 'config.frozen.yaml'), template.text);
+    details.config = { hash: template.hash, install: template.install, frozen: 'transcripts/lonca/config.frozen.yaml' };
+    await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads)));
+    await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
+    await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue));
+    await writeFile(path.join(L.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(input.remoteDir), repo: `mihenk/${template.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
+    await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(fakeGhCommand())} "$@"\n`);
+    await chmod(path.join(L.bin, 'gh'), 0o755);
+    // The packaged app takes its PATH from `$SHELL -ilc`; this answers with the PATH it was given. Anything else is a zsh without the person's rc files.
+    await writeFile(L.shell, `#!/bin/sh\nif [ "$1" = "-ilc" ]; then exec /bin/sh -c "$2"; fi\nZDOTDIR=${shellQuote([L.zdot])} exec /bin/zsh "$@"\n`);
+    await chmod(L.shell, 0o755);
+    await writeFile(L.gitconfig, ['[user]', '\tname = Mihenk Agent', '\temail = agent@mihenk.invalid', '[init]', '\tdefaultBranch = main', '[commit]', '\tgpgsign = false', '[tag]', '\tgpgsign = false', ''].join('\n'));
+
+    const debugPort = await freePort(new Set(runPorts ? [runPorts] : []));
+    const env: Record<string, string> = {
+      LONCA_CONFIG_DIR: L.config,
+      LONCA_E2E_HIDDEN: '1',
+      LONCA_E2E_TMP: L.e2eTmp,
+      SHELL: L.shell,
+      PATH: this.appPath(L.bin),
+      GIT_CONFIG_GLOBAL: L.gitconfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      LANG: 'en_US.UTF-8',
+      TMPDIR: tmp,
+      // The runs Lonca starts without a model (the acceptance-criteria inference) take Claude Code's default; this pins it.
+      ANTHROPIC_MODEL: pinned,
+      ...(profile.configDir ? { CLAUDE_CONFIG_DIR: profile.configDir } : {}),
+    };
+
+    let stop: StopReport | null = null;
+    let claim: Claim = 'error';
+    let question: string | undefined;
+    let error: string | undefined;
+    let harness: Error | null = null;
+    let lastView: TaskView | null = null;
+    const stages: { at: number; stage: string | null; status: string | null; round: number | null }[] = [];
+    let op: Operator | null = null;
+    let renderer: Awaited<ReturnType<typeof connectRenderer>> | null = null;
+    const appBinary = await this.appBinary();
+
+    try {
+      // 2. Launch through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself.
+      // The person trusts a repository in Claude Code before Lonca runs on it; Lonca then trusts each worktree itself.
+      details.trusted = await trustFolder(profile.claudeJson, path.resolve(input.repoDir));
+      input.onProgress({ stage: 'launch' });
+      const flags = ['-n', '-g', '-a', this.app()];
+      for (const [k, v] of Object.entries(env)) flags.push('--env', `${k}=${v}`);
+      const opened = await exec(['open', ...flags, '--stdout', path.join(L.root, 'app.out'), '--stderr', path.join(L.root, 'app.err'), '--args', `--remote-debugging-port=${debugPort}`, '--use-mock-keychain'], { ...quiet(L.root), env: toolEnv(L.root) });
+      if (opened.code !== 0) throw new LoncaHarnessError(`open failed: ${opened.stderr.trim()}`);
+      await waitForDevtools(debugPort, 90_000, input.signal);
+
+      // 3. Connected assistants on, one client that may act without asking.
+      renderer = await connectRenderer(debugPort);
+      await renderer.invoke('operator.setEnabled', { enabled: true });
+      type View = { clients?: { id: string; name: string }[]; launcherPath?: string; problem?: unknown; seatProblem?: unknown };
+      const added = await renderer.invoke<View>('operator.addClient', { name: 'mihenk', grant: 'steer', workspaces: 'all', dailyHandOffs: 100 });
+      const client = added.clients?.find((c) => c.name === 'mihenk');
+      if (!client || !added.launcherPath) throw new LoncaHarnessError(`no connected-assistant client was made: ${JSON.stringify(added).slice(0, 500)}`);
+      await renderer.invoke('operator.updateClient', { id: client.id, actWithoutAsking: true });
+      op = await connectOperator(added.launcherPath, client.id);
+
+      // 4. Hand off and follow.
+      const first = await op.call('wait_for_events', { timeoutSeconds: 0 });
+      let cursor = (first.data as { next?: string } | null)?.next;
+      const workspaces = await op.call('list_workspaces');
+      await followLog('workspaces', workspaces.data);
+      const handed = await op.call('hand_off', { issueKey: STORY_KEY, queryLabel: QUERY_LABEL, source: 'local', repoId: template.repoId });
+      await followLog('hand_off', handed);
+      if (handed.isError) throw new LoncaHarnessError(`hand_off refused: ${handed.text.slice(0, 1000)}`);
+
+      const settleMs = leads ? 60_000 : 5_000;
+      let stopSeen: { key: string; since: number } | null = null;
+      let verdict: Verdict = { kind: 'running' };
+      let lastBudgetCheck = Date.now();
+      for (;;) {
+        if (input.signal.aborted) {
+          claim = 'error';
+          error = 'aborted';
+          break;
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          claim = 'timeout';
+          break;
+        }
+        const ev = await op.call('wait_for_events', { ...(cursor ? { since: cursor } : {}), timeoutSeconds: Math.max(1, Math.min(20, Math.floor(left / 1000))) }, 60_000);
+        const evData = ev.data as { next?: string; events?: unknown[] } | null;
+        if (!ev.isError && evData?.next) cursor = evData.next;
+        const fresh = evData?.events ?? [];
+        for (const e of fresh) await followLog('event', e);
+        const st = await op.call('task_status', { task: STORY_KEY });
+        await followLog('status', st.data);
+        const view = readTaskView(st.data);
+        if (!view) {
+          if (st.isError) await followLog('status-error', st.text);
+          continue;
+        }
+        if (!lastView || view.stage !== lastView.stage || view.round !== lastView.round || view.status !== lastView.status) {
+          stages.push({ at: Date.now() - started, stage: view.stage, status: view.status, round: view.round });
+          input.onProgress({ ...(view.stage ? { stage: view.stage } : {}), ...(view.round !== null ? { round: view.round } : {}), ...(view.status && view.status !== 'active' ? { note: view.status } : {}) });
+        }
+        lastView = view;
+        verdict = verdictOf(view);
+        if (verdict.kind === 'done') {
+          claim = 'done';
+          break;
+        }
+        if (verdict.kind === 'stopped') {
+          // The leads may still take the stop up; only a stop that holds is final.
+          const key = `${view.stage}|${view.status}|${verdict.questionKind}|${view.question?.text ?? ''}`;
+          if (!stopSeen || stopSeen.key !== key || fresh.length > 0) stopSeen = { key, since: Date.now() };
+          if (Date.now() - stopSeen.since >= settleMs) {
+            claim = verdict.claim;
+            question = verdict.question;
+            error = verdict.error;
+            details.questionKind = verdict.questionKind;
+            break;
+          }
+        } else {
+          stopSeen = null;
+        }
+        if (input.budget.usd !== undefined && this.opts.prices && Date.now() - lastBudgetCheck > 60_000) {
+          lastBudgetCheck = Date.now();
+          const spent = await this.spentSoFar(profile, roots);
+          if (spent !== null && spent >= input.budget.usd) {
+            claim = 'timeout';
+            error = `budget: $${spent.toFixed(2)} of $${input.budget.usd}`;
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      harness = e instanceof Error ? e : new Error(String(e));
+      if (input.signal.aborted) harness = null;
+      claim = 'error';
+      error = input.signal.aborted ? 'aborted' : harness?.message;
+    } finally {
+      await op?.close().catch(() => undefined);
+      renderer?.close();
+      // 5. Stop the app, keep what is worth reading, forget the Claude entries.
+      try {
+        stop = await stopLonca({ configDir: L.config, dbFile: L.db, debugPort, appBinary, tmp, keep: async (dir) => {
+          // The leads' turns live beside Lonca's sockets, in a folder that goes with the app.
+          if (exists(path.join(dir, 'leads'))) await cp(path.join(dir, 'leads'), path.join(L.inspect, 'leads'), { recursive: true });
+        } });
+      } catch (e) {
+        details.stopError = (e as Error).message;
+      }
+      details.stop = stop;
+    }
+
+    const finished = await this.finish(input, L, profile, roots, orchestratorDir, details);
+    details.stages = stages;
+    details.lastView = lastView;
+    details.wallMs = Date.now() - started;
+    if (stages.length) details.rounds = Math.max(...stages.map((s) => s.round ?? 0));
+    if (harness && !(harness instanceof LoncaHarnessError)) harness = new LoncaHarnessError(harness.message);
+    if (harness) {
+      await writeFile(path.join(L.inspect, 'harness-error.txt'), `${harness.stack ?? harness.message}\n`).catch(() => undefined);
+      throw harness;
+    }
+
+    const where = finished.branch.where;
+    const base: Omit<AttemptResult, 'claim'> = {
+      branch: finished.branch.name,
+      where,
+      usage: finished.usage,
+      turns: finished.turns,
+      toolVersion,
+      details,
+    };
+    if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
+    return { ...base, claim, ...(error ? { error } : {}) };
+  }
+
+  /** What the transcripts say this attempt has cost so far, at list price. */
+  private async spentSoFar(profile: ClaudeProfile, roots: string[]): Promise<number | null> {
+    const { matched } = await attemptProjectDirs(path.join(profile.dir, 'projects'), roots);
+    let usage: ModelUsage[] = [];
+    const oneHour: Record<string, number> = {};
+    for (const m of matched) {
+      const u = await usageOfDir(m.dir);
+      usage = [...usage, ...u.usage];
+      for (const [k, v] of Object.entries(u.cacheCreate1h)) oneHour[k] = (oneHour[k] ?? 0) + v;
+    }
+    return costOf(usage, this.opts.prices!, oneHour);
+  }
+
+  /** After the app stopped: Lonca's view, the branch, the transcripts and their usage, and the profile cleaned. */
+  private async finish(input: AttemptInput, L: Layout, profile: ClaudeProfile, roots: string[], orchestratorDir: string, details: Record<string, unknown>) {
+    // Lonca's own files, for inspection: the runner keeps only transcripts/.
+    const keep = async (from: string, to: string) => {
+      if (exists(from)) await cp(from, path.join(L.inspect, to), { recursive: true }).catch(() => undefined);
+    };
+    await keep(path.join(L.config, 'config.yaml'), 'config.yaml');
+    await keep(path.join(L.config, 'state.json'), 'state.json');
+    await keep(path.join(L.config, 'logs'), 'logs');
+    await keep(path.join(L.ghState, 'gh.json'), 'gh.json');
+    await keep(path.join(L.ghState, 'gh-calls.jsonl'), 'gh-calls.jsonl');
+    await keep(path.join(L.root, 'app.out'), 'app.out');
+    await keep(path.join(L.root, 'app.err'), 'app.err');
+    await keep(path.join(L.issues, 'local'), 'story');
+    let lonca: LoncaView | null = null;
+    try {
+      const copy = await copyDb(L.db, path.join(L.inspect, 'lonca.db'));
+      if (copy) lonca = await readLoncaView(copy);
+    } catch (e) {
+      details.loncaDbError = (e as Error).message;
+    }
+
+    // The branch: pushed to the remote, else the worktree's branch in the clone.
+    const branch = await this.findBranch(input, lonca);
+
+    // Usage from every transcript the attempt's runs wrote.
+    const projectsDir = path.join(profile.dir, 'projects');
+    const { matched, refused } = await attemptProjectDirs(projectsDir, roots);
+    await mkdir(L.claudeTranscripts, { recursive: true });
+    await copyProjectDirs(matched, L.claudeTranscripts);
+    const tu = await usageOfDir(L.claudeTranscripts);
+    const forget = {
+      trustEntries: [] as string[],
+      projectDirs: [] as string[],
+      historyLines: 0,
+      sessionFiles: [] as string[],
+      refusedDirs: refused.map((r) => ({ name: r.name, cwds: r.cwds.slice(0, 5) })),
+      errors: [] as string[],
+    };
+    const step = async (name: string, f: () => Promise<void>) => {
+      try {
+        await f();
+      } catch (e) {
+        forget.errors.push(`${name}: ${(e as Error).message}`);
+      }
+    };
+    await step('trust', async () => void (forget.trustEntries = await forgetTrust(profile.claudeJson, roots)));
+    await step('projects', async () => void (forget.projectDirs = await forgetProjectDirs(projectsDir, matched)));
+    await step('history', async () => void (forget.historyLines = await forgetHistory(path.join(profile.dir, 'history.jsonl'), roots)));
+    await step('sessions', async () => void (forget.sessionFiles = await forgetSessions(profile.dir, tu.sessions)));
+    details.forget = forget;
+
+    const usage = tu.usage;
+    const expected = settingModels(input.models);
+    details.models = usage.map((u) => u.model);
+    details.unexpectedModels = usage.map((u) => u.model).filter((m) => !expected.has(m));
+    details.cacheCreate1h = tu.cacheCreate1h;
+    details.transcripts = { files: tu.files, sessions: tu.sessions.length, messages: tu.messages, folders: matched.map((m) => m.name) };
+    details.orchestratorDir = orchestratorDir;
+    if (lonca) {
+      const mihenkUsd = this.opts.prices ? costOf(usage, this.opts.prices, tu.cacheCreate1h) : null;
+      details.lonca = {
+        runs: lonca.runs,
+        costUsd: lonca.costUsd,
+        costByStage: lonca.costByStage,
+        models: lonca.models,
+        pipeline: lonca.pipeline,
+        events: lonca.events,
+        leadEvents: lonca.leadEvents,
+      };
+      details.costCheck = {
+        loncaUsd: lonca.costUsd,
+        transcriptsUsd: mihenkUsd,
+        notInLonca: mihenkUsd === null ? null : mihenkUsd - lonca.costUsd,
+      };
+    }
+    const turns = Object.values(tu.messages).reduce((s, x) => s + x, 0);
+    return { usage, branch, turns: turns || null };
+  }
+
+  private async findBranch(input: AttemptInput, lonca: LoncaView | null): Promise<{ name: string | null; where: 'remote' | 'clone' }> {
+    const candidates = new Set<string>();
+    if (lonca?.task?.branch) candidates.add(lonca.task.branch);
+    const remoteRefs = (await gitTry(input.remoteDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).stdout.split('\n').filter((b) => b && b !== 'main');
+    for (const b of remoteRefs) candidates.add(b);
+    const cloneRefs = (await gitTry(input.repoDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).stdout.split('\n').filter((b) => b && b !== 'main');
+    for (const b of cloneRefs) candidates.add(b);
+    for (const b of candidates) {
+      if ((await gitTry(input.remoteDir, ['rev-parse', '--verify', '-q', `refs/heads/${b}`])).code === 0) return { name: b, where: 'remote' };
+    }
+    for (const b of candidates) {
+      if ((await gitTry(input.repoDir, ['rev-parse', '--verify', '-q', `refs/heads/${b}`])).code !== 0) continue;
+      if ((await gitTry(input.repoDir, ['diff', '--quiet', input.baseSha, b])).code === 1) return { name: b, where: 'clone' };
+    }
+    return { name: null, where: 'clone' };
+  }
+}
+
