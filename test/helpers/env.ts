@@ -23,7 +23,7 @@ export function fakeMeta(over: Partial<RunMeta> = {}): RunMeta {
     arms: ['x'],
     models: { name: 'low', hash: 'h-low', setting: { id: 'low', description: 'd', default: { model: 'm', effort: 'low' } } },
     taskset: { version: '1', fingerprint: 'fp-1', tasks: {} },
-    options: { repeats: 1, concurrency: 1, sets: ['dev'], tasks: null },
+    options: { repeats: 1, concurrency: 1, sets: ['dev'], tasks: null, margin: 10 },
     versions: { mihenk: '0', node: 'v22', git: 'g', openssl: 'o', arms: {} },
     machine: { platform: 'darwin', release: '', arch: 'arm64', cpu: '', cpus: 1, memoryGb: 1 },
     plan: [],

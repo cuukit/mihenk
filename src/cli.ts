@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { makeAdapters } from './adapters/registry.js';
-import { compareRuns, runFigures } from './figures/index.js';
+import { compareRuns, declaredMargin, runFigures } from './figures/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
@@ -21,10 +21,10 @@ const USAGE = `mihenk: a benchmark for AI coding tools
 
   mihenk validate [task...] --tasks <root>          prove tasks before they are admitted
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> --tasks <root>
-             [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--runs <dir>]
+             [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
   mihenk run --resume <id> --tasks <root> [--runs <dir>]
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
-  mihenk compare <runA> <runB> [--margin 10] [--arm-a a] [--arm-b b] [--json]
+  mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--json]   δ is the one runB declared
   mihenk seal --tasks <root> [task...] [--keep]     encrypt hidden/ into hidden.enc (MIHENK_KEY)
   mihenk unseal --tasks <root> [task...]            decrypt hidden.enc back into hidden/
 
@@ -133,6 +133,7 @@ async function main(argv: string[]): Promise<number> {
         view,
         signal: ac.signal,
         ...(v.repeats ? { repeats: Number(v.repeats) } : {}),
+        ...(v.margin ? { margin: Number(v.margin) } : {}),
         ...(v.concurrency ? { concurrency: Number(v.concurrency) } : {}),
         ...(sets.length ? { sets } : {}),
         ...(v.task?.length ? { taskIds: v.task } : {}),
@@ -162,7 +163,7 @@ async function main(argv: string[]): Promise<number> {
       const c = compareRuns(
         { ...a, arm: pickArm(a.meta, v['arm-a'], b.meta) },
         { ...b, arm: pickArm(b.meta, v['arm-b'], a.meta) },
-        { margin: v.margin ? Number(v.margin) : 10 },
+        { margin: declaredMargin(b.meta, v.margin ? Number(v.margin) : undefined) },
       );
       out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
       return 0;

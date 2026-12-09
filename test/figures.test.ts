@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { comparePaired, flips, verdictOf } from '../src/figures/compare.js';
-import { armFigures, assertComparable, ComparisonRefused, compareRuns, MIN_SLICE_TASKS } from '../src/figures/index.js';
+import { armFigures, assertComparable, ComparisonRefused, compareRuns, declaredMargin, MIN_SLICE_TASKS } from '../src/figures/index.js';
 import { integrityNext, integrityState, integrityVerdict } from '../src/figures/integrity.js';
 import { consistency, mihenkScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
 import { percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
@@ -264,6 +264,13 @@ describe('comparison refusals (abuse cases)', () => {
   it('refuses to compare an integrity run', () => {
     const integ = fakeMeta({ id: 'B', tier: 'integrity', taskset: base.taskset });
     expect(() => assertComparable(base, integ)).toThrow(/integrity/);
+  });
+
+  it('refuses a margin other than the one declared before the run', () => {
+    const b = fakeMeta({ id: 'B', taskset: base.taskset, options: { ...base.options, margin: 5 } });
+    expect(declaredMargin(b, undefined)).toBe(5);
+    expect(declaredMargin(b, 5)).toBe(5);
+    expect(() => declaredMargin(b, 20)).toThrow(/declared a margin of 5/);
   });
 
   it('refuses an arm the run does not have', () => {

@@ -103,3 +103,24 @@ describe('the tool environment (abuse cases)', () => {
     }
   });
 });
+
+describe('live view', () => {
+  it('redraws in place: one line per running attempt, the tally at the bottom', async () => {
+    const { LiveView } = await import('../src/ui/live.js');
+    const { fakeRecord } = await import('./helpers/env.js');
+    let out = '';
+    const v = new LiveView(painter('none'), { write: (s: string) => (out += s), columns: 120, rows: 30 } as unknown as NodeJS.WriteStream);
+    const a = { task: 't1', arm: 'x', n: 1 };
+    v.plan([a, { task: 't2', arm: 'x', n: 1 }], 'mihenk test');
+    v.start(a);
+    v.progress(a, { stage: 'implement', round: 2, note: 'Edit' });
+    expect(out).toContain('… implement round 2  t1  x  #1');
+    v.finish(a, fakeRecord({ task: 't1', n: 1, outcome: 'solved', arm: 'x' }));
+    v.end();
+    const lastFrame = out.split('\x1b[J').pop()!;
+    expect(lastFrame).toContain('✓ solved  t1  x  #1');
+    expect(lastFrame).toContain('· 1 queued');
+    expect(lastFrame.trim().split('\n').pop()).toMatch(/false done 0/);
+    expect(out).toMatch(/\x1b\[\d+F/);
+  });
+});

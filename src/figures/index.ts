@@ -202,6 +202,19 @@ export type Comparison = {
   models: string;
 };
 
+/**
+ * δ is the one declared before the run (run B's, the run under judgment). A
+ * different δ given afterwards is refused: a margin chosen after seeing the
+ * data would hand out "not worse" at will.
+ */
+export function declaredMargin(b: RunMeta, given: number | undefined): number {
+  const declared = b.options.margin;
+  if (given !== undefined && declared !== undefined && given !== declared) {
+    throw new ComparisonRefused(`refused: run ${b.id} declared a margin of ${declared} points before it ran; a margin of ${given} cannot be chosen afterwards`);
+  }
+  return given ?? declared ?? 10;
+}
+
 export function compareRuns(
   a: { meta: RunMeta; records: AttemptRecord[]; arm: string },
   b: { meta: RunMeta; records: AttemptRecord[]; arm: string },

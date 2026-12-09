@@ -25,7 +25,8 @@ export type RunMeta = {
   arms: string[];
   models: { name: string; hash: string; setting: ModelSetting };
   taskset: { version: string; fingerprint: string; tasks: Record<string, TaskMeta> };
-  options: { repeats: number; concurrency: number; sets: TaskSet[]; tasks: string[] | null };
+  /** `margin` is δ in points, declared before the run for later comparisons. */
+  options: { repeats: number; concurrency: number; sets: TaskSet[]; tasks: string[] | null; margin: number };
   versions: { mihenk: string; node: string; git: string; openssl: string; arms: Record<string, Record<string, string>> };
   machine: { platform: string; release: string; arch: string; cpu: string; cpus: number; memoryGb: number };
   plan: PlannedAttempt[];

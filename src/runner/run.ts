@@ -21,6 +21,8 @@ import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { attemptDir, loadRecords, setAside, writeRunMeta } from './store.js';
 import type { AttemptRecord, PlannedAttempt, RunMeta, TaskMeta, Tier } from './types.js';
 
+export const DEFAULT_MARGIN = 10;
+
 /** Grace past a task's budget before Mihenk stops a tool that did not stop itself. */
 const HARD_STOP_GRACE_MS = 2 * 60_000;
 
@@ -226,6 +228,8 @@ export type RunOptions = {
   signal: AbortSignal;
   repeats?: number;
   concurrency?: number;
+  /** δ for comparisons against this run, declared now (default 10 points). */
+  margin?: number;
   sets?: TaskSet[];
   taskIds?: string[];
   /** Resume this run directory instead of starting a new one. */
@@ -268,7 +272,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
         fingerprint: o.repo.fingerprint,
         tasks: Object.fromEntries(tasks.map((t) => [t, taskMeta(o.repo.tasks.get(t)!)])),
       },
-      options: { repeats, concurrency: o.concurrency ?? 1, sets, tasks: o.taskIds?.length ? o.taskIds : null },
+      options: { repeats, concurrency: o.concurrency ?? 1, sets, tasks: o.taskIds?.length ? o.taskIds : null, margin: o.margin ?? DEFAULT_MARGIN },
       versions: {
         mihenk: await mihenkVersion(),
         node: process.version,
