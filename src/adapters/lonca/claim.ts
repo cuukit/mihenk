@@ -81,13 +81,15 @@ export function readTaskView(raw: unknown): TaskView | null {
   const o = raw as Record<string, unknown>;
   const p = (o.pipeline && typeof o.pipeline === 'object' ? o.pipeline : o) as Record<string, unknown>;
   if (typeof p.stage !== 'string' && typeof p.status !== 'string') return null;
-  const question = (p.question ?? o.question ?? null) as TaskView['question'];
+  const q = (p.question ?? o.question ?? null) as (Record<string, unknown> & { data?: Record<string, unknown> }) | null;
+  // task_status puts the question's words under `data` ({ kind, stageAgent, data: { text, evidence } }).
+  const question = q && typeof q === 'object' ? ({ ...(q.data && typeof q.data === 'object' ? q.data : {}), kind: q.kind } as TaskView['question']) : null;
   return {
     stage: typeof p.stage === 'string' ? p.stage : null,
     substage: typeof p.substage === 'string' ? p.substage : null,
     status: typeof p.status === 'string' ? p.status : null,
     round: typeof p.round === 'number' ? p.round : null,
-    question: question && typeof question === 'object' ? question : null,
+    question,
     pause: (p.pause ?? null) as TaskView['pause'],
     pendingCards: Array.isArray(p.pendingCards) ? p.pendingCards : [],
   };

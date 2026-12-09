@@ -49,7 +49,9 @@ login-shell wrapper.
    then `wait_for_events` (long poll, 20 s) and `task_status` in a loop.
    Each stage or round change goes to `onProgress`. Nobody answers a card.
 6. **Cleanup, always** (done, stopped, timeout, abort, a harness failure):
-   the app is stopped (below), its tmux server killed, the orchestrator
+   the app is stopped (below), its tmux server killed, every process below
+   either waited for (up to 20 s: a Claude Code session writes its profile
+   as it exits, so forgetting earlier left an entry behind), the orchestrator
    folder removed after the leads' turns are copied out of it, the Claude
    entries forgotten. Kept under `transcripts/lonca/` (the runner keeps only
    `transcripts/`): the config and its frozen template, `state.json`, Lonca's
@@ -144,7 +146,8 @@ not name.
 | Lonca's sockets and the leads' folders | `$TMPDIR/lonca-orchestrator-<sha256(config)[:8]>` | removed after the app stops (the leads' turns copied first) |
 | Lonca's tmux server | socket `lonca-<sha256(config)[:8]>` | `tmux -L … kill-server` |
 | The app process | | SIGTERM to the pid holding this profile's `lonca.db` open (else the one listening on this attempt's DevTools port with that port in its arguments and the app's binary as its program); SIGKILL only if it is still that pid after 20 s |
-| Trust entries | the Claude profile's `.claude.json` `projects` | keys below an attempt root removed |
+| Trust for the clone | the Claude profile's `.claude.json` `projects[<clone>].hasTrustDialogAccepted`, set before launch | removed with the other trust entries |
+| Trust entries Lonca and Claude Code add (worktree, story folder, graph folder) | the same file | keys below an attempt root removed |
 | Transcripts | `<profile>/projects/<cwd>` | copied, then removed when every working directory they name is below a root |
 | Prompt history | `<profile>/history.jsonl` | lines whose `project` is below a root |
 | Session files | `<profile>/file-history|session-env|todos/<session id>*` | removed for the attempt's own session ids |
@@ -158,6 +161,13 @@ files are changed while their sessions may be writing them; each is read,
 changed and replaced in one step, and only when something of the attempt is in
 it. `details.forget` lists what was removed and any folder that was refused.
 
+**Trusting the clone.** Lonca trusts a task's worktree for Claude Code only
+when the repository's main checkout is trusted (`agent/claudeTrust.ts`);
+otherwise its stage agent fails at Claude Code's trust question and the
+task stops with a question only the person can answer in a terminal. A
+person trusts their repository once before using Lonca on it, so the adapter
+does the same for the clone, and forgets it afterwards.
+
 ## Known gaps
 
 - Claude Code's background calls (titles, summaries on a small model) are not
@@ -168,3 +178,7 @@ it. `details.forget` lists what was removed and any folder that was refused.
 - The leads' effort and model come from `roles.lead`; the task leads have no
   separate role.
 - `budget.usd` is checked once a minute, from the transcripts.
+- Only one release (12.5.7) has been driven. The renderer's operator calls,
+  `task_status`'s shape and the database columns read in `db.ts` are
+  Lonca's internals and may change between releases; a change shows as an
+  `infra` attempt, or as an empty `details.lonca`.

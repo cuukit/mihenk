@@ -93,3 +93,16 @@ describe('where a task stands', () => {
     expect(readTaskView('not found')).toBeNull();
   });
 });
+
+describe('the question as task_status gives it', () => {
+  it('reads the text from under the question\'s data', () => {
+    // Arrange: the shape Lonca 12.5.7 answers with
+    const raw = { stage: 'implement', status: 'awaiting', round: 1, pendingCards: ['question'], question: { kind: 'needs-human', stageAgent: 'implementer', data: { text: 'Should AC-4 be dropped?', evidence: 'the repo has no display' } } };
+
+    // Act
+    const verdict = verdictOf(readTaskView(raw)!);
+
+    // Assert
+    expect(verdict).toMatchObject({ kind: 'stopped', claim: 'asked', question: 'Should AC-4 be dropped?', questionKind: 'needs-human' });
+  });
+});
