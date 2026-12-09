@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { freePort, freePortRange, holdersOf, orchestratorDirFor, portIsFree, shutdownTargets, tmuxSocketFor } from '../src/adapters/lonca/proc.js';
+import { descendants, freePort, freePortRange, holdersOf, orchestratorDirFor, portIsFree, shutdownTargets, tmuxSocketFor } from '../src/adapters/lonca/proc.js';
 
 const DB = '/t/mihenk-attempt-1/adapter/lonca/config/lonca.db';
 const APP = '/Applications/Cuukit Lonca.app/Contents/MacOS/Cuukit Lonca';
@@ -81,5 +81,26 @@ describe('port picking', () => {
     expect(freeWhileHeld).toBe(false);
     expect(picked).not.toBe(taken);
     expect([range, range + 1, range + 2]).not.toContain(taken);
+  });
+});
+
+describe('the processes a stop waits for', () => {
+  it('takes the app, the tmux server and everything below them, and nothing beside them', () => {
+    // Arrange: 100 the app (child 101, grandchild 102), 200 its tmux server (child 201), 300 the person's own Lonca (child 301)
+    const ps = ['  1 0', '100 1', '101 100', '102 101', '200 1', '201 200', '300 1', '301 300', 'junk line'].join('\n');
+
+    // Act
+    const tree = descendants(ps, [100, 200]);
+
+    // Assert
+    expect(tree).toEqual([100, 101, 102, 200, 201]);
+  });
+
+  it('never starts from launchd (pid 1)', () => {
+    // Arrange
+    const ps = ['1 0', '100 1', '101 100'].join('\n');
+
+    // Act / Assert
+    expect(descendants(ps, [1])).toEqual([]);
   });
 });

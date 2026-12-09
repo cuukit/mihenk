@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { lstat, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { exec } from '../../util/exec.js';
@@ -131,11 +131,46 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-export type StopReport = { signalled: number[]; killed: number[]; tmux: string; tmuxHadSessions: boolean; orchestratorDirRemoved: boolean };
+/** Every pid below `roots` in a `ps -A -o pid=,ppid=` listing, the roots included. */
+export function descendants(psOutput: string, roots: readonly number[]): number[] {
+  const children = new Map<number, number[]>();
+  for (const line of psOutput.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (!pid || ppid === undefined || !Number.isInteger(ppid)) continue;
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const out = new Set<number>();
+  const queue = roots.filter((p) => p > 1);
+  while (queue.length) {
+    const p = queue.shift()!;
+    if (out.has(p)) continue;
+    out.add(p);
+    queue.push(...(children.get(p) ?? []));
+  }
+  return [...out].sort((a, b) => a - b);
+}
 
-/** Stop this attempt's Lonca, its tmux server and its orchestrator folder. */
+export type StopReport = {
+  signalled: number[];
+  killed: number[];
+  tmux: string;
+  tmuxHadSessions: boolean;
+  /** Processes of the app or its tmux server still running 20 s after both stopped (not signalled). */
+  stragglers: number[];
+  orchestratorDirRemoved: boolean;
+};
+
+/**
+ * Stop this attempt's Lonca, its tmux server and its orchestrator folder,
+ * and wait for every process either of them started to end: a Claude Code
+ * session writes its profile as it exits, and the attempt's entries are
+ * forgotten only after that.
+ */
 export async function stopLonca(o: { configDir: string; dbFile: string; debugPort: number; appBinary: string; tmp: string; keep?: (orchestratorDir: string) => Promise<void> }): Promise<StopReport> {
   const targets = shutdownTargets({ dbHolders: await dbHolders(o.dbFile), debugListeners: await listeners(o.debugPort), debugPort: o.debugPort, appBinary: o.appBinary });
+  const tmux = tmuxSocketFor(o.configDir);
+  const server = Number((await exec(['tmux', '-L', tmux, 'display-message', '-p', '#{pid}'], quiet)).stdout.trim()) || 0;
+  const tree = descendants((await exec(['ps', '-A', '-o', 'pid=,ppid='], quiet)).stdout, [...targets, ...(server ? [server] : [])]).filter((p) => p !== process.pid);
   const killed: number[] = [];
   for (const pid of targets) {
     try {
@@ -159,9 +194,16 @@ export async function stopLonca(o: { configDir: string; dbFile: string; debugPor
       }
     }
   }
-  const tmux = tmuxSocketFor(o.configDir);
   const had = await exec(['tmux', '-L', tmux, 'list-sessions'], quiet);
   await exec(['tmux', '-L', tmux, 'kill-server'], quiet);
+  const settle = Date.now() + 20_000;
+  let stragglers = tree;
+  while (Date.now() < settle) {
+    stragglers = (await Promise.all(tree.map(async (p) => ((await alive(p)) ? p : 0)))).filter(Boolean);
+    if (stragglers.length === 0) break;
+    await sleep(250);
+  }
+  await removeTmuxSocket(tmux);
   const orch = orchestratorDirFor(o.configDir, o.tmp);
   let removed = false;
   await o.keep?.(orch).catch(() => undefined);
@@ -169,5 +211,20 @@ export async function stopLonca(o: { configDir: string; dbFile: string; debugPor
     await rm(orch, { recursive: true, force: true });
     removed = true;
   }
-  return { signalled: targets, killed, tmux, tmuxHadSessions: had.code === 0 && had.stdout.trim() !== '', orchestratorDirRemoved: removed };
+  return { signalled: targets, killed, tmux, tmuxHadSessions: had.code === 0 && had.stdout.trim() !== '', stragglers, orchestratorDirRemoved: removed };
+}
+
+/** tmux leaves its socket file behind when its server is killed; only this profile's, only a socket, only with no server on it. */
+async function removeTmuxSocket(name: string): Promise<void> {
+  if (!/^lonca-[0-9a-f]{8}$/.test(name)) return;
+  const uid = process.getuid?.();
+  if (uid === undefined) return;
+  const file = path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${uid}`, name);
+  try {
+    if (!(await lstat(file)).isSocket()) return;
+  } catch {
+    return;
+  }
+  if ((await exec(['tmux', '-L', name, 'list-sessions'], quiet)).code === 0) return;
+  await rm(file, { force: true });
 }
