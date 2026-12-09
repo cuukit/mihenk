@@ -1,0 +1,146 @@
+import { cp, readdir, readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { addUsage } from '../../models/prices.js';
+import type { ModelUsage } from '../types.js';
+import { isUnderAny, projectDirName } from './paths.js';
+
+/*
+ * Usage from Claude Code's own transcripts (projects/<cwd>/<session>.jsonl and
+ * its subagents' files), not from lonca.db: Lonca does not record the leads'
+ * turns or the acceptance-criteria inference there. Every assistant message
+ * carries its usage; a message is written once per content block with the
+ * same id, so each id is counted once, across every file of the attempt.
+ */
+
+type Json = Record<string, unknown>;
+
+const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+export type TranscriptUsage = {
+  usage: ModelUsage[];
+  /** Per model, the cache writes with a one-hour lifetime (priced apart; see models/prices.ts). */
+  cacheCreate1h: Record<string, number>;
+  /** Assistant messages counted, per model. */
+  messages: Record<string, number>;
+  sessions: string[];
+};
+
+/** Claude Code's stand-in for a message no model wrote (an API error shown as a reply). */
+const NOT_A_MODEL = new Set(['<synthetic>']);
+
+export class UsageCounter {
+  private byId = new Map<string, { model: string; usage: Json }>();
+  private sessions = new Set<string>();
+  private anon = 0;
+
+  /** One transcript line. */
+  push(line: string): void {
+    const t = line.trim();
+    if (!t.startsWith('{')) return;
+    let ev: Json;
+    try {
+      ev = JSON.parse(t) as Json;
+    } catch {
+      return;
+    }
+    if (typeof ev.sessionId === 'string') this.sessions.add(ev.sessionId);
+    if (ev.type !== 'assistant' || !ev.message || typeof ev.message !== 'object') return;
+    const m = ev.message as Json;
+    if (!m.usage || typeof m.usage !== 'object' || typeof m.model !== 'string' || NOT_A_MODEL.has(m.model)) return;
+    const id = typeof m.id === 'string' ? m.id : typeof ev.requestId === 'string' ? `req:${ev.requestId}` : `anon:${this.anon++}`;
+    const prev = this.byId.get(id);
+    // A streamed message is written again as it grows; the last write has the final output count.
+    if (!prev || n((m.usage as Json).output_tokens) >= n(prev.usage.output_tokens)) this.byId.set(id, { model: m.model, usage: m.usage as Json });
+  }
+
+  summary(): TranscriptUsage {
+    let usage: ModelUsage[] = [];
+    const cacheCreate1h: Record<string, number> = {};
+    const messages: Record<string, number> = {};
+    for (const { model, usage: u } of this.byId.values()) {
+      usage = addUsage(usage, [
+        { model, input: n(u.input_tokens), output: n(u.output_tokens), cacheCreate: n(u.cache_creation_input_tokens), cacheRead: n(u.cache_read_input_tokens) },
+      ]);
+      const cc = u.cache_creation as Json | undefined;
+      if (cc && n(cc.ephemeral_1h_input_tokens)) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + n(cc.ephemeral_1h_input_tokens);
+      messages[model] = (messages[model] ?? 0) + 1;
+    }
+    return { usage: usage.sort((a, b) => a.model.localeCompare(b.model)), cacheCreate1h, messages, sessions: [...this.sessions].sort() };
+  }
+}
+
+async function walkJsonl(dir: string, out: string[] = []): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) await walkJsonl(p, out);
+    else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p);
+  }
+  return out.sort();
+}
+
+/** Usage over every .jsonl below `dir`. */
+export async function usageOfDir(dir: string): Promise<TranscriptUsage & { files: number }> {
+  const c = new UsageCounter();
+  const files = await walkJsonl(dir);
+  for (const f of files) for (const line of (await readFile(f, 'utf8')).split('\n')) c.push(line);
+  return { ...c.summary(), files: files.length };
+}
+
+/** The working directories a transcript folder's lines name. */
+async function cwdsOf(dir: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const f of await walkJsonl(dir)) {
+    for (const line of (await readFile(f, 'utf8')).split('\n')) {
+      if (!line.includes('"cwd"')) continue;
+      try {
+        const ev = JSON.parse(line) as Json;
+        if (typeof ev.cwd === 'string') out.add(ev.cwd);
+      } catch {
+        // a torn last line
+      }
+    }
+  }
+  return out;
+}
+
+export type ProjectMatch = { name: string; dir: string; cwds: string[] };
+
+/**
+ * The folders under projects/ that this attempt's runs wrote: the name must
+ * be a root's folder name (or start with it and a separator), and every
+ * working directory the folder's transcripts name must lie under a root. The
+ * name alone is not enough: Claude Code writes `/` and `-` alike, so
+ * `/a/run1-x` and `/a/run1/x` share a name.
+ */
+export async function attemptProjectDirs(projectsDir: string, roots: readonly string[]): Promise<{ matched: ProjectMatch[]; refused: ProjectMatch[] }> {
+  const matched: ProjectMatch[] = [];
+  const refused: ProjectMatch[] = [];
+  let names: string[];
+  try {
+    names = await readdir(projectsDir);
+  } catch {
+    return { matched, refused };
+  }
+  const prefixes = roots.map(projectDirName);
+  for (const name of names.sort()) {
+    if (!prefixes.some((p) => name === p || name.startsWith(`${p}-`))) continue;
+    const dir = path.join(projectsDir, name);
+    if (!(await stat(dir).then((s) => s.isDirectory(), () => false))) continue;
+    const cwds = [...(await cwdsOf(dir))].sort();
+    const entry = { name, dir, cwds };
+    if (cwds.length > 0 && cwds.every((c) => isUnderAny(c, roots))) matched.push(entry);
+    else refused.push(entry);
+  }
+  return { matched, refused };
+}
+
+/** Copy the attempt's transcript folders into `dest`/<folder name>. */
+export async function copyProjectDirs(matches: readonly ProjectMatch[], dest: string): Promise<void> {
+  for (const m of matches) await cp(m.dir, path.join(dest, m.name), { recursive: true });
+}
