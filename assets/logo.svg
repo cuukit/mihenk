@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<title>Cuukit Mihenk — streaks on a touchstone</title>
+<desc>A touchstone carrying three streaks of rising length. A goldsmith rubs the metal under test beside known samples and compares the streaks; here they also read as rising bars. The stone and the count of streaks are a modern metaphor for measuring against a fixed reference, not a historical emblem.</desc>
+<defs>
+<linearGradient id="pearl" gradientUnits="userSpaceOnUse" x1="250" y1="220" x2="780" y2="820"><stop stop-color="#FFFCF5"/><stop offset=".5" stop-color="#F1F4F1"/><stop offset="1" stop-color="#D8E3EF"/></linearGradient>
+<linearGradient id="indigo" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#754CFF"/><stop offset="1" stop-color="#5B34D9"/></linearGradient>
+<mask id="stone" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+<path fill="white" d="M404 224 H690 Q800 224 800 334 V620 Q800 800 620 800 H334 Q224 800 224 690 V404 Q224 224 404 224 Z"/>
+<path d="M314 608 L390 494 M420 630 L550 435 M526 652 L710 376" fill="none" stroke="black" stroke-width="68" stroke-linecap="round"/>
+</mask></defs>
+<rect width="1024" height="1024" rx="224" fill="url(#indigo)"/><rect width="1024" height="1024" fill="url(#pearl)" mask="url(#stone)"/>
+</svg>

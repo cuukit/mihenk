@@ -1,4 +1,9 @@
-# Mihenk
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/mihenk-logo-on-dark.svg">
+    <img src="assets/mihenk-logo-on-light.svg" alt="Mihenk" width="300">
+  </picture>
+</p>
 
 A benchmark for AI coding tools that carry a task from an issue to a branch.
 
