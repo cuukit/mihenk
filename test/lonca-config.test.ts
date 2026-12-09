@@ -1,0 +1,217 @@
+import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import YAML from 'yaml';
+import { configTemplate, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import type { Fixture } from '../src/adapters/types.js';
+import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
+import { ROOT, tempDir } from './helpers/env.js';
+
+const fixture: Fixture = {
+  id: 'tiny-shop',
+  install: [],
+  test: ['node', '--test', 'test/**/*.test.js'],
+  gate: [['node', 'scripts/lint.js'], ['node', '--test', 'test/**/*.test.js']],
+  protected: ['test/**'],
+};
+
+type Doc = {
+  issues: { root: string };
+  workspaces: { id: string; local_tasks: { prefix: string }; repos: Record<string, unknown>[] }[];
+  agents: { id: string; command: string }[];
+  ai: { command: string; args: string[] };
+  orchestration: { concurrency: number; workspace_lead: Record<string, unknown>; stage_agents: Record<string, Record<string, unknown>> };
+};
+
+let low: ModelSetting;
+beforeAll(async () => {
+  low = await loadModelSetting('low');
+});
+
+describe('the Lonca config for a fixture', () => {
+  it('names one workspace and one repository with the fixture gate and tests policy', () => {
+    // Act
+    const t = configTemplate(fixture, low);
+    const doc = t.doc as Doc;
+
+    // Assert
+    expect(doc.workspaces).toHaveLength(1);
+    const repo = doc.workspaces[0]!.repos[0]!;
+    expect(doc.workspaces[0]!.repos).toHaveLength(1);
+    expect(repo.path).toBe(SLOT.repoPath);
+    expect(repo.base).toBe('origin/main');
+    expect(repo.branch_pattern).toBe('feature/{{issueKey}}-{{slug}}');
+    expect((repo.gate as { commands: string[][] }).commands).toEqual(fixture.gate);
+    const tests = repo.tests as { match: string[]; forbidden: string[]; guide: string };
+    expect(tests.match).toEqual(['^node\\s+--test(\\s|$)']);
+    expect(tests.forbidden).toEqual([]);
+    expect(tests.guide).toContain('node --test test/**/*.test.js');
+    expect(repo.run).toBeUndefined();
+    expect(doc.orchestration.concurrency).toBe(1);
+    expect(doc.ai.command).toBe('claude');
+  });
+
+  it('takes every stage agent and the leads from the setting roles', () => {
+    // Arrange
+    const setting: ModelSetting = {
+      ...low,
+      roles: { ...low.roles!, implementer: { model: 'claude-sonnet-5-5', effort: 'high' }, lead: { model: 'claude-opus-5-5', effort: 'medium' } },
+    };
+
+    // Act
+    const doc = configTemplate(fixture, setting).doc as Doc;
+
+    // Assert
+    const s = doc.orchestration.stage_agents;
+    expect(Object.keys(s).sort()).toEqual(['final_check', 'implementer', 'planner', 'reviewer', 'test_runner', 'test_scenario']);
+    expect(s.implementer).toEqual({ agent: 'claude-stage', model: 'claude-sonnet-5-5', effort: 'high' });
+    expect(s.test_runner!.agent).toBe('claude-stage');
+    expect(s.planner).toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
+    expect(doc.orchestration.workspace_lead).toEqual({ agent: 'claude-lead', model: 'claude-opus-5-5', effort: 'medium', transport: 'cli' });
+    expect(doc.agents.map((a) => a.id)).toEqual(['claude-stage', 'claude-lead']);
+  });
+
+  it('falls back to the default model where a setting has no roles', () => {
+    // Arrange
+    const plain: ModelSetting = { id: 'p', description: 'd', default: { model: 'claude-sonnet-5-5', effort: 'medium' } };
+
+    // Act
+    const doc = configTemplate(fixture, plain).doc as Doc;
+
+    // Assert
+    for (const s of Object.values(doc.orchestration.stage_agents)) expect(s.model).toBe('claude-sonnet-5-5');
+    expect(doc.orchestration.workspace_lead.model).toBe('claude-sonnet-5-5');
+  });
+
+  it('is the same text and hash from run to run, whatever the attempt fills in', () => {
+    // Act
+    const a = configTemplate(fixture, low);
+    const b = configTemplate(fixture, low);
+    const x = instantiate(a, { repoPath: '/x/repo', issuesRoot: '/x/issues', portStart: 41000 });
+    const y = instantiate(b, { repoPath: '/y/repo', issuesRoot: '/y/issues', portStart: 42000 });
+
+    // Assert
+    expect(a.text).toBe(b.text);
+    expect(a.hash).toBe(b.hash);
+    expect(x).not.toBe(y);
+    expect(x).not.toContain('{{MIHENK');
+    expect((YAML.parse(x) as Doc).workspaces[0]!.repos[0]!.path).toBe('/x/repo');
+  });
+
+  it('changes its hash when the model setting changes', async () => {
+    expect(configTemplate(fixture, low).hash).not.toBe(configTemplate(fixture, await loadModelSetting('mid')).hash);
+  });
+
+  it('maps a run command to a shell line and a PORT pool', () => {
+    // Act
+    const t = configTemplate({ ...fixture, run: { command: ['node', 'server.js', "it's"], port: 3000 } }, low);
+    const repo = (YAML.parse(instantiate(t, { repoPath: '/r', issuesRoot: '/i', portStart: 45000 })) as Doc).workspaces[0]!.repos[0]!;
+
+    // Assert
+    expect(repo.run).toBe(`node server.js 'it'\\''s'`);
+    expect(repo.run_ports).toEqual({ PORT: { start: 45000, count: 1 } });
+  });
+});
+
+describe('installing in a worktree', () => {
+  it('leaves a plain package-manager install to Lonca', () => {
+    expect(installRoute(fixture).kind).toBe('lonca-builtin');
+    expect(installRoute({ ...fixture, install: [['pnpm', 'install', '--frozen-lockfile']] }).kind).toBe('lonca-builtin');
+    expect(installRoute({ ...fixture, install: [['npm', 'ci']] }).kind).toBe('lonca-builtin');
+  });
+
+  it('puts any other install first in the gate and in the guide', () => {
+    // Arrange
+    const f = { ...fixture, install: [['make', 'deps']] };
+
+    // Act
+    const repo = (configTemplate(f, low).doc as Doc).workspaces[0]!.repos[0]!;
+
+    // Assert
+    expect(installRoute(f).kind).toBe('gate-and-guide');
+    expect((repo.gate as { commands: string[][] }).commands[0]).toEqual(['make', 'deps']);
+    expect((repo.tests as { guide: string }).guide).toContain('make deps');
+  });
+});
+
+describe('the test-run pattern', () => {
+  it('keeps the command words and drops file arguments', () => {
+    expect(testMatchPattern(['node', '--test', 'test/**/*.test.js'])).toBe('^node\\s+--test(\\s|$)');
+    expect(testMatchPattern(['pnpm', 'exec', 'vitest', 'run'])).toBe('^pnpm\\s+exec\\s+vitest\\s+run(\\s|$)');
+    const re = new RegExp(testMatchPattern(['node', '--test', 'test/x.test.js']));
+    expect(re.test('node --test "test/**/*.test.js"')).toBe(true);
+    expect(re.test('node --test')).toBe(true);
+    expect(re.test('node --testing')).toBe(false);
+    expect(re.test('node server.js')).toBe(false);
+  });
+
+  it('quotes for a shell only what needs it', () => {
+    expect(shellQuote(['node', 'a b', '/x/y.js'])).toBe(`node 'a b' /x/y.js`);
+  });
+});
+
+describe('the story file', () => {
+  it('puts the acceptance criteria in the frontmatter and the rest in the body', () => {
+    // Arrange
+    const markdown = 'Do the thing.\n\n## Acceptance criteria\n\n- First one\n  continues here.\n- Second `code`\n\n## Notes\n\nMore.\n';
+
+    // Act
+    const text = storyFile({ title: 'A title', markdown });
+    const [, front, body] = /^---\n([\s\S]*?)---\n([\s\S]*)$/.exec(text)!;
+    const fm = YAML.parse(front!) as Record<string, unknown>;
+
+    // Assert
+    expect(fm.key).toBe('MH-1');
+    expect(fm.status).toBe('Ready for Analysis');
+    expect(fm.acceptance_criteria).toEqual([
+      { text: 'First one continues here.', e2e: false },
+      { text: 'Second `code`', e2e: false },
+    ]);
+    expect(body).toContain('Do the thing.');
+    expect(body).toContain('## Notes');
+    expect(body).not.toContain('First one');
+  });
+});
+
+describe('the settings file', () => {
+  it('turns the leads on at autopilot', () => {
+    expect(settingsFile(true)).toMatchObject({ orchestratorEnabled: true, leadsEnabled: true, autonomy: 'autopilot' });
+    expect(settingsFile(false)).toMatchObject({ leadsEnabled: false });
+  });
+});
+
+/*
+ * The generated config through Lonca's own loader, when its source is beside
+ * this repository (MIHENK_LONCA_SRC, else ../lonca): the check that the
+ * schema of the release under test accepts it.
+ */
+const LONCA_SRC = process.env.MIHENK_LONCA_SRC ?? path.resolve(ROOT, '..', 'lonca');
+const LOADER = path.join(LONCA_SRC, 'src', 'main', 'config', 'load.ts');
+
+// The loader reads no dotenv file here; a checkout whose install predates that dependency still loads.
+vi.mock('dotenv', () => ({ parse: () => ({}), default: { parse: () => ({}) } }));
+
+describe.skipIf(!existsSync(LOADER))("Lonca's loader", () => {
+  let t: Awaited<ReturnType<typeof tempDir>>;
+  beforeAll(async () => {
+    t = await tempDir('lonca-config');
+  });
+  afterAll(async () => t.cleanup());
+
+  it.each([
+    ['without a run command', fixture],
+    ['with a run command and a custom install', { ...fixture, install: [['make', 'deps']], run: { command: ['node', 'server.js'], port: 3000 } }],
+  ])('accepts the config %s', async (_name, f) => {
+    // Arrange
+    const { parseConfigText } = (await import(LOADER)) as { parseConfigText: (raw: string, file: string) => { orchestration: { workspaceLead: unknown } } };
+    await mkdir(path.join(t.dir, 'repo'), { recursive: true });
+    const text = instantiate(configTemplate(f, low), { repoPath: path.join(t.dir, 'repo'), issuesRoot: path.join(t.dir, 'issues'), portStart: 45000 });
+
+    // Act
+    const parsed = parseConfigText(text, path.join(t.dir, 'config.yaml'));
+
+    // Assert
+    expect(parsed.orchestration.workspaceLead).toBeTruthy();
+  });
+});

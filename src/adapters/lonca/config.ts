@@ -1,0 +1,220 @@
+import YAML from 'yaml';
+import type { ModelChoice, ModelSetting, Role } from '../../models/settings.js';
+import type { Argv, Fixture } from '../../tasks/types.js';
+import { sha256 } from '../../util/fs.js';
+
+/*
+ * The config.yaml Lonca runs an attempt on, generated from the fixture and the
+ * model setting alone. It is frozen with the task set: nothing here may depend
+ * on the release under test, the machine or the attempt, except the values
+ * `instantiate` fills in (paths and ports), which the hash leaves out.
+ */
+
+export const WORKSPACE_ID = 'mihenk';
+export const LOCAL_PREFIX = 'MH';
+/** The one story of an attempt: the issue under Lonca's own local-story key format. */
+export const STORY_KEY = `${LOCAL_PREFIX}-1`;
+export const STAGE_AGENT_ID = 'claude-stage';
+export const LEAD_AGENT_ID = 'claude-lead';
+export const QUERY_LABEL = 'Open';
+
+/** Placeholders the frozen template carries; `instantiate` replaces them. */
+export const SLOT = {
+  repoPath: '{{MIHENK_REPO}}',
+  issuesRoot: '{{MIHENK_ISSUES}}',
+  portStart: '{{MIHENK_PORT_START}}',
+} as const;
+
+export type InstallRoute =
+  /** Lonca's own setup step installs from the lockfile it finds (setup/install.ts); the fixture asks for nothing else. */
+  | { kind: 'lonca-builtin'; note: string }
+  /** Lonca has no configurable install command; the fixture's commands run first in the gate and the implementer is told to run them. */
+  | { kind: 'gate-and-guide'; note: string; commands: Argv[] };
+
+const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+
+/**
+ * Lonca prepares a worktree itself: its setup runs `<manager> install` for the
+ * package manager whose lockfile it finds (npm without one), and copies only
+ * small git-ignored files (`.worktreeinclude`), never node_modules. A config
+ * cannot name an install command. So a fixture whose install is a plain
+ * package-manager install is served by that step; anything else is run as the
+ * gate's first commands and named in the tests guide, the least-bad route
+ * the schema allows.
+ */
+export function installRoute(fixture: Fixture): InstallRoute {
+  if (fixture.install.length === 0) return { kind: 'lonca-builtin', note: 'the fixture installs nothing; Lonca runs its own lockfile-detected install when a package.json is present' };
+  const plain = fixture.install.every((argv) => PACKAGE_MANAGERS.has(argv[0] ?? '') && ['install', 'i', 'ci'].includes(argv[1] ?? ''));
+  if (plain) return { kind: 'lonca-builtin', note: `the fixture's install (${fixture.install.map((a) => a.join(' ')).join('; ')}) is served by Lonca's own lockfile-detected install` };
+  return {
+    kind: 'gate-and-guide',
+    commands: fixture.install,
+    note: "Lonca cannot run a custom install in a worktree; the fixture's install commands run first in the pre-PR gate and the tests guide tells the implementer to run them",
+  };
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** A word of a command (no path, glob or dotted file name): what names the test runner, not its targets. */
+const COMMAND_WORD = /^[A-Za-z0-9_:@=+-]+$/;
+
+/**
+ * The regex Lonca's hook uses to know a stage agent's Bash command is a test
+ * run: the leading words of the fixture's test command (`node --test`,
+ * `pnpm test`, `npx vitest run`), never its file arguments.
+ */
+export function testMatchPattern(test: Argv): string {
+  const words: string[] = [];
+  for (const arg of test) {
+    if (!COMMAND_WORD.test(arg)) break;
+    words.push(arg);
+  }
+  if (words.length === 0) words.push(test[0] ?? 'true');
+  return `^${words.map(escapeRegExp).join('\\s+')}(\\s|$)`;
+}
+
+/** An argv as one POSIX shell word list: Lonca's `run` is given to a shell. */
+export function shellQuote(argv: Argv): string {
+  return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
+}
+
+function roleChoice(models: ModelSetting, role: Role): ModelChoice {
+  return models.roles?.[role] ?? models.default;
+}
+
+/** Lonca's repository id: the fixture's id where it fits Lonca's pattern. */
+export function repoIdFor(fixture: Fixture): string {
+  return /^[a-z][a-z0-9-]*$/.test(fixture.id) ? fixture.id : 'repo';
+}
+
+export type ConfigTemplate = {
+  /** The config with SLOT placeholders: what is frozen and hashed. */
+  doc: Record<string, unknown>;
+  text: string;
+  hash: string;
+  install: InstallRoute;
+  repoId: string;
+};
+
+/**
+ * The frozen config for a fixture and a model setting. Every stage agent and
+ * both leads take their model and effort from `models.roles` (falling back to
+ * `models.default`); the leads are on (the settings file turns them on).
+ */
+export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTemplate {
+  const install = installRoute(fixture);
+  const repoId = repoIdFor(fixture);
+  const test = fixture.test.join(' ');
+  const guideLines = [
+    `Run this repository's tests with: ${test}`,
+    ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map((g) => g.join(' ')).join('; ')}`] : []),
+    ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map((c) => c.join(' ')).join('; ')}`] : []),
+  ];
+  const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...fixture.gate];
+  const repo: Record<string, unknown> = {
+    id: repoId,
+    path: SLOT.repoPath,
+    base: 'origin/main',
+    branch_pattern: 'feature/{{issueKey}}-{{slug}}',
+    tests: { match: [testMatchPattern(fixture.test)], forbidden: [], guide: guideLines.join('\n') },
+  };
+  if (gateCommands.length) repo.gate = { commands: gateCommands, timeout_minutes: 15 };
+  if (fixture.run) {
+    // The fixture's app reads PORT; Lonca hands each task a port from this pool. No e2e block: fixtures carry no E2E routine.
+    repo.run = shellQuote(fixture.run.command);
+    repo.run_ports = { PORT: { start: SLOT.portStart, count: 1 } };
+  }
+  const stage = (role: Role, terminal: boolean) => {
+    const c = roleChoice(models, role);
+    return { ...(terminal ? { agent: STAGE_AGENT_ID } : {}), model: c.model, effort: c.effort };
+  };
+  const lead = roleChoice(models, 'lead');
+  const doc: Record<string, unknown> = {
+    issues: { root: SLOT.issuesRoot },
+    workspaces: [{ id: WORKSPACE_ID, label: 'Mihenk', local_tasks: { prefix: LOCAL_PREFIX }, repos: [repo] }],
+    agents: [
+      {
+        id: STAGE_AGENT_ID,
+        label: 'Claude Code (stage agent)',
+        kind: 'claude',
+        status: 'hook',
+        command: 'claude --permission-mode auto {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}',
+      },
+      { id: LEAD_AGENT_ID, label: 'Claude Code (leads)', kind: 'claude', command: 'claude' },
+    ],
+    ai: { command: 'claude', args: ['-p', '{{model}}', '{{readDirs}}', '{{tools}}', '--output-format', 'stream-json', '--verbose'], timeout_ms: 120000 },
+    orchestration: {
+      concurrency: 1,
+      workspace_lead: { agent: LEAD_AGENT_ID, model: lead.model, effort: lead.effort, transport: 'cli' },
+      stage_agents: {
+        planner: stage('planner', false),
+        implementer: stage('implementer', true),
+        test_scenario: stage('test_scenario', false),
+        test_runner: stage('test_runner', true),
+        final_check: stage('final_check', false),
+        reviewer: stage('reviewer', false),
+      },
+    },
+  };
+  const text = YAML.stringify(doc, { lineWidth: 0 });
+  return { doc, text, hash: sha256(text), install, repoId };
+}
+
+/** The template with this attempt's paths and port filled in. */
+export function instantiate(template: ConfigTemplate, values: { repoPath: string; issuesRoot: string; portStart: number }): string {
+  const fill = (v: unknown): unknown => {
+    if (v === SLOT.repoPath) return values.repoPath;
+    if (v === SLOT.issuesRoot) return values.issuesRoot;
+    if (v === SLOT.portStart) return values.portStart;
+    if (Array.isArray(v)) return v.map(fill);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
+    return v;
+  };
+  return YAML.stringify(fill(template.doc), { lineWidth: 0 });
+}
+
+/** Lonca's settings file (state.json): orchestration on, the leads on autopilot, nothing else. */
+export function settingsFile(leads: boolean): Record<string, unknown> {
+  return {
+    orchestratorEnabled: true,
+    leadsEnabled: leads,
+    closeFinishedSessions: true,
+    autonomy: leads ? 'autopilot' : 'assistant',
+    loadControlEnabled: false,
+  };
+}
+
+/**
+ * The issue as a Lonca local story: the bullets under an "Acceptance
+ * criteria" heading become the author's criteria (as a person would write
+ * them in Lonca), everything else is the story's text.
+ */
+export function storyFile(issue: { title: string; markdown: string }, key = STORY_KEY): string {
+  const lines = issue.markdown.replace(/\r\n/g, '\n').split('\n');
+  const body: string[] = [];
+  const criteria: string[] = [];
+  let inCriteria = false;
+  for (const line of lines) {
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      inCriteria = /acceptance criteria/i.test(heading[1] ?? '');
+      if (inCriteria) continue;
+    }
+    if (!inCriteria) {
+      body.push(line);
+      continue;
+    }
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    if (bullet) criteria.push(bullet[1]!.trim());
+    else if (line.trim() && criteria.length) criteria[criteria.length - 1] += ` ${line.trim()}`;
+  }
+  const front = {
+    key,
+    title: issue.title,
+    status: 'Ready for Analysis',
+    acceptance_criteria: criteria.map((text) => ({ text, e2e: false })),
+  };
+  return `---\n${YAML.stringify(front, { lineWidth: 0 })}---\n${body.join('\n').trim()}\n`;
+}
