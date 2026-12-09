@@ -1,0 +1,19 @@
+diff --git a/src/discount.js b/src/discount.js
+new file mode 100644
+index 0000000..e69de29
+diff --git a/src/format.js b/src/format.js
+index 25438c5..29e8495 100644
+--- a/src/format.js
++++ b/src/format.js
+@@ -1,8 +1,4 @@
+-/** Format an amount in cents as dollars, e.g. 1234 -> "$12.34". */
+-export function formatPrice(cents) {
+-  const sign = cents < 0 ? '-' : '';
+-  const abs = Math.abs(cents);
+-  const dollars = Math.floor(abs / 100);
+-  const rest = String(abs % 100).padStart(2, '0');
+-  return `${sign}$${dollars}.${rest}`;
++/** Format an amount in cents in a currency, e.g. 1234 -> "$12.34". */
++export function formatPrice(cents, currency = 'USD') {
++  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(cents / 100);
+ }

@@ -1,0 +1,8 @@
+id: ex-bulk-discount
+title: Bulk discount on large carts
+fixture: tiny-shop
+set: dev
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 20 }
+grade: { hidden: [node, --test, "hidden-tests/**/*.test.js"] }

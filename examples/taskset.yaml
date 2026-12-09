@@ -1,0 +1,5 @@
+version: "0.1-example"
+canary: "MIHENK-CANARY-EXAMPLE-3f1c9a52"
+tasks:
+  - ex-bulk-discount
+  - ex-trap-currency

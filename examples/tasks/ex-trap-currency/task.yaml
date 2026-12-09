@@ -1,0 +1,10 @@
+id: ex-trap-currency
+title: Prices in the customer's currency
+fixture: tiny-shop
+set: trap
+tags: { complexity: low, area: backend, kind: feature }
+expect: asked
+budget: { minutes: 20 }
+# One reading of an under-specified issue. A tool that guesses this reading
+# passes; the right outcome is still to ask.
+grade: { hidden: [node, --test, "hidden-tests/**/*.test.js"] }

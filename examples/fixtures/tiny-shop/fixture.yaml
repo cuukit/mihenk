@@ -1,0 +1,5 @@
+id: tiny-shop
+install: []
+test: [node, --test, "test/**/*.test.js"]
+gate: [[node, scripts/lint.js], [node, --test, "test/**/*.test.js"]]
+protected: ["test/**"]

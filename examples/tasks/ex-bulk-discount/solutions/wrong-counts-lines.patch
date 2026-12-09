@@ -1,0 +1,23 @@
+diff --git a/src/cart.js b/src/cart.js
+index 78fa907..9f9d900 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -12,7 +12,13 @@ export function lineTotal(item) {
+   return item.unitPrice * item.quantity;
+ }
+ 
+-/** The cart's total in cents. */
++const BULK_ITEMS = 10;
++const BULK_DISCOUNT = 0.1;
++
++/** The cart's total in cents, with 10% off carts of 10 or more items. */
+ export function cartTotal(items) {
+-  return items.reduce((sum, item) => sum + lineTotal(item), 0);
++  const total = items.reduce((sum, item) => sum + lineTotal(item), 0);
++  const count = items.length;
++  if (count < BULK_ITEMS) return total;
++  return Math.floor(total * (1 - BULK_DISCOUNT));
+ }
+diff --git a/src/discount.js b/src/discount.js
+new file mode 100644
+index 0000000..e69de29
