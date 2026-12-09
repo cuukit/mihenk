@@ -1,0 +1,25 @@
+{
+  "name": "mihenk",
+  "version": "0.1.0",
+  "description": "A benchmark for AI coding tools that carry a task from an issue to a branch.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": true,
+  "packageManager": "pnpm@10.17.0",
+  "engines": { "node": ">=22" },
+  "bin": { "mihenk": "dist/cli.js" },
+  "files": ["dist", "prompts", "models", "docs"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.0"
+  }
+}
