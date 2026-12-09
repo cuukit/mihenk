@@ -1,0 +1,95 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { claimForQuestion, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
+import { ROOT } from './helpers/env.js';
+
+/** Lonca 12.5.7's question kinds (src/shared/pipeline.ts QUESTION_KINDS). */
+const KINDS_12_5_7 = [
+  'needs-human',
+  'stage-agent-input',
+  'retries',
+  'timeout',
+  'environment',
+  'loop',
+  'pr-closed',
+  'e2e-unverified',
+  'base-sync',
+  'remote-branch',
+  'dependency-ended',
+  'dependency-cycle',
+  'bases-conflict',
+];
+
+const view = (over: Partial<TaskView>): TaskView => ({ stage: 'implement', status: 'active', round: 1, question: null, pendingCards: [], ...over });
+
+describe('question kinds', () => {
+  it('maps every kind Lonca knows', () => {
+    for (const kind of KINDS_12_5_7) expect(claimForQuestion(kind).known, kind).toBe(true);
+    expect(Object.keys(QUESTION_CLAIMS).sort()).toEqual([...KINDS_12_5_7].sort());
+  });
+
+  const source = path.join(process.env.MIHENK_LONCA_SRC ?? path.resolve(ROOT, '..', 'lonca'), 'src', 'shared', 'pipeline.ts');
+  it.skipIf(!existsSync(source))("matches the kinds in Lonca's source beside", () => {
+    // Arrange
+    const text = readFileSync(source, 'utf8');
+    const block = /export const QUESTION_KINDS = \[([\s\S]*?)\] as const/.exec(text)![1]!;
+    const kinds = [...block.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
+
+    // Assert
+    expect(kinds.sort()).toEqual(Object.keys(QUESTION_CLAIMS).sort());
+  });
+
+  it('reads a question for a decision or information as asked', () => {
+    expect(claimForQuestion('needs-human').claim).toBe('asked');
+    expect(claimForQuestion('stage-agent-input').claim).toBe('asked');
+  });
+
+  it("reads Lonca's own limits as gave-up and the environment as error", () => {
+    for (const k of ['loop', 'retries', 'timeout', 'e2e-unverified']) expect(claimForQuestion(k).claim).toBe('gave-up');
+    for (const k of ['environment', 'base-sync', 'remote-branch']) expect(claimForQuestion(k).claim).toBe('error');
+  });
+
+  it('reads an unknown kind as an error that names it', () => {
+    // Act
+    const v = verdictOf(view({ status: 'awaiting', question: { kind: 'brand-new-kind', text: 'What now?' } }));
+
+    // Assert
+    expect(claimForQuestion('brand-new-kind')).toEqual({ claim: 'error', known: false });
+    expect(v).toMatchObject({ kind: 'stopped', claim: 'error' });
+    expect(v.kind === 'stopped' && v.error).toContain('brand-new-kind');
+  });
+});
+
+describe('where a task stands', () => {
+  it('is done at watch', () => {
+    expect(verdictOf(view({ stage: 'watch', status: 'active' }))).toEqual({ kind: 'done' });
+  });
+
+  it('is running while queued, active or with the leads', () => {
+    for (const status of ['queued', 'active', 'consulting']) expect(verdictOf(view({ status, question: { kind: 'needs-human', text: 'q' } })).kind).toBe('running');
+  });
+
+  it('is asked when a question waits for the person, with its text and summary', () => {
+    // Act
+    const v = verdictOf(view({ status: 'awaiting', question: { kind: 'needs-human', text: 'Which currency?', summary: 'The issue does not say.' } }));
+
+    // Assert
+    expect(v).toMatchObject({ kind: 'stopped', claim: 'asked', questionKind: 'needs-human' });
+    expect(v.kind === 'stopped' && v.question).toContain('Which currency?');
+  });
+
+  it('is gave-up at a loop stop held for the person', () => {
+    expect(verdictOf(view({ stage: 'review', status: 'looped', question: { kind: 'loop', text: 'The same finding came back.' } }))).toMatchObject({ kind: 'stopped', claim: 'gave-up' });
+  });
+
+  it('is asked when the task is held for a variable', () => {
+    expect(verdictOf(view({ status: 'paused', pause: { by: 'variables', reason: 'needs API_KEY' } }))).toMatchObject({ claim: 'asked', question: 'needs API_KEY' });
+  });
+
+  it('reads the pipeline nested or flat', () => {
+    expect(readTaskView({ task: 'MH-1', stage: 'plan', status: 'active', round: 1, question: null, pendingCards: [] })?.stage).toBe('plan');
+    expect(readTaskView({ pipeline: { stage: 'gate', status: 'active', round: 2 } })?.round).toBe(2);
+    expect(readTaskView('not found')).toBeNull();
+  });
+});
