@@ -8,7 +8,7 @@
   "packageManager": "pnpm@10.17.0",
   "engines": { "node": ">=22" },
   "bin": { "mihenk": "dist/cli.js" },
-  "files": ["dist", "prompts", "models", "docs"],
+  "files": ["dist", "prompts", "models", "docs", "assets"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

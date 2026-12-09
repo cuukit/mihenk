@@ -55,7 +55,7 @@ async function mihenkVersion(): Promise<string> {
 }
 
 export function taskMeta(t: LoadedTask): TaskMeta {
-  return { hash: t.hash, set: t.spec.set, expect: t.spec.expect, fixture: t.spec.fixture, tags: t.spec.tags, budget: t.spec.budget };
+  return { hash: t.hash, title: t.spec.title, set: t.spec.set, expect: t.spec.expect, fixture: t.spec.fixture, tags: t.spec.tags, budget: t.spec.budget };
 }
 
 async function branchExists(dir: string, branch: string): Promise<boolean> {

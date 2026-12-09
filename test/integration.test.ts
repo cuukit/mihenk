@@ -3,11 +3,11 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { toolEnv } from '../src/adapters/env.js';
 import type { Adapter, AttemptInput } from '../src/adapters/types.js';
-import { compareRuns, runFigures } from '../src/figures/index.js';
+import { attemptKey, compareRuns, runFigures } from '../src/figures/index.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { runBenchmark } from '../src/runner/run.js';
-import { loadRun } from '../src/runner/store.js';
+import { loadGraderTails, loadRun } from '../src/runner/store.js';
 import type { Tier } from '../src/runner/types.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import { sealTask } from '../src/tasks/seal.js';
@@ -191,6 +191,21 @@ describe('a full run with a fake adapter', () => {
     expect(one.cost.perAttempt).not.toBeNull();
     expect(JSON.parse(JSON.stringify(fig)).arms).toHaveLength(2);
   });
+
+  it('records task titles and reads the grader log tails the report shows, held-out ones never (abuse case)', async () => {
+    // Arrange
+    const { dir, meta, records } = await loadRun(path.join(t.dir, 'runs'), result.meta.id);
+    const heldOut = { ...meta, taskset: { ...meta.taskset, tasks: { ...meta.taskset.tasks, 'ex-bulk-discount': { ...meta.taskset.tasks['ex-bulk-discount']!, set: 'heldout' as const } } } };
+    // Act
+    const tails = await loadGraderTails(dir, meta, records, 5);
+    const hidden = await loadGraderTails(dir, heldOut, records, 5);
+    // Assert
+    expect(meta.taskset.tasks['ex-bulk-discount']!.title).toBe('Bulk discount on large carts');
+    const first = tails.get(attemptKey({ task: 'ex-bulk-discount', arm: 'fake/one', n: 1 }))!;
+    expect(first.split('\n').length).toBeLessThanOrEqual(5);
+    expect(first.length).toBeGreaterThan(0);
+    expect([...hidden.keys()].some((k) => k.startsWith('ex-bulk-discount\0'))).toBe(false);
+  });
 });
 
 describe('resume', () => {
@@ -255,7 +270,8 @@ describe('compare stored runs', () => {
     const b = await run([fail()], { tier: 'pilot', repeats: 2, taskIds: ['ex-bulk-discount'] });
     const c = compareRuns({ ...a, arm: 'fake/c' }, { ...b, arm: 'fake/c' }, { margin: 10, resamples: 200 });
     expect(c.paired).toMatchObject({ tasks: 1, difference: -100 });
-    expect(c.flips).toEqual([{ task: 'ex-bulk-discount', repeatsA: 2, repeatsB: 2, confirmed: false }]);
+    expect(c.flips).toEqual([{ task: 'ex-bulk-discount', repeatsA: 2, repeatsB: 2, confirmed: false, heldOut: false }]);
+    expect(c.tasks).toEqual([{ task: 'ex-bulk-discount', heldOut: false, attemptsA: 2, attemptsB: 2, pA: 1, pB: 0, difference: -100 }]);
     const doctored = { ...b.meta, taskset: { ...b.meta.taskset, fingerprint: 'x' } };
     expect(() => compareRuns({ ...a, arm: 'fake/c' }, { meta: doctored, records: b.records, arm: 'fake/c' }, { margin: 10 })).toThrow(/different task sets/);
   });

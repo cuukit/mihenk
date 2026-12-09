@@ -8,6 +8,8 @@ export type Tier = (typeof TIERS)[number];
 
 export type TaskMeta = {
   hash: string;
+  /** Absent in runs stored before titles were recorded. */
+  title?: string;
   set: TaskSet;
   expect: 'solved' | 'asked';
   fixture: string;

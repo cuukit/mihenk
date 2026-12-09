@@ -218,10 +218,10 @@ describe('arm figures', () => {
     const f = armFigures(fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks } }), recs, 'x', { resamples: 10 });
     // Assert
     expect(f.slices.complexity).toEqual([
-      { value: 'high', tasks: 3, tooFew: true, score: null },
-      { value: 'low', tasks: 15, tooFew: false, score: expect.closeTo(33.33, 1) },
+      { value: 'high', tasks: 3, attempts: 3, solved: 3, tooFew: true, score: null },
+      { value: 'low', tasks: 15, attempts: 15, solved: 5, tooFew: false, score: expect.closeTo(33.33, 1) },
     ]);
-    expect(f.slices.area).toEqual([{ value: 'backend', tasks: 18, tooFew: false, score: expect.closeTo(44.44, 1) }]);
+    expect(f.slices.area).toEqual([{ value: 'backend', tasks: 18, attempts: 18, solved: 8, tooFew: false, score: expect.closeTo(44.44, 1) }]);
   });
 
   it('gates apply at the full tier only', () => {

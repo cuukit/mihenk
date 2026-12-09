@@ -1,13 +1,16 @@
 #!/usr/bin/env node
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { makeAdapters } from './adapters/registry.js';
+import { historyFigures } from './figures/history.js';
 import { compareRuns, declaredMargin, runFigures } from './figures/index.js';
+import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
 import { runBenchmark } from './runner/run.js';
-import { loadRun } from './runner/store.js';
+import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
 import { TIERS, type Tier } from './runner/types.js';
 import { TaskFormatError } from './tasks/check.js';
 import { loadTaskRepo } from './tasks/loader.js';
@@ -24,7 +27,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
   mihenk run --resume <id> --tasks <root> [--runs <dir>]
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
-  mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--json]   δ is the one runB declared
+  mihenk report <run> --html [--out file] [--history <runs-dir>]
+                                                    one self-contained HTML page (stdout without --out)
+  mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--json | --html [--out file]]   δ is the one runB declared
   mihenk seal --tasks <root> [task...] [--keep]     encrypt hidden/ into hidden.enc (MIHENK_KEY)
   mihenk unseal --tasks <root> [task...]            decrypt hidden.enc back into hidden/
 
@@ -32,6 +37,18 @@ const USAGE = `mihenk: a benchmark for AI coding tools
 `;
 
 class UsageError extends Error {}
+
+/** The page goes to --out, or to stdout so it can be piped. */
+async function writeHtml(doc: string, file: string | undefined): Promise<number> {
+  if (!file) {
+    process.stdout.write(doc);
+    return 0;
+  }
+  const target = path.resolve(file);
+  await writeFile(target, doc);
+  process.stderr.write(`wrote ${target}\n`);
+  return 0;
+}
 
 function need<T>(v: T | undefined, what: string): T {
   if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) throw new UsageError(`missing ${what}`);
@@ -55,6 +72,9 @@ async function main(argv: string[]): Promise<number> {
       runs: { type: 'string' },
       resume: { type: 'string' },
       json: { type: 'boolean' },
+      html: { type: 'boolean' },
+      out: { type: 'string' },
+      history: { type: 'string' },
       margin: { type: 'string' },
       'arm-a': { type: 'string' },
       'arm-b': { type: 'string' },
@@ -145,8 +165,13 @@ async function main(argv: string[]): Promise<number> {
       return integ.some((x) => x === 'FAIL') ? 1 : 0;
     }
     case 'report': {
-      const { meta, records } = await loadRun(runsDir, need(pos[0], '<run>'));
-      const fig = runFigures(meta, records);
+      const current = await loadRun(runsDir, need(pos[0], '<run>'));
+      const { dir, meta, records } = current;
+      if (v.history && !v.html && !v.json) throw new UsageError('--history goes with --html or --json');
+      const graderTails = v.html || v.json ? await loadGraderTails(dir, meta, records) : undefined;
+      const history = v.history ? historyFigures(current, await loadRuns(path.resolve(v.history))) : undefined;
+      const fig = runFigures(meta, records, {}, { ...(graderTails ? { graderTails } : {}), ...(history ? { history } : {}) });
+      if (v.html) return writeHtml(renderRunHtml(fig), v.out);
       out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderRun(paint, fig));
       return 0;
     }
@@ -165,6 +190,7 @@ async function main(argv: string[]): Promise<number> {
         { ...b, arm: pickArm(b.meta, v['arm-b'], a.meta) },
         { margin: declaredMargin(b.meta, v.margin ? Number(v.margin) : undefined) },
       );
+      if (v.html) return writeHtml(renderComparisonHtml(c), v.out);
       out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
       return 0;
     }
