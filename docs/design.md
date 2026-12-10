@@ -85,7 +85,8 @@ Every task also has a **track**, decided by its fixture, never by a tag:
   line of their own, outside the headline.
 
 The task set is versioned and frozen (`taskset.yaml`: version, the list, each
-task's content hash). Mihenk refuses to compare runs across task-set versions
+task's content hash). A task that failed admission for a reason of substance
+is kept on record under `quarantine:` with its reason: listed, never run. Mihenk refuses to compare runs across task-set versions
 or model settings.
 
 Tasks live outside this repository, in a private one. This repository carries
@@ -94,7 +95,7 @@ a few example tasks only.
 ### A task
 
 ```
-taskset.yaml       version, canary, the list of task ids
+taskset.yaml       version, canary, the list of task ids, quarantine
 tasks/<id>/
   task.yaml        id, title, fixture, set, tags, expect, budget, grade, unprotected;
                    a real task also base, and any of install, test, gate,
@@ -176,7 +177,9 @@ attempt's bare one. A base with submodules is refused; Git LFS pointers stay
 pointers (`validate` warns). The dependency cache keys a real task's slot by
 its base commit as well as its manifests and lockfiles, keeps everything
 the install added (every `node_modules` of a pnpm or yarn workspace, not only
-the root's), copies it as an APFS clone, and each attempt records its
+the root's), copies it as an APFS clone (the whole tree in one clonefile call), checks
+its content digest before each use (once per `validate` process, where no
+tool runs), and each attempt records its
 install time. A fixture's install should only install: a build output the
 tests need belongs in the test command, since the cache would serve the
 base's build to every branch.
@@ -372,7 +375,8 @@ A terminal tool; see `terminal.md`.
 
 ```
 mihenk fetch [task...]               mirror the upstream commits real tasks need
-mihenk validate [task...] [--offline]  prove tasks before they are admitted
+mihenk validate [task...] [--offline] [--jobs n] [--quick] [--timings]
+                                     prove tasks before they are admitted
 mihenk run --tier integrity|pilot|full --arm lonca[,...] --models <name>
            [--match-budget <run>[:<arm>]]
 mihenk report <run>                  the terminal summary and an HTML report

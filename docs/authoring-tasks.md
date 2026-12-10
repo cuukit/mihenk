@@ -232,6 +232,31 @@ It records the time of the install, of `test`, of the hidden command and of
 each gate. A task is admitted when nothing fails; warnings are for you to
 read.
 
+On a large repository the gradings dominate. They run `--jobs` at a time
+(default 2), each in its own two clones, with the dependencies cloned from
+the cache slot as one APFS clone. Before each task `validate` measures the
+free space where it works and refuses to start under `--min-free` GB per
+job (default 5), lowering the jobs first; a grading that the machine stops
+(a clone that fails, a full disk) is reported as a setup error with git's
+or the system's words, never as a verdict on the task. `--timings` shows
+where each task's time went.
+
+`--quick` runs only the admission core: the base fails the hidden command,
+the reference passes `test` and the hidden command once, every wrong
+solution fails. It is a fast check while you write a task, and it says so:
+it is never an admission. Run `validate` without it before the task goes in.
+
+A task that fails admission for a reason of substance (the reference fails,
+a wrong solution or a cheat passes, the answers differ between gradings)
+moves from `tasks:` to `quarantine:` in taskset.yaml, with the reason:
+
+```yaml
+quarantine:
+  - { id: fe-real-09, reason: "the reference fails the hidden tests at the base" }
+```
+
+A quarantined task is listed by `validate` and never loaded or run.
+
 ## Calibration
 
 Before a task is kept, run blind attempts: give a model only a fresh,
