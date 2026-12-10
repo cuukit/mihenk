@@ -231,3 +231,51 @@ mihenk compare <run> <run>           paired, with the declared margin
 - With 60 scoring tasks the smallest release difference the full tier can
   establish is about 11 points (*pilot*). Smaller regressions show up as flips
   or not at all.
+
+## Decisions after the code review
+
+Settled on 2026-12-10, where the design above left the behaviour open.
+
+- **Denominators.** `infra` attempts stay out of p: they are not the tool's
+  doing. A `leak` counts as a failed attempt and flags the run in both
+  reports; leaving it out would let reading the hidden tests raise the score.
+- **Completeness.** Each arm carries its planned and its counted scoring
+  attempts. An arm is complete only when every planned attempt has a counted
+  (finished, non-infra) outcome. An incomplete arm's score is shown, labelled
+  "incomplete: n of m attempts counted", and no verdict rests on it. A task
+  with no counted attempt on one side is never dropped from a pairing: it
+  makes the comparison incomplete. `mihenk run --resume <id> --retry-infra`
+  re-runs infra attempts, keeping every earlier try on disk; an attempt is
+  retried at most 3 times in all, across resumes, and then stays infra.
+- **When there is no verdict.** `compare` and lift answer "inconclusive", with
+  the reason, when a run is running or interrupted, ran a `--task`/`--set`
+  subset, or is incomplete; when fewer than 20 scoring tasks are paired
+  (`MIN_PAIRED_TASKS`; the 17-task pilot gets "too few tasks"); and when the
+  interval has zero width (every paired difference the same). The difference
+  and its interval are still shown, marked descriptive.
+- **Exact bound.** When every scoring task was solved on every repeat, or on
+  none, the bootstrap interval has zero width. The score's interval is then
+  the exact one-sided 95% Clopper–Pearson bound on the share of tasks solved
+  (17 of 17: [83.8, 100]). Each interval names the method that produced it.
+- **Paired interval.** A two-level bootstrap, like the score's: resample
+  tasks, then each side's repeats within the task.
+- **Gates** count the scoring sets only; traps have their own section.
+- **Cost per solved task**: for each scoring task the mean cost of its counted
+  attempts, summed over the tasks, divided by the sum of p (the number of
+  tasks expected to be solved). With equal repeats this is the scoring cost
+  over the solved scoring attempts. Trap and infra costs, earlier infra tries
+  included, are separate lines. Each arm's usage source is shown, with a note
+  when the arms' sources differ.
+- **Integrity** reads "PASS", "PASS with n task(s) retried: …", or "FAIL".
+- **Provenance.** `run.json` also records Mihenk's git sha and uncommitted
+  changes (or its version outside a git checkout), a hash of every prompt file
+  the arms read (`prompts/<tool>/`), of the price table and of
+  `docs/infra-rule.md`, the bootstrap seed and resamples, whether the run was
+  a subset, and the Claude profile the adapters report per attempt.
+- **Resume** reads every tool version again and refuses, naming the
+  difference, when Mihenk's build, a prompt, the price table, a tool, Node,
+  git or OpenSSL version, the model setting or the task set differs from what
+  the run recorded. `--force-resume` goes on and records the differences;
+  the report then shows "resumed across a change". A torn `attempt.json` is
+  named and redone; `attempt.json` and `run.json` are written atomically. An
+  attempt whose tool returned before the stop is graded and kept.
