@@ -12,9 +12,9 @@ import { cacheRoot } from './cache.js';
 
 /*
  * Real tasks are fetched by commit from the repository a fixture names. One
- * mirror per source URL is kept under Mihenk's cache (`sources/`): cloned
- * once with `git clone --mirror`, fetched again only when a wanted commit is
- * missing. `mihenk fetch` fills it ahead of a run so that runs need no
+ * source store per URL is kept under Mihenk's cache (`sources/`): a bare
+ * repository holding only the base commits the tasks name, each fetched at
+ * depth 1, so no later commit (the fix) is ever on disk. `mihenk fetch` fills it ahead of a run so that runs need no
  * network; with `--offline` a missing commit is a setup error, never a fetch.
  *
  * The attempt never sees the mirror: it gets a history-free export of the
@@ -98,55 +98,97 @@ async function locked<T>(key: string, f: () => Promise<T>): Promise<T> {
   }
 }
 
-export type EnsureResult = { mirror: string; fetched: boolean };
+export type EnsureResult = { mirror: string; fetched: boolean; migrated?: boolean };
 
 /**
- * Make sure the mirror of `url` holds commit `sha`: nothing when it does; a
- * mirror clone or a fetch (said through the log) when it does not and the
- * network is allowed; a `SourceError` naming `mihenk fetch` when it is not.
- * The commit is pinned under refs/mihenk/keep/ so a later fetch or an
- * upstream force-push cannot take it away.
+ * A mirror made by an earlier Mihenk with `git clone --mirror`: it holds the
+ * repository's whole history, the upstream fixes included. Such a mirror has
+ * an `origin` remote; a base-only store has none.
+ */
+async function isLegacyMirror(mirror: string): Promise<boolean> {
+  if (!(await isDir(mirror))) return false;
+  return (await gitIn(mirror, ['config', '--get', 'remote.origin.url'])).code === 0;
+}
+
+async function newStore(dir: string): Promise<void> {
+  await mkdir(path.dirname(dir), { recursive: true });
+  const r = await exec(['git', 'init', '-q', '--bare', dir], { cwd: path.dirname(dir), env: gitEnv(), timeoutMs: 60_000 });
+  if (r.code !== 0) throw new SourceError(`could not make the source store ${dir}: ${(r.stderr || r.stdout).trim()}`);
+}
+
+/**
+ * Turn a full mirror into a base-only store, without the network: every
+ * commit it pinned (and `also`, when it has it) is fetched from it at depth
+ * 1 into a fresh store, which then takes its place. The history, and with it
+ * every upstream fix, is gone from the disk.
+ */
+async function migrateLegacy(mirror: string, also: string[], log: (line: string) => void): Promise<void> {
+  log(`rebuilding ${mirror} with the pinned base commits only (it held the whole history, fixes included)…`);
+  const keep = (await gitIn(mirror, ['for-each-ref', '--format=%(objectname)', 'refs/mihenk/keep/'])).stdout.split('\n').filter((x) => SHA40.test(x));
+  const wanted: string[] = [...new Set([...keep, ...also])];
+  const present: string[] = [];
+  for (const sha of wanted) if (await hasCommit(mirror, sha)) present.push(sha);
+  const staging = `${mirror}.rebuild-${process.pid}-${Date.now()}`;
+  await newStore(staging);
+  try {
+    if (present.length) {
+      // a fetch by object id from the old mirror, which this process is about to remove
+      await gitIn(mirror, ['config', 'uploadpack.allowAnySHA1InWant', 'true']);
+      const r = await gitIn(staging, ['fetch', '-q', '--depth', '1', '--no-tags', mirror, ...present.map((x) => `${x}:refs/mihenk/keep/${x}`)], NETWORK_TIMEOUT_MS);
+      if (r.code !== 0) throw new SourceError(`could not rebuild ${mirror}: ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+    }
+    const old = `${mirror}.legacy-${process.pid}-${Date.now()}`;
+    await rename(mirror, old);
+    await rename(staging, mirror);
+    await rm(old, { recursive: true, force: true });
+  } catch (e) {
+    await rm(staging, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/**
+ * Make sure the source store of `url` holds commit `sha`: nothing when it
+ * does; a fetch of that one commit at depth 1 (said through the log) when it
+ * does not and the network is allowed; a `SourceError` naming `mihenk fetch`
+ * when it is not. Only base commits are ever fetched, never a branch, so the
+ * upstream fix is not on disk at all. The commit is pinned under
+ * refs/mihenk/keep/ so nothing can take it away. A full mirror left by an
+ * earlier Mihenk is rebuilt the first time it is used.
  */
 export async function ensureCommit(url: string, sha: string, o: Partial<SourceOptions> = {}): Promise<EnsureResult> {
   const opt = { ...options, ...o };
   if (!SHA40.test(sha)) throw new SourceError(`"${sha}" is not a full 40-character lowercase hex sha`);
   const mirror = mirrorDir(url);
   return locked(mirror, async () => {
-    if (await hasCommit(mirror, sha)) return { mirror, fetched: false };
+    let migrated = false;
+    if (await isLegacyMirror(mirror)) {
+      await migrateLegacy(mirror, [sha], opt.log);
+      migrated = true;
+    }
+    if (await hasCommit(mirror, sha)) return { mirror, fetched: false, ...(migrated ? { migrated } : {}) };
     if (opt.offline) {
       throw new SourceError(
-        `commit ${sha} of ${url} is not in the local mirror (${mirror}) and --offline forbids fetching: run \`mihenk fetch\` with the network first`,
+        `commit ${sha} of ${url} is not in the local source store (${mirror}) and --offline forbids fetching: run \`mihenk fetch\` with the network first`,
       );
     }
     if (!(await isDir(mirror))) {
-      opt.log(`fetching ${url} (a mirror clone, once) for commit ${sha.slice(0, 12)}…`);
-      await mkdir(path.dirname(mirror), { recursive: true });
       const staging = `${mirror}.staging-${process.pid}-${Date.now()}`;
-      const r = await exec(['git', 'clone', '-q', '--mirror', url, staging], { cwd: path.dirname(mirror), env: gitEnv(), timeoutMs: NETWORK_TIMEOUT_MS });
-      if (r.code !== 0) {
-        await rm(staging, { recursive: true, force: true });
-        throw new SourceError(`could not clone ${url}: ${(r.stderr || r.stdout).trim().split('\n').pop() ?? `exit ${r.code}`}`);
-      }
+      await newStore(staging);
       try {
         await rename(staging, mirror);
       } catch {
-        // another process made the mirror first
+        // another process made the store first
         await rm(staging, { recursive: true, force: true });
       }
     }
+    opt.log(`fetching commit ${sha.slice(0, 12)} of ${url} (that commit only, no history)…`);
+    const r = await gitIn(mirror, ['fetch', '-q', '--depth', '1', '--no-tags', url, `${sha}:refs/mihenk/keep/${sha}`], NETWORK_TIMEOUT_MS);
     if (!(await hasCommit(mirror, sha))) {
-      opt.log(`fetching ${url}: commit ${sha.slice(0, 12)} is not in the mirror yet…`);
-      // no --prune: the pinned refs under refs/mihenk/ are not upstream's and must stay
-      const r = await gitIn(mirror, ['fetch', '-q', 'origin'], NETWORK_TIMEOUT_MS);
-      if (r.code !== 0) throw new SourceError(`could not fetch ${url}: ${(r.stderr || r.stdout).trim().split('\n').pop() ?? `exit ${r.code}`}`);
+      throw new SourceError(`commit ${sha} is not in ${url}${r.code !== 0 ? `: ${(r.stderr || r.stdout).trim().split('\n').pop() ?? `exit ${r.code}`}` : ''}`);
     }
-    if (!(await hasCommit(mirror, sha))) {
-      // a commit no branch or tag reaches any more (a merged PR's head, a force-push): ask for it by id
-      await gitIn(mirror, ['fetch', '-q', 'origin', sha], NETWORK_TIMEOUT_MS);
-    }
-    if (!(await hasCommit(mirror, sha))) throw new SourceError(`commit ${sha} is not in ${url}, even after a fetch`);
     await gitIn(mirror, ['update-ref', `refs/mihenk/keep/${sha}`, sha]);
-    return { mirror, fetched: true };
+    return { mirror, fetched: true, ...(migrated ? { migrated } : {}) };
   });
 }
 

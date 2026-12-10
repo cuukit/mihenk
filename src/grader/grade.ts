@@ -8,7 +8,7 @@ import { git, gitTry } from '../util/git.js';
 import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, whenNoTools } from '../util/private.js';
 import { isNoSpace } from '../util/disk.js';
 import { timed } from '../util/timings.js';
-import { baseInstalls, commandTimeoutMs, provideDeps } from '../workspace/deps.js';
+import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
 import type { GradeFacts } from './outcome.js';
 import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, walkEntries, type ProtectionSpec } from './protect.js';
 
@@ -18,7 +18,7 @@ export type GradeResult = GradeFacts & {
   existingExit: string | null;
   hiddenExit: string | null;
   /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
-  timings?: { installMs: number[]; existingMs: number | null; hiddenMs: number | null };
+  timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null };
   /**
    * The machine, not the branch, stopped the grading: a clone that failed or a
    * full disk, with git's or the system's own words. `validate` reports it as
@@ -217,7 +217,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
   let log = `grading ${i.task.spec.id} branch ${i.branch} against base ${i.baseSha}\n`;
   const base: GradeResult = { installOk: false, existingPassed: false, hiddenPassed: false, diff: '', log, existingExit: null, hiddenExit: null };
   const cleaned = { escapingLinks: [] as string[], protectedRestored: 0, protectedRemoved: [] as string[], hiddenCollisions: [] as string[] };
-  const timings: NonNullable<GradeResult['timings']> = { installMs: [], existingMs: null, hiddenMs: null };
+  const timings: NonNullable<GradeResult['timings']> = { installMs: [], buildMs: [], existingMs: null, hiddenMs: null };
   try {
     let work: string;
     try {
@@ -244,10 +244,21 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       return inst;
     };
 
+    // the fixture's build runs on the tree being graded: its outputs are never the base's
+    const build = async (dir: string, what: string) => {
+      if (!fixture.spec.build?.length) return true;
+      const b = await timed('grade: build', () => runBuild(fixture.spec, dir, i.signal));
+      timings.buildMs!.push(b.ms);
+      log += `== build (${what})\n${b.log}`;
+      return b.ok;
+    };
     const inst = await prep(work);
     if (!inst.ok) {
       const baseOk = await baseInstallsCleanly(fixture);
       return { ...base, installOk: false, baseInstallOk: baseOk, log, cleaned };
+    }
+    if (!(await build(work, 'the branch'))) {
+      return { ...base, installOk: true, buildOk: false, baseBuildOk: await baseBuilds(fixture, i.signal), log, cleaned };
     }
     const env = graderEnv(work);
     const existing = await timed('grade: existing tests', () => exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true }));
@@ -290,6 +301,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       }
       if (overlayError) {
         log += `== hidden tests: could not be laid over the branch (${overlayError}): counted as failed\n`;
+        hiddenPassed = false;
+      } else if (!(await build(hwork, 'the branch with the hidden files'))) {
+        // the same branch built in the first clone: only the hidden files differ here, so the hidden tests fail
+        log += '== hidden tests: the build failed with the hidden files laid over the branch: counted as failed\n';
         hiddenPassed = false;
       } else {
         hiddenR = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));

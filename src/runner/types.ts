@@ -152,6 +152,9 @@ export type RunMeta = {
 export type GraderSummary = {
   installOk: boolean;
   baseInstallOk?: boolean;
+  /** The fixture's build failed on the branch (absent: it built or there is none). */
+  buildOk?: boolean;
+  baseBuildOk?: boolean;
   existingPassed: boolean;
   hiddenPassed: boolean | null;
   existingExit: string | null;

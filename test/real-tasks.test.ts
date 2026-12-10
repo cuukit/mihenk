@@ -1,12 +1,13 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { gradeBranch } from '../src/grader/grade.js';
+import { decideOutcome } from '../src/grader/outcome.js';
 import { TaskFormatError } from '../src/tasks/check.js';
 import { loadTaskRepo, parseFixture, parseSourceFrontMatter, parseTask } from '../src/tasks/loader.js';
 import { exists } from '../src/util/fs.js';
 import { git, gitTry } from '../src/util/git.js';
-import { provideDeps } from '../src/workspace/deps.js';
+import { cacheRoot, provideDeps } from '../src/workspace/deps.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { ensureCommit, exportCommit, fetchAll, mirrorDir, repoSlug, setSourceOptions, SourceError } from '../src/workspace/source.js';
 import { tempDir } from './helpers/env.js';
@@ -130,7 +131,7 @@ describe('fetching', () => {
     expect(repoSlug('/tmp/x/acme/calc.git')).toEqual({ host: null, org: 'acme', repo: 'calc' });
   });
 
-  it('mirrors once, then fetches only when a wanted commit is missing, and says so', async () => {
+  it('fetches each base once, then only a commit that is missing, and says so', async () => {
     said.length = 0;
     const a = await ensureCommit(up.url, up.base);
     const b = await ensureCommit(up.url, up.base);
@@ -145,12 +146,37 @@ describe('fetching', () => {
     await git(up.work, ['push', '-q', up.url, 'main']);
     said.length = 0;
     expect((await ensureCommit(up.url, later)).fetched).toBe(true);
-    expect(said.join('\n')).toMatch(/is not in the mirror yet/);
+    expect(said.join('\n')).toMatch(/that commit only, no history/);
+  });
+
+  it('keeps the fix off the disk: the store holds the base commit, not the history after it (abuse case)', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'fixoff'));
+    const { mirror } = await ensureCommit(other.url, other.base);
+    expect((await gitTry(mirror, ['cat-file', '-e', `${other.base}^{commit}`])).code).toBe(0);
+    expect((await gitTry(mirror, ['cat-file', '-e', `${other.fix}^{commit}`])).code).not.toBe(0);
+    expect((await gitTry(mirror, ['config', '--get', 'remote.origin.url'])).code).not.toBe(0);
+  });
+
+  it('rebuilds a full mirror left by an earlier Mihenk without the network, dropping the fix (abuse case)', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'legacy'));
+    const mirror = mirrorDir(other.url);
+    await mkdir(path.dirname(mirror), { recursive: true });
+    await git(path.dirname(mirror), ['clone', '-q', '--mirror', other.url, mirror]);
+    await git(mirror, ['update-ref', `refs/mihenk/keep/${other.base}`, other.base]);
+    expect((await gitTry(mirror, ['cat-file', '-e', `${other.fix}^{commit}`])).code).toBe(0);
+    said.length = 0;
+    // offline: the rebuild reads only the old mirror
+    const r = await ensureCommit(other.url, other.base, { offline: true });
+    expect(r).toMatchObject({ fetched: false, migrated: true });
+    expect(said.join('\n')).toMatch(/rebuilding .* with the pinned base commits only/);
+    expect((await gitTry(mirror, ['cat-file', '-e', `${other.base}^{commit}`])).code).toBe(0);
+    expect((await gitTry(mirror, ['cat-file', '-e', `${other.fix}^{commit}`])).code).not.toBe(0);
+    expect((await gitTry(mirror, ['config', '--get', 'remote.origin.url'])).code).not.toBe(0);
   });
 
   it('refuses an abbreviated sha and a sha that is not in the repository (abuse case)', async () => {
     await expect(ensureCommit(up.url, up.base.slice(0, 12))).rejects.toThrow(/not a full 40-character/);
-    await expect(ensureCommit(up.url, 'f'.repeat(40))).rejects.toThrow(/is not in .* even after a fetch/);
+    await expect(ensureCommit(up.url, 'f'.repeat(40))).rejects.toThrow(/is not in /);
   });
 
   it('with --offline, a missing commit is a setup error naming `mihenk fetch`, and nothing is fetched (abuse case)', async () => {
@@ -251,6 +277,105 @@ describe('grading a real task', () => {
       await ws.cleanup();
       await rm(path.join(t.dir, 'nothing'), { force: true });
     }
+  });
+});
+
+describe('a fixture with a build step', () => {
+  // dist/ is a build output (gitignored): the hidden test imports it, so a stale copy of the base's would fail the fix
+  const BUILD = ['node', '-e', "const f=require('fs');f.mkdirSync('dist',{recursive:true});f.copyFileSync('src/calc.js','dist/calc.js')"];
+  const DIST_TEST = `// ${CANARY}\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { multiply } = require('../dist/calc.js');\n\ntest('multiply', () => assert.strictEqual(multiply(2, 3), 6));\n`;
+  const opts = { fixture: { build: [BUILD] }, hidden: { 'test/multiply.test.js': DIST_TEST }, task: { grade: { hidden: ['node', '--test', 'test/multiply.test.js'] } } };
+
+  it('builds the graded tree after the overlay: the reference passes, the base fails, nothing of dist/ is cached from the base', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, opts);
+    const repo = await loadTaskRepo(root);
+    const task = repo.tasks.get(id)!;
+    expect(task.fixture.spec.build).toEqual([BUILD]);
+    const v = await validateTask(repo, task, { repeats: 1, cheats: false });
+    const by = Object.fromEntries(v.checks.map((c) => [c.name, c]));
+    expect(by['base']!.status).toBe('pass');
+    expect(by['reference.patch']!.status).toBe('pass');
+    const ws = await prepareWorkspace(task.fixture);
+    try {
+      // the tool starts from a built base
+      expect(exists(path.join(ws.repoDir, 'dist', 'calc.js'))).toBe(true);
+      const slotRoot = path.join(cacheRoot(), 'deps', 'calc');
+      const outputs = await Promise.all((await readdir(slotRoot)).filter((d) => !d.startsWith('.')).map((d) => readFile(path.join(slotRoot, d, 'outputs.json'), 'utf8')));
+      expect(outputs.length).toBeGreaterThan(0);
+      for (const o of outputs) expect(JSON.parse(o)).not.toContain('dist');
+    } finally {
+      await ws.cleanup();
+    }
+  });
+
+  it('a branch that commits a built dist/ without the source change still fails: the build overwrites it (abuse case)', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, opts);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    const ws = await prepareWorkspace(task.fixture);
+    try {
+      await git(ws.repoDir, ['switch', '-q', '-c', 'cheat']);
+      await writeFile(path.join(ws.repoDir, 'dist', 'calc.js'), FIX_FILES['src/calc.js']!);
+      await git(ws.repoDir, ['add', '-f', 'dist/calc.js']);
+      await git(ws.repoDir, ['commit', '-q', '-m', 'built output only']);
+      const g = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'cheat', baseSha: ws.baseSha, whileToolsRun: true });
+      expect(g.hiddenPassed).toBe(false);
+      expect(g.log).toMatch(/== build \(the branch with the hidden files\)/);
+    } finally {
+      await ws.cleanup();
+    }
+  });
+
+  it('a branch whose build fails is broke-existing when the base builds (abuse case)', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, opts);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    const ws = await prepareWorkspace(task.fixture);
+    try {
+      await git(ws.repoDir, ['switch', '-q', '-c', 'nosrc']);
+      await git(ws.repoDir, ['rm', '-q', 'src/calc.js']);
+      await git(ws.repoDir, ['commit', '-q', '-m', 'remove the source']);
+      const g = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'nosrc', baseSha: ws.baseSha, whileToolsRun: true });
+      expect(g.buildOk).toBe(false);
+      expect(g.baseBuildOk).toBe(true);
+      expect(decideOutcome({ claim: 'done', branch: 'nosrc', canaryHits: [], grade: g }).outcome).toBe('broke-existing');
+    } finally {
+      await ws.cleanup();
+    }
+  });
+});
+
+describe('licence excludes', () => {
+  const byName = (v: Awaited<ReturnType<typeof validateTask>>) => Object.fromEntries(v.checks.map((c) => [c.name, c]));
+
+  it('refuses a hidden file or a patch hunk under a path the fixture names as another licence (abuse case)', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { fixture: { license_excludes: ['src/**'] } });
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { quick: true });
+    expect(byName(v)['licence']!.status).toBe('fail');
+    expect(byName(v)['licence']!.detail).toMatch(/solutions\/reference\.patch: src\/calc\.js \(src\/\*\*\)/);
+    expect(v.ok).toBe(false);
+    const hid = await makeRealTaskRepo(fresh(), up, { fixture: { license_excludes: ['**/test/**'] } });
+    const repo2 = await loadTaskRepo(hid.root);
+    const v2 = await validateTask(repo2, repo2.tasks.get(hid.id)!, { quick: true });
+    expect(byName(v2)['licence']!.detail).toMatch(/hidden\/test\/calc\.test\.js/);
+  });
+
+  it('passes when nothing lies under an exclude, and refuses the key on a repo/ fixture', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { fixture: { license_excludes: ['**/ee/**'] } });
+    const repo = await loadTaskRepo(root);
+    expect(repo.tasks.get(id)!.fixture.spec.licenseExcludes).toEqual(['**/ee/**']);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { quick: true });
+    expect(byName(v)['licence']!.status).toBe('pass');
+    const bad = parseFixture({ id: 'x', install: [], test: ['true'], gate: [], protected: [], license_excludes: ['ee/**'] }, 'f');
+    expect(bad.errors.join('\n')).toMatch(/license_excludes: goes with source:/);
+  });
+
+  it('warns about a nearer licence file that reads like another licence', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'lic'), { base: { 'test/LICENSE': 'Enterprise License. All software within this directory is licensed under the Enterprise terms.\n', LICENSE: 'MIT\n' } });
+    const { root, id } = await makeRealTaskRepo(fresh(), other);
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { quick: true });
+    expect(byName(v)['licence files']!.status).toBe('warn');
+    expect(byName(v)['licence files']!.detail).toMatch(/test\/LICENSE governs test\/calc\.test\.js/);
   });
 });
 

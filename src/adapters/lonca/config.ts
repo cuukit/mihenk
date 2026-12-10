@@ -72,6 +72,9 @@ export function gateTimeoutMinutes(fixture: Fixture): number {
   return Math.max(15, Math.ceil(fixture.timeoutMinutes ?? 0));
 }
 
+/** Said to every arm alike when the fixture has a build step: the tests import its outputs. */
+export const BUILD_NOTE = 'The tests import built outputs: after a change, and before running the tests, build with:';
+
 /** Said to every arm alike when a gate command already fails on the untouched base. */
 export const GATE_RED_NOTE =
   'Some of these checks already fail on the untouched base branch. A failure your change did not cause is not yours to fix; make sure your change adds none.';
@@ -136,8 +139,10 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
     ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map(shellQuote).join('; ')}`] : []),
     ...(fixture.gate.length && fixture.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map(shellQuote).join('; ')}`] : []),
+    ...(fixture.build?.length ? [`${BUILD_NOTE} ${fixture.build.map(shellQuote).join('; ')}`] : []),
   ];
-  const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...fixture.gate];
+  // the build runs before the gate's checks, as the grader runs it before the tests
+  const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...(fixture.build ?? []), ...fixture.gate];
   const repo: Record<string, unknown> = {
     id: repoId,
     path: SLOT.repoPath,

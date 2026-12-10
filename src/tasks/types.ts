@@ -2,8 +2,16 @@ export type Argv = string[];
 
 export type Fixture = {
   id: string;
-  /** Commands run in order after the base commit; may be empty. */
+  /** Commands run in order after the base commit; may be empty. Only installs: what they add is cached from the base. */
   install: Argv[];
+  /**
+   * Commands that build what the tests need from the tree (a monorepo's
+   * packages compiled to dist/), run after the install and, when grading,
+   * after the hidden files are laid over the branch, before any test. Their
+   * outputs are never cached from the base: they are rebuilt from the tree
+   * being graded. Named to every arm as the build command.
+   */
+  build?: Argv[];
   /** The repository's own tests. */
   test: Argv;
   /** The checks a careful developer runs before a PR. */
@@ -27,6 +35,14 @@ export type Fixture = {
    * the repository's SPDX licence.
    */
   source?: FixtureSource;
+  /**
+   * Globs of paths in a git-sourced fixture whose licence is not the
+   * repository's (`source.license`): an enterprise directory, a package
+   * under another licence. `validate` rejects a hidden file or a solution
+   * patch hunk under one of them, so the task repository never carries that
+   * material.
+   */
+  licenseExcludes?: string[];
   /**
    * Set on the fixture a task runs on (never in fixture.yaml): a gate command
    * already fails on the untouched base (task.yaml `gate_red_at_base`). Every
@@ -67,6 +83,7 @@ export type TaskSpec = {
   base?: string;
   /** Task-level overrides of the fixture's commands and limits; `protected` replaces the fixture's list. */
   install?: Argv[];
+  build?: Argv[];
   test?: Argv;
   gate?: Argv[];
   protected?: string[];

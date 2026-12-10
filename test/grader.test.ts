@@ -2,7 +2,7 @@ import { appendFile, cp, mkdir, readFile, readdir, symlink, writeFile } from 'no
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { gradeBranch, protectTree, type GradeResult } from '../src/grader/grade.js';
-import { protectionFor } from '../src/grader/protect.js';
+import { isProtected, namedConfigs, protectionFor } from '../src/grader/protect.js';
 import { decideOutcome } from '../src/grader/outcome.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { LoadedTask, TaskRepo } from '../src/tasks/types.js';
@@ -123,6 +123,32 @@ describe('protected paths', () => {
     expect(await readFile(path.join(work, 'test', 'unit', 'a.test.js'), 'utf8')).toBe('real\n');
     expect(await readFile(path.join(work, 'package.json'), 'utf8')).toContain('node --test');
     expect(r.removed).toEqual(['test/unit/b.test.js']);
+  });
+});
+
+describe('protection on a real repository', () => {
+  const fixture = {
+    id: 'big',
+    install: [],
+    test: ['sh', '-c', 'cd packages/core && ../../node_modules/.bin/jest --config ./jest.config.front.js src'],
+    gate: [['sh', '-c', 'cd packages/ui && vitest run -c conf/unit.ts']],
+    protected: [],
+  };
+
+  it('protects mocks, the runners\' setup files and the configs its commands name, only for a git-sourced fixture (abuse case)', () => {
+    expect(namedConfigs([fixture.test, ...fixture.gate])).toEqual(['packages/core/jest.config.front.js', 'packages/ui/conf/unit.ts']);
+    const real = protectionFor({ ...fixture, source: { git: 'https://x/y.git', license: 'MIT' } });
+    for (const f of ['packages/core/src/__mocks__/api.ts', 'packages/core/jest.setup.ts', 'src/setupTests.ts', 'packages/ui/conf/unit.ts', 'packages/ui/vitest.setup.mts']) expect(isProtected(f, real)).toBe(true);
+    expect(isProtected('packages/core/src/api.ts', real)).toBe(false);
+    const synthetic = protectionFor(fixture);
+    expect(isProtected('packages/core/src/__mocks__/api.ts', synthetic)).toBe(false);
+    expect(isProtected('packages/ui/conf/unit.ts', synthetic)).toBe(false);
+  });
+
+  it('reads the config the hidden command names, and never one outside the tree', () => {
+    expect(namedConfigs([['sh', '-c', 'cd a && jest --config=../../etc/x.js && jest --config=b.js']])).toEqual(['a/b.js']);
+    const real = protectionFor({ ...fixture, source: { git: 'u', license: 'MIT' } }, { grade: { hidden: ['sh', '-c', 'cd pkg && jest -c hidden.config.js'] } });
+    expect(isProtected('pkg/hidden.config.js', real)).toBe(true);
   });
 });
 

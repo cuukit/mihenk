@@ -13,7 +13,12 @@ import { graderEnv } from './adapters/env.js';
 import { describeExit, exec } from './util/exec.js';
 import { collectTimings, stepList, timed } from './util/timings.js';
 import { diskPlan } from './util/disk.js';
-import { commandTimeoutMs, provideDeps } from './workspace/deps.js';
+import { commandTimeoutMs, provideDeps, runBuild } from './workspace/deps.js';
+import { excludedPaths, nearerLicences, patchPaths } from './tasks/licence.js';
+import { installerProblem } from './adapters/lonca/preflight.js';
+import { loncaPath } from './adapters/lonca/paths.js';
+import { FIXED_ENV } from './adapters/env.js';
+import os from 'node:os';
 import { prepareWorkspace, type Workspace } from './workspace/prepare.js';
 import { lfsPatternsOf, submodulesOf } from './workspace/source.js';
 
@@ -75,10 +80,10 @@ export function patchFiles(patch: string): string[] {
   return [...files];
 }
 
-type Verdict = Pick<GradeResult, 'installOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
-const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.existingPassed, g.hiddenPassed]);
+type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
+const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed]);
 const describeGrade = (g: Verdict) =>
-  g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
+  g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : g.buildOk === false ? 'the build fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
 const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
 
 export async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>): Promise<string | null> {
@@ -347,6 +352,11 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       if (!sol.alt.length) add('alt solutions', 'skip', 'none: optional for a real task, the upstream fix is the reference');
     }
     if (task.track === 'real') await timed('validate: source checks', () => sourceChecks(task, add));
+    if (task.track === 'real') {
+      const touched: { file: string; paths: string[] }[] = hiddenEntries.filter((e) => e.kind === 'file').map((e) => ({ file: `hidden/${e.rel}`, paths: [e.rel] }));
+      for (const f of all) touched.push({ file: `solutions/${path.basename(f)}`, paths: patchPaths(await readFile(f, 'utf8')) });
+      await timed('validate: licence checks', () => licenceChecks(task, touched, add));
+    }
 
     try {
       ws = await timed('validate: workspace', () => prepareWorkspace(task.fixture));
@@ -357,6 +367,9 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     }
     const w = ws;
     timings.installMs = w.installMs;
+    // the Lonca arm checks before its launch that the package manager it will pick starts here; a refusal there is infra for every attempt
+    const installer = await installerProblem(w.repoDir, { HOME: os.homedir(), PATH: loncaPath(null), TMPDIR: os.tmpdir(), ...FIXED_ENV });
+    add('package manager', installer ? 'warn' : 'pass', installer ? `${installer}: the Lonca arm's preflight refuses every attempt of this task on this machine (infra)` : "the manager Lonca's setup picks starts with Lonca's PATH");
     const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true }));
     const inBase = (await git(w.repoDir, ['ls-tree', '-r', '--name-only', w.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);
@@ -531,12 +544,43 @@ async function sourceChecks(task: LoadedTask, add: (name: string, status: Check[
   }
 }
 
+/**
+ * Nothing from a part of the repository under another licence: every hidden
+ * file and every path a solution patch touches is checked against the
+ * fixture's `license_excludes` (a failure), and against the base tree's
+ * nearer licence files that read like another licence (a warning to read
+ * them, naming the file).
+ */
+async function licenceChecks(task: LoadedTask, touched: { file: string; paths: string[] }[], add: (name: string, status: Check['status'], detail: string) => void): Promise<void> {
+  const globs = task.fixture.spec.licenseExcludes ?? [];
+  const bad: string[] = [];
+  for (const t of touched) for (const x of excludedPaths(t.paths, globs)) bad.push(`${t.file}: ${x.path} (${x.glob})`);
+  if (bad.length) add('licence', 'fail', `material under another licence than ${task.fixture.spec.source!.license} (fixture license_excludes): ${bad.join('; ')}`);
+  else add('licence', 'pass', globs.length ? `no hidden file or patch hunk under ${globs.join(', ')}` : 'the fixture names no part under another licence');
+  try {
+    const paths = [...new Set(touched.flatMap((t) => t.paths))].filter((p) => !excludedPaths([p], globs).length);
+    const nearer = await nearerLicences(task.fixture.spec.source!.git, task.fixture.base!, paths);
+    if (nearer.size) {
+      add(
+        'licence files',
+        'warn',
+        [...nearer].map(([f, ps]) => `${f} governs ${ps.slice(0, 3).join(', ')}${ps.length > 3 ? ', …' : ''}`).join('; ') + ': each reads like another licence; read it, and add what it covers to license_excludes unless it is the repository\'s own',
+      );
+    }
+  } catch (e) {
+    add('licence files', 'warn', `the base tree's licence files could not be read: ${(e as Error).message}`);
+  }
+}
+
 /** Run each gate command on the untouched base in the workspace (on main, its dependencies in place). */
 async function gatesAtBase(task: LoadedTask, ws: Workspace): Promise<{ red: string[]; ms: number[] }> {
   await git(ws.repoDir, ['switch', '-q', '-f', 'main']);
   await provideDeps(task.fixture, ws.repoDir);
   const red: string[] = [];
   const ms: number[] = [];
+  // switching branches cleaned the build outputs away; the gates run on a built base, as the arms do
+  const built = await runBuild(task.fixture.spec, ws.repoDir);
+  if (!built.ok) return { red: [`the build fails at base: ${built.log.trim().split('\n').pop() ?? ''}`], ms };
   for (const argv of task.fixture.spec.gate) {
     const r = await exec(argv, { cwd: ws.repoDir, env: graderEnv(ws.repoDir), timeoutMs: commandTimeoutMs(task.fixture.spec), track: true });
     ms.push(r.ms);

@@ -352,6 +352,45 @@ export async function provideDeps(fixture: LoadedFixture, repoDir: string, signa
   return { ok: inst.ok, cached: false, log: `${key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}installed in ${ms} ms\n`, ms };
 }
 
+/**
+ * The fixture's build commands (`build:`), run in `dir` after its
+ * dependencies are in place: what the tests import from a build output is
+ * made from this tree, never copied from the base's. Nothing to do without
+ * build commands.
+ */
+export async function runBuild(fixture: Fixture, dir: string, signal?: AbortSignal): Promise<{ ok: boolean; log: string; ms: number }> {
+  const started = Date.now();
+  let log = '';
+  for (const argv of fixture.build ?? []) {
+    const r = await exec(argv, { cwd: dir, env: graderEnv(dir), timeoutMs: commandTimeoutMs(fixture), signal, track: true });
+    log += `$ ${argv.join(' ')}\n${r.stdout}${r.stderr}[${describeExit(r)}]\n`;
+    if (r.code !== 0) return { ok: false, log, ms: Date.now() - started };
+  }
+  return { ok: true, log, ms: Date.now() - started };
+}
+
+/** Whether the untouched base builds, after its install; asked once per fixture and process. */
+const baseBuild = new Map<string, Promise<boolean>>();
+export function baseBuilds(fixture: LoadedFixture, signal?: AbortSignal): Promise<boolean> {
+  if (!fixture.spec.build?.length) return Promise.resolve(true);
+  let p = baseBuild.get(fixture.hash);
+  if (!p) {
+    p = (async () => {
+      const work = await privateDir('basebuild');
+      try {
+        const repo = path.join(work, 'repo');
+        await materializeBase(fixture, repo);
+        if (!(await provideDeps(fixture, repo, signal)).ok) return false;
+        return (await runBuild(fixture.spec, repo, signal)).ok;
+      } finally {
+        await rm(work, { recursive: true, force: true });
+      }
+    })().catch(() => false);
+    baseBuild.set(fixture.hash, p);
+  }
+  return p;
+}
+
 /** Whether the untouched base installs. */
 export async function baseInstalls(fixture: LoadedFixture, signal?: AbortSignal): Promise<boolean> {
   if (!fixture.spec.install.length) return true;

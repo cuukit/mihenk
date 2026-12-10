@@ -49,6 +49,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
   const id = c.str(o, 'id');
   if (id && !ID.test(id)) c.fail('id', `"${id}" must be lowercase letters, digits, dots, dashes or underscores`);
   const install = c.argvList(o.install, 'install', true);
+  const build = o.build !== undefined && o.build !== null ? c.argvList(o.build, 'build', false) : undefined;
   const test = c.argv(o.test, 'test');
   const gate = c.argvList(o.gate, 'gate', false);
   let run: Fixture['run'];
@@ -63,6 +64,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
   }
   const prot = c.strList(o.protected, 'protected');
   const unprot = c.strList(o.unprotected, 'unprotected');
+  const licenseExcludes = c.strList(o.license_excludes, 'license_excludes') ?? [];
   const timeoutMinutes = c.num(o, 'timeout_minutes', 'timeout_minutes', true);
   let installScripts: boolean | undefined;
   if (o.install_scripts !== undefined && o.install_scripts !== null) {
@@ -82,13 +84,16 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes'].includes(k)) c.fail(k, 'is not a fixture key');
   }
+  // only a fetched repository can hold material under another licence; a repo/ fixture is the task set's own
+  if (licenseExcludes.length && !source) c.fail('license_excludes', 'goes with source: (a git-sourced fixture); a repo/ fixture is the task set\'s own work');
   if (c.errors.length || !id || !install || !test || !gate || !prot || !unprot) return { errors: c.errors };
   return {
     spec: {
       id,
       install,
+      ...(build?.length ? { build } : {}),
       test,
       gate,
       ...(run ? { run } : {}),
@@ -97,6 +102,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
       ...(installScripts !== undefined ? { installScripts } : {}),
       ...(source ? { source } : {}),
+      ...(licenseExcludes.length ? { licenseExcludes } : {}),
     },
     errors: [],
   };
@@ -135,6 +141,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
   }
   const has = (k: string) => o[k] !== undefined && o[k] !== null;
   const install = has('install') ? c.argvList(o.install, 'install', true) : undefined;
+  const build = has('build') ? c.argvList(o.build, 'build', true) : undefined;
   const test = has('test') ? c.argv(o.test, 'test') : undefined;
   const gate = has('gate') ? c.argvList(o.gate, 'gate', false) : undefined;
   const prot = has('protected') ? c.strList(o.protected, 'protected') : undefined;
@@ -169,6 +176,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       ...(unprot.length ? { unprotected: unprot } : {}),
       ...(base ? { base } : {}),
       ...(install ? { install } : {}),
+      ...(build ? { build } : {}),
       ...(test ? { test } : {}),
       ...(gate ? { gate } : {}),
       ...(prot ? { protected: prot } : {}),
@@ -192,6 +200,7 @@ const TASK_KEYS = [
   'unprotected',
   'base',
   'install',
+  'build',
   'test',
   'gate',
   'protected',
@@ -253,6 +262,7 @@ export function parseSourceFrontMatter(text: string, file: string): { info: Sour
 export function fixtureForTask(f: LoadedFixture, t: TaskSpec): LoadedFixture {
   const over: Partial<Fixture> = {
     ...(t.install ? { install: t.install } : {}),
+    ...(t.build ? { build: t.build } : {}),
     ...(t.test ? { test: t.test } : {}),
     ...(t.gate ? { gate: t.gate } : {}),
     ...(t.protected ? { protected: t.protected } : {}),

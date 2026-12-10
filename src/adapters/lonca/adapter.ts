@@ -19,7 +19,7 @@ import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, sto
 import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import { connectOperator, type Operator } from './mcp.js';
-import { claudeProfile, withRealpaths, type ClaudeProfile } from './paths.js';
+import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } from './paths.js';
 import { installerProblem } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
@@ -81,13 +81,6 @@ async function firstLine(argv: string[], env?: NodeJS.ProcessEnv): Promise<strin
   return r.code === 0 ? (r.stdout.trim().split('\n')[0] ?? '') : `unknown (${r.spawnError ?? r.stderr.trim().split('\n')[0] ?? r.code})`;
 }
 
-/** The first `name` on a PATH. */
-function which(name: string, pathVar: string): string | null {
-  for (const dir of pathVar.split(':')) {
-    if (dir && exists(path.join(dir, name))) return path.join(dir, name);
-  }
-  return null;
-}
 
 /**
  * The stand-in gh, copied into the attempt's own folder so nothing Lonca's
@@ -190,20 +183,7 @@ export class LoncaAdapter implements Adapter {
 
   /** The PATH Lonca runs with: the stand-in gh first, then the tools Lonca's agents need. */
   private appPath(bin: string): string {
-    const claude = which('claude', process.env.PATH ?? '');
-    const dirs = [
-      bin,
-      path.dirname(process.execPath),
-      ...(claude ? [path.dirname(claude)] : []),
-      path.join(os.homedir(), '.local', 'bin'),
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-      '/usr/bin',
-      '/bin',
-      '/usr/sbin',
-      '/sbin',
-    ];
-    return [...new Set(dirs)].join(':');
+    return loncaPath(bin);
   }
 
   async versions(): Promise<Record<string, string>> {

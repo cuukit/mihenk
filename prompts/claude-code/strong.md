@@ -11,7 +11,7 @@ below completely, on your own: nobody will answer questions while you work.
 2. Create the branch `{{branch}}` from `main` and do all your work on it.
 3. Implement the change. Follow the patterns the repository already uses.
 4. Run the repository's tests and make them pass:
-
+{{buildNote}}
    ```
    {{test}}
    ```

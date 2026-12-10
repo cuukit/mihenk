@@ -368,7 +368,14 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     branch: t.branch,
     canaryHits: t.canaryHits,
     grade: grade
-      ? { graderError: grade.graderError, installOk: grade.installOk, baseInstallOk: grade.baseInstallOk, existingPassed: grade.existingPassed, hiddenPassed: grade.hiddenPassed }
+      ? {
+          graderError: grade.graderError,
+          installOk: grade.installOk,
+          baseInstallOk: grade.baseInstallOk,
+          ...(grade.buildOk !== undefined ? { buildOk: grade.buildOk, baseBuildOk: grade.baseBuildOk } : {}),
+          existingPassed: grade.existingPassed,
+          hiddenPassed: grade.hiddenPassed,
+        }
       : undefined,
   });
   const usage = result?.usage ?? [];
@@ -402,6 +409,8 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
       ? {
           installOk: grade.installOk,
           ...(grade.baseInstallOk !== undefined ? { baseInstallOk: grade.baseInstallOk } : {}),
+          ...(grade.buildOk !== undefined ? { buildOk: grade.buildOk } : {}),
+          ...(grade.baseBuildOk !== undefined ? { baseBuildOk: grade.baseBuildOk } : {}),
           existingPassed: grade.existingPassed,
           hiddenPassed: grade.hiddenPassed,
           existingExit: grade.existingExit,

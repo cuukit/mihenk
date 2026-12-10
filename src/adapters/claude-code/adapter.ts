@@ -1,4 +1,4 @@
-import { GATE_RED_NOTE, shellQuote } from '../lonca/config.js';
+import { BUILD_NOTE, GATE_RED_NOTE, shellQuote } from '../lonca/config.js';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
@@ -141,6 +141,7 @@ export class ClaudeCodeAdapter implements Adapter {
       branch,
       // Shell lines the model can paste: a joined `sh -c "<line>"` would run only its first word.
       test: shellQuote(input.fixture.test),
+      buildNote: input.fixture.build?.length ? `\n   ${BUILD_NOTE}\n\n   \`\`\`\n${input.fixture.build.map((b) => `   ${shellQuote(b)}`).join('\n')}\n   \`\`\`\n` : '',
       gate: input.fixture.gate.map((g) => `   ${shellQuote(g)}`).join('\n'),
       gateNote: input.fixture.gateRedAtBase ? `\n   ${GATE_RED_NOTE}\n` : '',
       run,

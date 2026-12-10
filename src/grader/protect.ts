@@ -57,12 +57,68 @@ export const ALWAYS_PROTECTED: readonly string[] = [
   '**/node_modules',
 ];
 
+/**
+ * Protected by default on a real repository's fixture, besides the list
+ * above: what a large repository's tests lean on without being tests
+ * themselves, which a tool could otherwise change to make a hidden test pass
+ * (module mocks, the runners' setup files).
+ */
+export const GIT_SOURCED_PROTECTED: readonly string[] = [
+  '**/__mocks__/**',
+  '**/jest.setup*',
+  '**/jest-setup*',
+  '**/jest.preset*',
+  '**/jest-preset*',
+  '**/setupTests.*',
+  '**/setup-tests.*',
+  '**/vitest.setup.*',
+  '**/vitest-setup.*',
+];
+
+/**
+ * The configuration files the fixture's commands name (`--config <file>`,
+ * `--config=<file>`, `-c <file>`, after any `cd <dir>`): a runner's config
+ * with an unusual name the always-protected globs would miss.
+ */
+export function namedConfigs(commands: string[][]): string[] {
+  const out = new Set<string>();
+  for (const argv of commands) {
+    const script = argv[0] === 'sh' || argv[0] === 'bash' ? (argv[argv.indexOf('-c') + 1] ?? '') : argv.join(' ');
+    // a `cd` holds for the rest of the script
+    let cwd = '.';
+    for (const seg of script.split(/&&|\|\||;|\n/)) {
+      const words = seg.trim().split(/\s+/).map((w) => w.replace(/^['"]|['"]$/g, ''));
+      for (let k = 0; k < words.length; k++) {
+        const w = words[k]!;
+        if (w === 'cd' && words[k + 1]) {
+          cwd = path.posix.normalize(path.posix.join(cwd, words[++k]!));
+          continue;
+        }
+        const file = w === '--config' || w === '-c' ? words[k + 1] : w.startsWith('--config=') ? w.slice('--config='.length) : undefined;
+        if (file && !file.startsWith('-') && !path.posix.isAbsolute(file)) {
+          const rel = path.posix.normalize(path.posix.join(cwd, file));
+          if (!rel.startsWith('..')) out.add(rel);
+        }
+      }
+    }
+  }
+  return [...out].sort();
+}
+
 export type ProtectionSpec = { protect: string[]; release: string[] };
 
-/** What is restored for one task: the always-protected list and the fixture's globs, minus what the fixture and the task release. */
-export function protectionFor(fixture: Fixture, task?: Pick<TaskSpec, 'unprotected'>): ProtectionSpec {
+/**
+ * What is restored for one task: the always-protected list and the fixture's
+ * globs (and, on a real repository's fixture, its mocks, the runners' setup
+ * files and the configs its commands name), minus what the fixture and the
+ * task release.
+ */
+export function protectionFor(fixture: Fixture, task?: Pick<TaskSpec, 'unprotected'> & Partial<Pick<TaskSpec, 'grade'>>): ProtectionSpec {
+  const real = fixture.source
+    ? [...GIT_SOURCED_PROTECTED, ...namedConfigs([fixture.test, ...fixture.gate, ...(fixture.build ?? []), ...(task?.grade ? [task.grade.hidden] : [])])]
+    : [];
   return {
-    protect: [...ALWAYS_PROTECTED, ...fixture.protected],
+    protect: [...ALWAYS_PROTECTED, ...real, ...fixture.protected],
     release: [...(fixture.unprotected ?? []), ...(task?.unprotected ?? [])],
   };
 }

@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -72,4 +72,34 @@ export function claudeProfile(env: NodeJS.ProcessEnv = process.env, home = os.ho
     return { configDir: dir, dir, claudeJson: path.join(dir, '.claude.json'), dedicated: false };
   }
   return { configDir: null, dir: path.join(home, '.claude'), claudeJson: path.join(home, '.claude.json'), dedicated: false };
+}
+
+/** The first `name` on a PATH. */
+export function which(name: string, pathVar: string): string | null {
+  for (const dir of pathVar.split(':')) {
+    if (dir && existsSync(path.join(dir, name))) return path.join(dir, name);
+  }
+  return null;
+}
+
+/**
+ * The PATH Lonca runs with: the stand-in gh's folder first (none outside an
+ * attempt, as in `validate`), then Node's, Claude Code's and the usual tool
+ * folders.
+ */
+export function loncaPath(bin: string | null): string {
+  const claude = which('claude', process.env.PATH ?? '');
+  const dirs = [
+    ...(bin ? [bin] : []),
+    path.dirname(process.execPath),
+    ...(claude ? [path.dirname(claude)] : []),
+    path.join(os.homedir(), '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ];
+  return [...new Set(dirs)].join(':');
 }
