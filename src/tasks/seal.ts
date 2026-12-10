@@ -155,17 +155,31 @@ export async function sealTask(taskDir: string, keep = false, canary?: string): 
   return exists(sealed) || exists(path.join(taskDir, SEALED_SOLUTIONS_FILE)) ? 'already-sealed' : 'no-hidden';
 }
 
-/** Decrypt hidden.enc back into hidden/ for an author who edits the tests. */
-export async function unsealTask(taskDir: string): Promise<boolean> {
+/**
+ * Decrypt hidden.enc and solutions.enc back into hidden/ and solutions/ for
+ * an author who edits them, prove each matches the hash written at sealing,
+ * then remove the sealed files unless `keep` is set: a task holds one form or
+ * the other, as the loader requires, and `mihenk seal` makes them again.
+ */
+export async function unsealTask(taskDir: string, keep = false): Promise<boolean> {
   let did = false;
-  for (const [file, dir] of [
-    [SEALED_FILE, 'hidden'],
-    [SEALED_SOLUTIONS_FILE, 'solutions'],
+  for (const [file, hashName, dir] of [
+    [SEALED_FILE, SEALED_HASH_FILE, 'hidden'],
+    [SEALED_SOLUTIONS_FILE, SEALED_SOLUTIONS_HASH_FILE, 'solutions'],
   ] as const) {
     const sealed = path.join(taskDir, file);
+    const hashFile = path.join(taskDir, hashName);
     const plain = path.join(taskDir, dir);
     if (!exists(sealed) || (await isDir(plain))) continue;
     await decryptTo(sealed, plain);
+    if (exists(hashFile) && (await readFile(hashFile, 'utf8')).trim() !== (await hashTree(plain))) {
+      await rm(plain, { recursive: true, force: true });
+      throw new Error(`${sealed} does not match ${hashName}; nothing was unsealed from it`);
+    }
+    if (!keep) {
+      await rm(sealed, { force: true });
+      await rm(hashFile, { force: true });
+    }
     did = true;
   }
   return did;

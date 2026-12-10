@@ -14,7 +14,7 @@ export function budgetMatchedFor(meta: RunMeta, arm: string): { matched: boolean
   return { matched: uncapped.length === 0, uncapped };
 }
 
-const money = (x: number) => `$${x.toFixed(x < 1 ? 3 : 2)}`;
+const money = (x: number) => `$${x.toFixed(x < 1 ? 4 : 2)}`;
 
 /**
  * The fairness line per arm that honours a matched budget: matched to what,

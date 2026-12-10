@@ -41,7 +41,8 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
   mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
                                                     hidden.enc and solutions.enc
-  mihenk unseal [task...] [--tasks <root>]          decrypt them back into hidden/ and solutions/
+  mihenk unseal [task...] [--tasks <root>] [--keep] decrypt them back into hidden/ and solutions/
+                                                    (and remove the sealed files unless --keep)
 
   --tasks      the task repository; prefer MIHENK_TASKS (an argument is visible in ps)
   the key      MIHENK_KEY_FILE (a file of mode 0600), else MIHENK_KEY
@@ -270,7 +271,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       for (const id of repo.taskIds) {
         const task = repo.tasks.get(id)!;
         if (cmd === 'unseal') {
-          out(`${id}: ${(await unsealTask(task.dir)) ? 'unsealed' : 'nothing to unseal'}\n`);
+          out(`${id}: ${(await unsealTask(task.dir, v.keep)) ? 'unsealed' : 'nothing to unseal'}\n`);
           continue;
         }
         // the canary header goes on before sealing, so a sealed solution always carries it

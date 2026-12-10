@@ -62,7 +62,9 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     L.push(`  cost  ${p('quiet', `${usd(c.all.perAttempt)} per attempt · ${usd(c.all.total)} in all${unknown(c.all.unknownAttempts)}`)}`);
   } else {
     L.push(`  cost  ${p('quiet', `scoring: ${usd(c.scoring.perAttempt)} per attempt · ${usd(c.scoring.perSolvedTask)} per solved task · ${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}`)}`);
-    L.push(`        ${p('quiet', `traps: ${usd(c.traps.total)} in ${c.traps.attempts} attempts · infra: ${usd(c.infra.total)} in ${c.infra.attempts} tries, earlier ones included`)}`);
+    // an empty line costs nothing; "unknown" is kept for a price that is missing
+    const total = (l: { attempts: number; total: number | null }) => (l.attempts ? usd(l.total) : '$0');
+    L.push(`        ${p('quiet', `traps: ${total(c.traps)} in ${c.traps.attempts} attempts · infra: ${total(c.infra)} in ${c.infra.attempts} tries, earlier ones included`)}`);
   }
   L.push(`        ${p('quiet', `usage source: ${c.usageSources.join(', ') || 'not reported'}`)}`);
   const pr = f.profile;

@@ -8,7 +8,9 @@ or visible afterwards. It is detection, not prevention.
 
 - **The hidden tests and the solutions.** `mihenk seal` encrypts a task's
   `hidden/` into `hidden.enc` and its `solutions/` into `solutions.enc`
-  (AES-256-CBC, PBKDF2) and removes the plain folders. They are decrypted
+  (AES-256-CBC, PBKDF2) and removes the plain folders; `mihenk unseal`
+  decrypts them back for an author, checks them against the hash recorded at
+  sealing and removes the sealed files (`--keep` keeps both). They are decrypted
   only into a private folder (below), only while grading or validating, and
   removed in a `finally` and on SIGINT, SIGTERM and SIGHUP. The key comes
   from `MIHENK_KEY_FILE` (a file of mode 0600; anything readable by others is

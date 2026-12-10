@@ -2,7 +2,8 @@ import { chmod, cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { main, parseConcurrency, parseMargin, parseRepeats, UsageError } from '../src/cli.js';
-import { decryptTo, patchHasCanary, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
+import { loadTaskRepo } from '../src/tasks/loader.js';
+import { decryptTo, patchHasCanary, SEALED_FILE, SEALED_HASH_FILE, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
 import { exists } from '../src/util/fs.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
 
@@ -135,5 +136,28 @@ describe('stamp and seal from the command line', () => {
     });
     await withEnv({ MIHENK_KEY_FILE: undefined, MIHENK_KEY: 'the-file-key' }, () => decryptTo(path.join(task, SEALED_SOLUTIONS_FILE), back));
     expect(patchHasCanary(await readFile(path.join(back, 'wrong-counts-lines.patch'), 'utf8'), CANARY)).toBe(true);
+    // unseal gives the author one form back, which loads and stamps again
+    const u = await withEnv({ MIHENK_TASKS: root, MIHENK_KEY_FILE: key }, () => call(['unseal', 'ex-bulk-discount']));
+    expect(u.out).toBe('ex-bulk-discount: unsealed\n');
+    expect(exists(path.join(task, SEALED_FILE))).toBe(false);
+    expect(exists(path.join(task, SEALED_SOLUTIONS_FILE))).toBe(false);
+    expect((await loadTaskRepo(root, { only: ['ex-bulk-discount'] })).tasks.get('ex-bulk-discount')!.hidden.kind).toBe('plain');
+    expect((await withEnv({ MIHENK_TASKS: root }, () => call(['stamp', 'ex-bulk-discount']))).out).toMatch(/already carries the canary header/);
+  });
+
+  it('unseal refuses a sealed file that does not match its recorded hash, and keeps it (abuse case)', async () => {
+    // Arrange
+    const root = path.join(t.dir, 'tampered');
+    await cp(EXAMPLES, root, { recursive: true });
+    const task = path.join(root, 'tasks/ex-trap-currency');
+    const key = path.join(t.dir, 'key2');
+    await writeFile(key, 'another-file-key\n');
+    await chmod(key, 0o600);
+    await withEnv({ MIHENK_TASKS: root, MIHENK_KEY_FILE: key }, () => call(['seal', 'ex-trap-currency']));
+    await writeFile(path.join(task, SEALED_HASH_FILE), `${'0'.repeat(64)}\n`);
+    // Act and assert
+    await expect(withEnv({ MIHENK_TASKS: root, MIHENK_KEY_FILE: key }, () => call(['unseal', 'ex-trap-currency']))).rejects.toThrow(/does not match/);
+    expect(exists(path.join(task, SEALED_FILE))).toBe(true);
+    expect(exists(path.join(task, 'hidden'))).toBe(false);
   });
 });
