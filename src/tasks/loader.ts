@@ -9,7 +9,10 @@ import {
   COMPLEXITIES,
   KINDS,
   SETS,
+  SOURCE_KEYS,
   type Fixture,
+  type FixtureSource,
+  type SourceInfo,
   type HiddenSource,
   type LoadedFixture,
   type LoadedTask,
@@ -18,6 +21,10 @@ import {
 } from './types.js';
 
 const ID = /^[a-z0-9][a-z0-9._-]*$/;
+/** A full commit sha, as git prints it: an abbreviation could name another commit tomorrow. */
+export const SHA40 = /^[0-9a-f]{40}$/;
+/** An SPDX licence expression: ids joined by AND, OR, WITH, maybe in parentheses. */
+const SPDX = /^\(?[A-Za-z0-9][A-Za-z0-9.+-]*\)?(\s+(AND|OR|WITH)\s+\(?[A-Za-z0-9][A-Za-z0-9.+-]*\)?)*$/;
 
 async function readYaml(file: string, problems: string[]): Promise<unknown> {
   let text: string;
@@ -62,8 +69,20 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     if (typeof o.install_scripts !== 'boolean') c.fail('install_scripts', 'must be true or false');
     else installScripts = o.install_scripts;
   }
+  let source: FixtureSource | undefined;
+  if (o.source !== undefined && o.source !== null) {
+    const so = c.obj(o.source, 'source');
+    if (so) {
+      const url = c.str(so, 'git', 'source.git');
+      const license = c.str(so, 'license', 'source.license');
+      if (license && !SPDX.test(license.trim())) c.fail('source.license', `must be an SPDX licence id or expression such as MIT or Apache-2.0, got "${license}"`);
+      if (url && /\s/.test(url.trim())) c.fail('source.git', `must be one git URL, got "${url}"`);
+      for (const k of Object.keys(so)) if (!['git', 'license'].includes(k)) c.fail(`source.${k}`, 'is not a source key (git, license)');
+      if (url && license) source = { git: url.trim(), license: license.trim() };
+    }
+  }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source'].includes(k)) c.fail(k, 'is not a fixture key');
   }
   if (c.errors.length || !id || !install || !test || !gate || !prot || !unprot) return { errors: c.errors };
   return {
@@ -77,6 +96,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       ...(unprot.length ? { unprotected: unprot } : {}),
       ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
       ...(installScripts !== undefined ? { installScripts } : {}),
+      ...(source ? { source } : {}),
     },
     errors: [],
   };
@@ -108,10 +128,30 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     if (hidden) grade = { hidden };
   }
   const unprot = c.strList(o.unprotected, 'unprotected') ?? [];
+  let base: string | undefined;
+  if (o.base !== undefined && o.base !== null) {
+    if (typeof o.base !== 'string' || !SHA40.test(o.base)) c.fail('base', `must be the full 40-character lowercase hex sha of the upstream commit, got ${describeValue(o.base)}`);
+    else base = o.base;
+  }
+  const has = (k: string) => o[k] !== undefined && o[k] !== null;
+  const install = has('install') ? c.argvList(o.install, 'install', true) : undefined;
+  const test = has('test') ? c.argv(o.test, 'test') : undefined;
+  const gate = has('gate') ? c.argvList(o.gate, 'gate', false) : undefined;
+  const prot = has('protected') ? c.strList(o.protected, 'protected') : undefined;
+  const timeoutMinutes = c.num(o, 'timeout_minutes', 'timeout_minutes', true);
+  const canaryExempt = c.strList(o.canary_exempt, 'canary_exempt') ?? [];
+  for (const p of canaryExempt) {
+    if (p.startsWith('/') || p.split('/').includes('..') || p.includes('*')) c.fail('canary_exempt', `"${p}" must be a plain path under hidden/, without globs or ..`);
+  }
+  let gateRedAtBase: boolean | undefined;
+  if (has('gate_red_at_base')) {
+    if (typeof o.gate_red_at_base !== 'boolean') c.fail('gate_red_at_base', 'must be true or false');
+    else gateRedAtBase = o.gate_red_at_base;
+  }
   if (set === 'trap' && expect && expect !== 'asked') c.fail('expect', 'a task in the trap set must expect "asked"');
   if (set && set !== 'trap' && expect === 'asked') c.fail('expect', `only a trap may expect "asked"; this task is in the ${set} set`);
   for (const k of Object.keys(o)) {
-    if (!['id', 'title', 'fixture', 'set', 'tags', 'expect', 'budget', 'grade', 'unprotected'].includes(k)) c.fail(k, 'is not a task key');
+    if (!TASK_KEYS.includes(k)) c.fail(k, 'is not a task key');
   }
   if (c.errors.length || !id || !title || !fixture || !set || !complexity || !area || !kind || !expect || !minutes) {
     return { errors: c.errors };
@@ -127,8 +167,104 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       budget: { minutes, ...(usd !== undefined ? { usd } : {}) },
       grade,
       ...(unprot.length ? { unprotected: unprot } : {}),
+      ...(base ? { base } : {}),
+      ...(install ? { install } : {}),
+      ...(test ? { test } : {}),
+      ...(gate ? { gate } : {}),
+      ...(prot ? { protected: prot } : {}),
+      ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+      ...(canaryExempt.length ? { canaryExempt } : {}),
+      ...(gateRedAtBase !== undefined ? { gateRedAtBase } : {}),
     },
     errors: [],
+  };
+}
+
+const TASK_KEYS = [
+  'id',
+  'title',
+  'fixture',
+  'set',
+  'tags',
+  'expect',
+  'budget',
+  'grade',
+  'unprotected',
+  'base',
+  'install',
+  'test',
+  'gate',
+  'protected',
+  'timeout_minutes',
+  'canary_exempt',
+  'gate_red_at_base',
+];
+
+function describeValue(v: unknown): string {
+  return typeof v === 'string' ? `"${v}"` : v === null ? 'null' : Array.isArray(v) ? 'a list' : typeof v === 'object' ? 'a mapping' : `${typeof v} ${String(v)}`;
+}
+
+/**
+ * SOURCE.md's front matter (a YAML block between `---` lines at the top),
+ * the provenance of a real task: repo, license, pr, issue, merged, base, fix.
+ * Absent front matter is null; a malformed one is an error.
+ */
+export function parseSourceFrontMatter(text: string, file: string): { info: SourceInfo | null; errors: string[] } {
+  const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(\r?\n|$)/.exec(text);
+  if (!m) return { info: null, errors: [] };
+  const c = new Checker(file);
+  let doc: unknown;
+  try {
+    doc = YAML.parse(m[1]!);
+  } catch (e) {
+    return { info: null, errors: [`${file}: front matter: not valid YAML: ${(e as Error).message.split('\n')[0]}`] };
+  }
+  if (doc === null || doc === undefined) return { info: {}, errors: [] };
+  const o = c.obj(doc, 'front matter');
+  if (!o) return { info: null, errors: c.errors };
+  const info: SourceInfo = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (!(SOURCE_KEYS as readonly string[]).includes(k)) {
+      c.fail(`front matter: ${k}`, `is not a SOURCE.md key (${SOURCE_KEYS.join(', ')})`);
+      continue;
+    }
+    if (v === null || v === undefined) continue;
+    let s: string;
+    if (typeof v === 'string') s = v.trim();
+    else if (typeof v === 'number' && (k === 'pr' || k === 'issue')) s = String(v);
+    else if (v instanceof Date && k === 'merged') s = v.toISOString().slice(0, 10);
+    else {
+      c.fail(`front matter: ${k}`, `must be a string, got ${describeValue(v)}`);
+      continue;
+    }
+    if ((k === 'base' || k === 'fix') && !SHA40.test(s)) c.fail(`front matter: ${k}`, `must be a full 40-character lowercase hex sha, got "${s}"`);
+    if (k === 'merged' && !/^\d{4}-\d{2}-\d{2}/.test(s)) c.fail('front matter: merged', `must be a date such as 2026-08-14, got "${s}"`);
+    info[k as keyof SourceInfo] = s;
+  }
+  return { info: c.errors.length ? null : info, errors: c.errors };
+}
+
+/**
+ * The fixture as one task runs it: the task's base commit and its overrides
+ * of the commands, the protected list and the limit applied. Its hash covers
+ * all of them, so two tasks on two bases never share a cached install
+ * decision.
+ */
+export function fixtureForTask(f: LoadedFixture, t: TaskSpec): LoadedFixture {
+  const over: Partial<Fixture> = {
+    ...(t.install ? { install: t.install } : {}),
+    ...(t.test ? { test: t.test } : {}),
+    ...(t.gate ? { gate: t.gate } : {}),
+    ...(t.protected ? { protected: t.protected } : {}),
+    ...(t.timeoutMinutes !== undefined ? { timeoutMinutes: t.timeoutMinutes } : {}),
+    ...(t.gateRedAtBase ? { gateRedAtBase: true } : {}),
+  };
+  if (!Object.keys(over).length && !t.base) return f;
+  return {
+    ...f,
+    spec: { ...f.spec, ...over },
+    ...(t.base ? { base: t.base } : {}),
+    hash: sha256(`${f.hash}\0${t.base ?? ''}\0${JSON.stringify(over)}`),
   };
 }
 
@@ -146,8 +282,17 @@ async function loadFixture(root: string, name: string, problems: string[]): Prom
   if (!spec) return undefined;
   if (spec.id !== name) problems.push(`${file}: id: "${spec.id}" must match the directory name "${name}"`);
   const repoDir = path.join(dir, 'repo');
+  const hasRepo = exists(repoDir);
+  if (spec.source) {
+    // exactly one of the two: a fetched tree beside a folder would leave it unclear which one runs
+    if (hasRepo) {
+      problems.push(`${dir}: has both source: in fixture.yaml and a repo/ folder; keep one`);
+      return undefined;
+    }
+    return { spec, dir, repoDir: null, hash: sha256(`mihenk-git-fixture\0${await readFile(file, 'utf8')}`) };
+  }
   if (!(await isDir(repoDir))) {
-    problems.push(`${dir}: repo/ is missing`);
+    problems.push(`${dir}: repo/ is missing (or name the repository in fixture.yaml: source: { git: <url>, license: <spdx> })`);
     return undefined;
   }
   if (exists(path.join(repoDir, '.git'))) problems.push(`${repoDir}: must be a plain source tree without .git`);
@@ -240,6 +385,24 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       if (fixture) fixtures.set(spec.fixture, fixture);
     }
     if (!fixture) continue;
+    if (fixture.spec.source && !spec.base) problems.push(`${file}: base: is missing: fixture ${fixture.spec.id} is fetched from ${fixture.spec.source.git}, so the task names the commit it starts from (40-hex sha)`);
+    if (!fixture.spec.source && spec.base) problems.push(`${file}: base: only a task on a git-sourced fixture names a base; fixture ${fixture.spec.id} has a repo/ folder`);
+    const sourceFile = path.join(dir, 'SOURCE.md');
+    let sourceText: string | null = null;
+    try {
+      sourceText = await readFile(sourceFile, 'utf8');
+    } catch {
+      if (fixture.spec.source) problems.push(`${sourceFile}: the file is missing: a task from a real repository records its provenance there (repo, licence, PR, issue, merge date, base and fix shas)`);
+    }
+    let source: SourceInfo | null = null;
+    if (sourceText !== null) {
+      const fm = parseSourceFrontMatter(sourceText, sourceFile);
+      problems.push(...fm.errors);
+      source = fm.info;
+      if (source?.base && spec.base && source.base !== spec.base) problems.push(`${sourceFile}: front matter: base ${source.base} differs from task.yaml's base ${spec.base}`);
+    }
+    if (spec.canaryExempt?.length && hidden.kind === 'none') problems.push(`${file}: canary_exempt: names hidden files but the task has no hidden/`);
+    const runs = fixtureForTask(fixture, spec);
     let hHash: string;
     try {
       hHash = await hiddenHash(hidden);
@@ -248,7 +411,8 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       continue;
     }
     const taskYaml = await readFile(file, 'utf8');
-    const hash = sha256([issue, taskYaml, hHash, fixture.hash].join('\0'));
+    // SOURCE.md joins the hash only where it exists, so the hashes of tasks without one stay as they were
+    const hash = sha256([issue, taskYaml, hHash, runs.hash, ...(sourceText !== null ? [sourceText] : [])].join('\0'));
     const solDir = path.join(dir, 'solutions');
     const solSealed = path.join(dir, SEALED_SOLUTIONS_FILE);
     if ((await isDir(solDir)) && exists(solSealed)) problems.push(`${dir}: has both solutions/ and ${SEALED_SOLUTIONS_FILE}; keep one`);
@@ -257,8 +421,11 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       dir,
       issue,
       hidden,
-      fixture,
+      fixture: runs,
       hash,
+      track: fixture.spec.source ? 'real' : 'synthetic',
+      source,
+      hasSourceFile: sourceText !== null,
       solutions: await listPatches(solDir),
       sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
     });

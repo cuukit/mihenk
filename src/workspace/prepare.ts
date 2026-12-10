@@ -1,10 +1,10 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { LoadedFixture } from '../tasks/types.js';
-import { copyTree } from '../util/fs.js';
 import { BASE_IDENTITY, git } from '../util/git.js';
 import { privateDir } from '../util/private.js';
 import { provideDeps } from './deps.js';
+import { materializeBase, SourceError } from './source.js';
 
 export type Workspace = {
   /** Everything of the attempt lives here; nothing of the task repository does. */
@@ -15,6 +15,10 @@ export type Workspace = {
   baseSha: string;
   installLog: string;
   installCached: boolean;
+  /** Wall time of the install (or of the copy from the dependency cache). */
+  installMs: number;
+  /** A real task: the upstream commit the base commit was exported from. */
+  upstreamSha: string | null;
   cleanup(): Promise<void>;
 };
 
@@ -27,12 +31,20 @@ export class InfraError extends Error {
 
 /**
  * Build the base commit of a fixture in `dir`: a fresh repository on main with
- * a fixed identity and date, so the sha depends on the tree alone.
+ * a fixed identity and date, so the sha depends on the tree alone. For a real
+ * task the tree is a history-free export of the upstream base commit: one
+ * commit, so the future fix is not in the object store, and no remote that
+ * points upstream. Every exported file is committed, even one the
+ * repository's .gitignore would ignore (it was tracked upstream).
  */
 export async function makeBaseRepo(fixture: LoadedFixture, dir: string): Promise<string> {
-  await copyTree(fixture.repoDir, dir);
+  await materializeBase(fixture, dir);
   await git(dir, ['init', '-q', '-b', 'main']);
-  await git(dir, ['add', '-A']);
+  if (!fixture.repoDir) {
+    // the bytes as upstream committed them: no end-of-line or filter conversion by the tree's .gitattributes
+    await writeFile(path.join(dir, '.git', 'info', 'attributes'), '* -text -eol -filter -ident -working-tree-encoding\n');
+  }
+  await git(dir, ['add', '-A', ...(fixture.repoDir ? [] : ['-f'])]);
   await git(dir, ['commit', '-q', '--no-verify', '-m', `Base of ${fixture.spec.id}`], BASE_IDENTITY);
   return (await git(dir, ['rev-parse', 'HEAD'])).trim();
 }
@@ -69,10 +81,11 @@ export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSig
     }
     const inst = await provideDeps(fixture, repoDir, signal);
     if (!inst.ok) throw new InfraError(`install failed for fixture ${fixture.spec.id}`, inst.log);
-    return { root, repoDir, remoteDir, attemptDir, baseSha, installLog: inst.log, installCached: inst.cached, cleanup };
+    return { root, repoDir, remoteDir, attemptDir, baseSha, installLog: inst.log, installCached: inst.cached, installMs: inst.ms, upstreamSha: fixture.base ?? null, cleanup };
   } catch (e) {
     await cleanup();
     if (e instanceof InfraError) throw e;
+    if (e instanceof SourceError) throw new InfraError(`the base of fixture ${fixture.spec.id} could not be provided: ${e.message}`);
     throw new InfraError(`workspace preparation failed: ${(e as Error).message}`);
   }
 }

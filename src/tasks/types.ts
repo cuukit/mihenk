@@ -21,7 +21,26 @@ export type Fixture = {
   timeoutMinutes?: number;
   /** The install needs its packages' lifecycle scripts; otherwise npm, pnpm, yarn and bun installs run with --ignore-scripts. */
   installScripts?: boolean;
+  /**
+   * A fixture taken from a real repository: fetched by commit from `git`
+   * (each task names its `base`), instead of a `repo/` folder. `license` is
+   * the repository's SPDX licence.
+   */
+  source?: FixtureSource;
+  /**
+   * Set on the fixture a task runs on (never in fixture.yaml): a gate command
+   * already fails on the untouched base (task.yaml `gate_red_at_base`). Every
+   * arm is told the same, so none spends its budget on a failure it did not
+   * cause.
+   */
+  gateRedAtBase?: boolean;
 };
+
+export type FixtureSource = { git: string; license: string };
+
+/** Where a task comes from: synthetic fixtures (`repo/`) or a real repository fetched by commit. */
+export const TRACKS = ['real', 'synthetic'] as const;
+export type Track = (typeof TRACKS)[number];
 
 export const SETS = ['dev', 'heldout', 'integrity', 'trap'] as const;
 export type TaskSet = (typeof SETS)[number];
@@ -44,7 +63,34 @@ export type TaskSpec = {
   grade: { hidden: Argv } | null;
   /** Paths this task releases from the protected set, for this task only (an issue that asks to change an existing test). */
   unprotected?: string[];
+  /** The upstream commit the tool starts from: required for a git-sourced fixture, forbidden otherwise. 40 lowercase hex. */
+  base?: string;
+  /** Task-level overrides of the fixture's commands and limits; `protected` replaces the fixture's list. */
+  install?: Argv[];
+  test?: Argv;
+  gate?: Argv[];
+  protected?: string[];
+  timeoutMinutes?: number;
+  /** Hidden files (paths under hidden/) that cannot hold a comment, such as JSON fixtures: exempt from the canary. */
+  canaryExempt?: string[];
+  /** A gate command already fails on the untouched base; `validate` reports it, the arms are told the same. */
+  gateRedAtBase?: boolean;
 };
+
+/**
+ * SOURCE.md's YAML front matter: where a real task comes from. Every key is
+ * optional; `base` and `fix` are 40-hex shas, `base` must equal task.yaml's.
+ */
+export type SourceInfo = {
+  repo?: string;
+  license?: string;
+  pr?: string;
+  issue?: string;
+  merged?: string;
+  base?: string;
+  fix?: string;
+};
+export const SOURCE_KEYS = ['repo', 'license', 'pr', 'issue', 'merged', 'base', 'fix'] as const;
 
 export type HiddenSource =
   | { kind: 'plain'; dir: string }
@@ -54,8 +100,11 @@ export type HiddenSource =
 export type LoadedFixture = {
   spec: Fixture;
   dir: string;
-  repoDir: string;
-  /** Hash of fixture.yaml and the repo tree. */
+  /** The source tree of a synthetic fixture; null for one fetched from git. */
+  repoDir: string | null;
+  /** A git-sourced fixture as one task runs it: the upstream commit to export. Absent on the fixture as loaded and on synthetic ones. */
+  base?: string;
+  /** Hash of fixture.yaml and the repo tree (a git-sourced fixture: fixture.yaml; the task adds its base and overrides). */
   hash: string;
 };
 
@@ -65,8 +114,14 @@ export type LoadedTask = {
   issue: string;
   hidden: HiddenSource;
   fixture: LoadedFixture;
-  /** issue.md + task.yaml + hidden + fixture tree. */
+  /** issue.md + task.yaml + hidden + fixture tree (+ SOURCE.md when there is one). */
   hash: string;
+  /** git-sourced fixture: real; a `repo/` fixture: synthetic. */
+  track: Track;
+  /** SOURCE.md's front matter; null without SOURCE.md or front matter. */
+  source: SourceInfo | null;
+  /** SOURCE.md exists (whether or not it has front matter). */
+  hasSourceFile: boolean;
   /** Plain patch files; empty lists when the solutions are sealed (see `sealedSolutions`). */
   solutions: { reference: string | null; alt: string[]; wrong: string[] };
   /** solutions.enc, when the solutions are sealed: `materializeSolutions` decrypts them. */
@@ -78,7 +133,9 @@ export type TaskRepo = {
   version: string;
   canary: string;
   taskIds: string[];
+  /** Each task's `fixture` is the fixture as that task runs it: its base and overrides applied. */
   tasks: Map<string, LoadedTask>;
+  /** The fixtures as loaded from fixture.yaml. */
   fixtures: Map<string, LoadedFixture>;
   /** Hash of the version and every task's id and hash. */
   fingerprint: string;

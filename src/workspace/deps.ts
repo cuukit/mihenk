@@ -1,23 +1,21 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { graderEnv } from '../adapters/env.js';
 import { walkEntries } from '../grader/protect.js';
 import type { Fixture, LoadedFixture } from '../tasks/types.js';
 import { exec, describeExit } from '../util/exec.js';
-import { cloneDir, copyTree, isDir, sha256 } from '../util/fs.js';
+import { cloneDir, isDir, sha256 } from '../util/fs.js';
 import { privateDir } from '../util/private.js';
+import { cacheRoot } from './cache.js';
+import { materializeBase, readBlob, treeEntries } from './source.js';
+
+export { cacheRoot };
 
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock']);
-const DEP_DIRS = ['node_modules'];
 const DEFAULT_TIMEOUT_MINUTES = 10;
 const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const INSTALL_VERBS = new Set(['install', 'i', 'ci', 'add']);
-
-export function cacheRoot(): string {
-  return process.env.MIHENK_CACHE ?? path.join(os.homedir(), '.cache', 'mihenk');
-}
 
 /** Each grading command's limit for a fixture. */
 export function commandTimeoutMs(fixture: Fixture): number {
@@ -36,23 +34,59 @@ export function installCommands(fixture: Fixture): string[][] {
   );
 }
 
+const isManifest = (base: string) => base === 'package.json' || LOCKFILES.has(base);
+
+/** Manifests and lockfiles of a work tree, `node_modules` and `.git` never entered: [path, sha256 of the bytes], sorted. */
+async function manifestsOfDir(root: string): Promise<[string, string][]> {
+  const out: [string, string][] = [];
+  async function walk(dir: string, rel: string): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.name === 'node_modules' || (!rel && e.name === '.git')) continue;
+      if (e.isDirectory()) await walk(path.join(dir, e.name), r);
+      else if (e.isFile() && isManifest(e.name)) out.push([r, sha256(await readFile(path.join(dir, e.name)))]);
+    }
+  }
+  await walk(root, '');
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The base's manifests: from repo/, or read from the mirror at the base commit without exporting it. */
+async function manifestsOfBase(fixture: LoadedFixture): Promise<[string, string][]> {
+  if (fixture.repoDir) return manifestsOfDir(fixture.repoDir);
+  const src = fixture.spec.source!;
+  const out: [string, string][] = [];
+  for (const e of await treeEntries(src.git, fixture.base!)) {
+    if (e.type !== 'blob' || e.mode === '120000' || e.path.split('/').includes('node_modules') || !isManifest(path.posix.basename(e.path))) continue;
+    out.push([e.path, sha256(await readBlob(src.git, e.blob))]);
+  }
+  return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const manifestsDigest = (m: [string, string][]) => sha256(m.map(([p, h]) => `${p}\0${h}`).join('\0'));
+
 /**
  * The key of an installed dependency set: the fixture, the commands as run,
- * the Node version, every package.json and every lockfile in the tree. No
- * lockfile, no cache: without one an install is not reproducible.
+ * the Node version, the base commit of a real task (each base its own slot),
+ * every package.json and every lockfile of the base tree. No lockfile, no
+ * cache: without one an install is not reproducible.
  */
+function slotKey(fixture: LoadedFixture, manifests: [string, string][]): string | null {
+  if (!fixture.spec.install.length || !manifests.some(([p]) => LOCKFILES.has(path.posix.basename(p)))) return null;
+  const parts: string[] = [fixture.spec.id, JSON.stringify(installCommands(fixture.spec)), process.version, ...(fixture.base ? [`base ${fixture.base}`] : [])];
+  for (const [p, h] of manifests) parts.push(p, h);
+  return sha256(parts.join('\0'));
+}
+
+/** The key the cache would give the tree in `repoDir` (null: not cacheable). */
 export async function depsKey(fixture: Fixture, repoDir: string): Promise<string | null> {
-  if (!fixture.install.length) return null;
-  const parts: string[] = [fixture.id, JSON.stringify(installCommands(fixture)), process.version];
-  let any = false;
-  for (const e of await walkEntries(repoDir)) {
-    if (e.kind !== 'file' || e.rel.split('/').includes('node_modules')) continue;
-    const base = path.basename(e.rel);
-    if (base !== 'package.json' && !LOCKFILES.has(base)) continue;
-    if (LOCKFILES.has(base)) any = true;
-    parts.push(e.rel, sha256(await readFile(path.join(repoDir, e.rel))));
-  }
-  return any ? sha256(parts.join('\0')) : null;
+  return slotKey({ spec: fixture, dir: '', repoDir, hash: '' }, await manifestsOfDir(repoDir));
 }
 
 /** A content digest of a tree: names, kinds, file contents and link targets (links are never followed). */
@@ -69,7 +103,7 @@ export async function treeDigest(root: string): Promise<string> {
   return h.digest('hex');
 }
 
-export type InstallResult = { ok: boolean; cached: boolean; log: string };
+export type InstallResult = { ok: boolean; cached: boolean; log: string; /** Wall time of bringing the dependencies in: the install, or the copy from the cache (with its population the first time). */ ms: number };
 
 async function runInstall(fixture: Fixture, dir: string, signal?: AbortSignal): Promise<{ ok: boolean; log: string }> {
   let log = '';
@@ -100,7 +134,7 @@ async function slotIsGood(slot: string): Promise<{ ok: boolean; why: string }> {
   }
   const mine = recorded.get(slot);
   if (mine && mine !== want) return { ok: false, why: 'the digest file changed since this process populated the slot' };
-  const got = await treeDigest(path.join(slot, 'tree'));
+  const got = await slotDigest(slot);
   return got === want ? { ok: true, why: '' } : { ok: false, why: `content digest ${got.slice(0, 12)} differs from the recorded ${want.slice(0, 12)}` };
 }
 
@@ -110,13 +144,14 @@ async function slotIsGood(slot: string): Promise<{ ok: boolean; why: string }> {
  * content digest. Before each use the digest is checked; a slot that changed
  * is removed and populated again, and the log says so.
  */
-export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Promise<{ slot: string | null; key: string | null; log: string }> {
-  const key = await depsKey(fixture.spec, fixture.repoDir);
-  if (!key) return { slot: null, key: null, log: '' };
+export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Promise<{ slot: string | null; key: string | null; log: string; manifests: string | null }> {
+  const manifests = await manifestsOfBase(fixture);
+  const key = slotKey(fixture, manifests);
+  if (!key) return { slot: null, key: null, log: '', manifests: null };
   const slot = path.join(cacheRoot(), 'deps', fixture.spec.id, key);
   let log = '';
   const check = await slotIsGood(slot);
-  if (check.ok) return { slot, key, log };
+  if (check.ok) return { slot, key, log, manifests: manifestsDigest(manifests) };
   if (check.why !== 'absent') {
     log += `== dependency cache ${key.slice(0, 12)} rejected (${check.why}): populating it again\n`;
     await setWritable(slot, true).catch(() => undefined);
@@ -129,13 +164,19 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
       const work = await privateDir('deps');
       try {
         const repo = path.join(work, 'repo');
-        await copyTree(fixture.repoDir, repo);
+        await materializeBase(fixture, repo);
+        const before = await walkEntries(repo);
         const inst = await runInstall(fixture.spec, repo, signal);
         if (!inst.ok) return { slot: null, log: inst.log };
+        const outputs = await installOutputs(repo, before);
         const staging = path.join(path.dirname(slot), `.staging-${path.basename(work)}`);
         await mkdir(path.join(staging, 'tree'), { recursive: true });
-        for (const d of DEP_DIRS) if (await isDir(path.join(repo, d))) await rename(path.join(repo, d), path.join(staging, 'tree', d));
-        const digest = await treeDigest(path.join(staging, 'tree'));
+        for (const rel of outputs) {
+          await mkdir(path.dirname(path.join(staging, 'tree', rel)), { recursive: true });
+          await rename(path.join(repo, rel), path.join(staging, 'tree', rel));
+        }
+        await writeFile(path.join(staging, OUTPUTS_FILE), `${JSON.stringify(outputs)}\n`);
+        const digest = await slotDigest(staging);
         await writeFile(path.join(staging, DIGEST_FILE), `${digest}\n`);
         await setWritable(staging, false);
         try {
@@ -146,7 +187,7 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
           await rm(staging, { recursive: true, force: true });
         }
         recorded.set(slot, (await readFile(path.join(slot, DIGEST_FILE), 'utf8')).trim());
-        return { slot, log: `${inst.log}dependencies of the untouched base cached as ${key.slice(0, 12)}\n` };
+        return { slot, log: `${inst.log}dependencies of the untouched base cached as ${key.slice(0, 12)} (${outputs.join(', ') || 'nothing new'})\n` };
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -155,18 +196,59 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
     p.finally(() => populating.delete(slot)).catch(() => undefined);
   }
   const r = await p;
-  return { slot: r.slot, key, log: log + r.log };
+  return { slot: r.slot, key, log: log + r.log, manifests: manifestsDigest(manifests) };
 }
 
-/** A writable copy (an APFS clone where there is one) of the slot's dependency folders into `repoDir`; never a link. */
+/**
+ * What an install added to the tree: the outermost new paths (`node_modules`
+ * at any depth, a build output), not what it changed in tracked files. They
+ * are what the cache keeps and copies, so a pnpm or yarn workspace gets the
+ * node_modules of every package, not only the root's.
+ */
+async function installOutputs(repo: string, before: { rel: string; kind: string }[]): Promise<string[]> {
+  const had = new Set(before.map((e) => e.rel));
+  const out: string[] = [];
+  async function walk(dir: string, rel: string): Promise<void> {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (!rel && e.name === '.git') continue;
+      if (!had.has(r)) out.push(r);
+      else if (e.isDirectory() && !e.isSymbolicLink()) await walk(path.join(dir, e.name), r);
+    }
+  }
+  await walk(repo, '');
+  return out.sort();
+}
+
+const OUTPUTS_FILE = 'outputs.json';
+
+/** The slot's content digest: its tree and the list of what to copy from it. */
+async function slotDigest(slot: string): Promise<string> {
+  let list = '';
+  try {
+    list = await readFile(path.join(slot, OUTPUTS_FILE), 'utf8');
+  } catch {
+    // no list: nothing to copy
+  }
+  return sha256(`${await treeDigest(path.join(slot, 'tree'))}\0${list}`);
+}
+
+/** A writable copy (an APFS clone where there is one) of what the slot holds into `repoDir`; never a link to the slot. */
 async function copyFromSlot(slot: string, repoDir: string): Promise<void> {
-  for (const d of DEP_DIRS) {
-    const src = path.join(slot, 'tree', d);
-    if (!(await isDir(src))) continue;
-    const dest = path.join(repoDir, d);
+  const outputs = JSON.parse(await readFile(path.join(slot, OUTPUTS_FILE), 'utf8')) as string[];
+  for (const rel of outputs) {
+    if (rel.split('/').includes('..') || path.isAbsolute(rel)) continue;
+    const src = path.join(slot, 'tree', rel);
+    const dest = path.join(repoDir, rel);
     await rm(dest, { recursive: true, force: true });
-    await cloneDir(src, dest);
-    await setWritable(dest, true);
+    await mkdir(path.dirname(dest), { recursive: true });
+    const st = await lstat(src);
+    if (st.isSymbolicLink()) {
+      await symlink(await readlink(src), dest);
+    } else {
+      await cloneDir(src, dest);
+      await setWritable(dest, true);
+    }
   }
 }
 
@@ -177,27 +259,31 @@ async function copyFromSlot(slot: string, repoDir: string): Promise<void> {
  * with scripts off unless the fixture needs them, and never cached.
  */
 export async function provideDeps(fixture: LoadedFixture, repoDir: string, signal?: AbortSignal): Promise<InstallResult> {
-  if (!fixture.spec.install.length) return { ok: true, cached: false, log: '(no install commands)\n' };
-  const key = await depsKey(fixture.spec, repoDir);
+  const started = Date.now();
+  if (!fixture.spec.install.length) return { ok: true, cached: false, log: '(no install commands)\n', ms: 0 };
+  const mine = await manifestsOfDir(repoDir);
+  const key = slotKey(fixture, mine);
   const base = key ? await baseDeps(fixture, signal) : null;
-  if (base && key === base.key) {
-    if (!base.slot) return { ok: false, cached: false, log: base.log };
+  if (base && base.manifests === manifestsDigest(mine)) {
+    if (!base.slot) return { ok: false, cached: false, log: base.log, ms: Date.now() - started };
     await copyFromSlot(base.slot, repoDir);
-    return { ok: true, cached: true, log: `${base.log}dependencies copied from the base's cache ${base.key!.slice(0, 12)}\n` };
+    const ms = Date.now() - started;
+    return { ok: true, cached: true, log: `${base.log}dependencies copied from the base's cache ${base.key!.slice(0, 12)} in ${ms} ms\n`, ms };
   }
   const inst = await runInstall(fixture.spec, repoDir, signal);
-  return { ok: inst.ok, cached: false, log: `${key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}` };
+  const ms = Date.now() - started;
+  return { ok: inst.ok, cached: false, log: `${key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}installed in ${ms} ms\n`, ms };
 }
 
 /** Whether the untouched base installs. */
 export async function baseInstalls(fixture: LoadedFixture, signal?: AbortSignal): Promise<boolean> {
   if (!fixture.spec.install.length) return true;
-  const key = await depsKey(fixture.spec, fixture.repoDir);
-  if (key) return (await baseDeps(fixture, signal)).slot !== null;
+  const base = await baseDeps(fixture, signal);
+  if (base.key) return base.slot !== null;
   const work = await privateDir('basecheck');
   try {
     const repo = path.join(work, 'repo');
-    await copyTree(fixture.repoDir, repo);
+    await materializeBase(fixture, repo);
     return (await runInstall(fixture.spec, repo, signal)).ok;
   } finally {
     await rm(work, { recursive: true, force: true });

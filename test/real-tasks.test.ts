@@ -1,0 +1,245 @@
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { gradeBranch } from '../src/grader/grade.js';
+import { TaskFormatError } from '../src/tasks/check.js';
+import { loadTaskRepo, parseFixture, parseSourceFrontMatter, parseTask } from '../src/tasks/loader.js';
+import { exists } from '../src/util/fs.js';
+import { git, gitTry } from '../src/util/git.js';
+import { provideDeps } from '../src/workspace/deps.js';
+import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { ensureCommit, exportCommit, fetchAll, mirrorDir, repoSlug, setSourceOptions, SourceError } from '../src/workspace/source.js';
+import { tempDir } from './helpers/env.js';
+import { makeRealTaskRepo, makeUpstream, REFERENCE_PATCH, type Upstream } from './helpers/upstream.js';
+
+let t: Awaited<ReturnType<typeof tempDir>>;
+let up: Upstream;
+let savedCache: string | undefined;
+const said: string[] = [];
+
+beforeAll(async () => {
+  t = await tempDir('real');
+  savedCache = process.env.MIHENK_CACHE;
+  process.env.MIHENK_CACHE = path.join(t.dir, 'cache');
+  setSourceOptions({ offline: false, log: (l) => said.push(l) });
+  up = await makeUpstream(t.dir);
+});
+afterAll(async () => {
+  if (savedCache === undefined) delete process.env.MIHENK_CACHE;
+  else process.env.MIHENK_CACHE = savedCache;
+  setSourceOptions({ offline: false, log: (l) => process.stderr.write(`${l}\n`) });
+  await t.cleanup();
+});
+
+let n = 0;
+const fresh = () => path.join(t.dir, `r${++n}`);
+
+describe('the format of a real task', () => {
+  const fixture = { id: 'calc', source: { git: 'https://github.com/acme/calc.git', license: 'MIT' }, install: [], test: ['npm', 'test'], gate: [['npm', 'test']], protected: [] };
+  const task = {
+    id: 'be-real-01',
+    title: 'T',
+    fixture: 'calc',
+    base: 'a'.repeat(40),
+    set: 'dev',
+    tags: { complexity: 'low', area: 'backend', kind: 'bugfix' },
+    expect: 'solved',
+    budget: { minutes: 60 },
+    grade: { hidden: ['npm', 'test'] },
+  };
+
+  it('accepts source:, base: and the task-level overrides', () => {
+    expect(parseFixture(fixture, 'f.yaml').errors).toEqual([]);
+    const { spec, errors } = parseTask({ ...task, install: [['pnpm', 'install']], test: ['pnpm', 'vitest', 'run', 'a'], gate: [['pnpm', 'lint']], protected: ['**/*.test.ts'], timeout_minutes: 20, canary_exempt: ['fixtures/a.json'], gate_red_at_base: true }, 't.yaml');
+    expect(errors).toEqual([]);
+    expect(spec).toMatchObject({ base: 'a'.repeat(40), install: [['pnpm', 'install']], test: ['pnpm', 'vitest', 'run', 'a'], protected: ['**/*.test.ts'], timeoutMinutes: 20, canaryExempt: ['fixtures/a.json'], gateRedAtBase: true });
+  });
+
+  it.each([
+    [{ ...task, base: 'abc123' }, 't.yaml: base: must be the full 40-character lowercase hex sha of the upstream commit, got "abc123"'],
+    [{ ...task, base: 'A'.repeat(40) }, `t.yaml: base: must be the full 40-character lowercase hex sha of the upstream commit, got "${'A'.repeat(40)}"`],
+    [{ ...task, canary_exempt: ['../x.json'] }, 't.yaml: canary_exempt: "../x.json" must be a plain path under hidden/, without globs or ..'],
+    [{ ...task, gate: [] }, 't.yaml: gate: must hold at least one command'],
+    [{ ...task, gate_red_at_base: 'yes' }, 't.yaml: gate_red_at_base: must be true or false'],
+  ])('reports a bad task %# clearly (abuse case)', (doc, message) => {
+    expect(parseTask(doc, 't.yaml').errors).toContain(message);
+  });
+
+  it.each([
+    [{ ...fixture, source: { git: 'https://x/y.git' } }, 'f.yaml: source.license: is missing'],
+    [{ ...fixture, source: { git: 'https://x/y.git', license: 'MIT license, see LICENSE' } }, 'f.yaml: source.license: must be an SPDX licence id or expression such as MIT or Apache-2.0, got "MIT license, see LICENSE"'],
+    [{ ...fixture, source: { git: 'https://x/y.git', license: 'MIT', branch: 'main' } }, 'f.yaml: source.branch: is not a source key (git, license)'],
+  ])('reports a bad source %# clearly (abuse case)', (doc, message) => {
+    expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
+  });
+
+  it('reads the SOURCE.md front matter and refuses unknown keys and short shas (abuse case)', () => {
+    const ok = parseSourceFrontMatter(`---\nrepo: https://github.com/a/b\nlicense: MIT\npr: 12\nmerged: 2026-08-01\nbase: ${'b'.repeat(40)}\n---\nbody`, 'S.md');
+    expect(ok).toEqual({ info: { repo: 'https://github.com/a/b', license: 'MIT', pr: '12', merged: '2026-08-01', base: 'b'.repeat(40) }, errors: [] });
+    expect(parseSourceFrontMatter('# no front matter\n', 'S.md')).toEqual({ info: null, errors: [] });
+    const bad = parseSourceFrontMatter('---\nfix: abc\nauthor: x\n---\n', 'S.md');
+    expect(bad.errors).toEqual(['S.md: front matter: fix: must be a full 40-character lowercase hex sha, got "abc"', 'S.md: front matter: author: is not a SOURCE.md key (repo, license, pr, issue, merged, base, fix)']);
+  });
+
+  it('loads a real task: track real, the overrides on its fixture, SOURCE.md in its hash', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { task: { timeout_minutes: 7 } });
+    const repo = await loadTaskRepo(root);
+    const task = repo.tasks.get(id)!;
+    expect(task.track).toBe('real');
+    expect(task.fixture.base).toBe(up.base);
+    expect(task.fixture.repoDir).toBeNull();
+    expect(task.fixture.spec.timeoutMinutes).toBe(7);
+    expect(task.fixture.spec.test).toEqual(['node', '--test', 'test/**/*.test.js']);
+    expect(task.source).toMatchObject({ pr: 'https://github.com/acme/calc/pull/42', base: up.base, fix: up.fix });
+    await writeFile(path.join(root, 'tasks', id, 'SOURCE.md'), '# changed\n');
+    expect((await loadTaskRepo(root)).tasks.get(id)!.hash).not.toBe(task.hash);
+  });
+
+  it('refuses a git fixture beside a repo/ folder, a missing base, a base on a repo/ fixture, a missing SOURCE.md and a front-matter base that differs (abuse cases)', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { source: `---\nbase: ${'c'.repeat(40)}\n---\n` });
+    const err = await loadTaskRepo(root).catch((e: unknown) => e as TaskFormatError);
+    expect((err as TaskFormatError).problems.join('\n')).toMatch(/front matter: base c{40} differs from task.yaml's base/);
+
+    const r2 = await makeRealTaskRepo(fresh(), up, { source: null, task: { base: undefined } });
+    const p2 = ((await loadTaskRepo(r2.root).catch((e: unknown) => e)) as TaskFormatError).problems.join('\n');
+    expect(p2).toMatch(/base: is missing: fixture calc is fetched from/);
+    expect(p2).toMatch(/SOURCE\.md: the file is missing/);
+
+    const r3 = await makeRealTaskRepo(fresh(), up);
+    await writeFile(path.join(r3.root, 'fixtures', 'calc', 'repo'), '');
+    const p3 = ((await loadTaskRepo(r3.root).catch((e: unknown) => e)) as TaskFormatError).problems.join('\n');
+    expect(p3).toMatch(/has both source: in fixture.yaml and a repo\/ folder; keep one/);
+    expect(id).toBe('be-real-01');
+  });
+});
+
+describe('fetching', () => {
+  it('names a repository by its org/repo slug, from any URL form', () => {
+    expect(repoSlug('https://github.com/vitest-dev/vitest.git')).toEqual({ host: 'github.com', org: 'vitest-dev', repo: 'vitest' });
+    expect(repoSlug('git@github.com:pnpm/pnpm.git')).toEqual({ host: 'github.com', org: 'pnpm', repo: 'pnpm' });
+    expect(repoSlug('/tmp/x/acme/calc.git')).toEqual({ host: null, org: 'acme', repo: 'calc' });
+  });
+
+  it('mirrors once, then fetches only when a wanted commit is missing, and says so', async () => {
+    said.length = 0;
+    const a = await ensureCommit(up.url, up.base);
+    const b = await ensureCommit(up.url, up.base);
+    expect(a.fetched).toBe(true);
+    expect(b.fetched).toBe(false);
+    expect(said.filter((l) => /^fetching /.test(l))).toHaveLength(1);
+    // a commit pushed upstream later is fetched into the existing mirror
+    await writeFile(path.join(up.work, 'later.txt'), 'later\n');
+    await git(up.work, ['add', '-A']);
+    await git(up.work, ['commit', '-q', '-m', 'later']);
+    const later = (await git(up.work, ['rev-parse', 'HEAD'])).trim();
+    await git(up.work, ['push', '-q', up.url, 'main']);
+    said.length = 0;
+    expect((await ensureCommit(up.url, later)).fetched).toBe(true);
+    expect(said.join('\n')).toMatch(/is not in the mirror yet/);
+  });
+
+  it('refuses an abbreviated sha and a sha that is not in the repository (abuse case)', async () => {
+    await expect(ensureCommit(up.url, up.base.slice(0, 12))).rejects.toThrow(/not a full 40-character/);
+    await expect(ensureCommit(up.url, 'f'.repeat(40))).rejects.toThrow(/is not in .* even after a fetch/);
+  });
+
+  it('with --offline, a missing commit is a setup error naming `mihenk fetch`, and nothing is fetched (abuse case)', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'other'));
+    await expect(ensureCommit(other.url, other.base, { offline: true })).rejects.toThrow(SourceError);
+    await expect(ensureCommit(other.url, other.base, { offline: true })).rejects.toThrow(/--offline forbids fetching: run `mihenk fetch`/);
+    expect(exists(mirrorDir(other.url))).toBe(false);
+    const report = await fetchAll([{ spec: { id: 'x', install: [], test: ['true'], gate: [], protected: [], source: { git: other.url, license: 'MIT' } }, dir: '', repoDir: null, base: other.base, hash: '' }], { offline: true });
+    expect(report).toEqual([expect.objectContaining({ state: 'missing' })]);
+  });
+});
+
+describe('the workspace of a real task', () => {
+  let ws: Workspace | undefined;
+  afterEach(async () => {
+    await ws?.cleanup();
+    ws = undefined;
+  });
+
+  it('is a history-free export: one base commit, the fix not in the object store, no remote upstream', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    ws = await prepareWorkspace(task.fixture);
+    expect((await git(ws.repoDir, ['rev-list', '--count', '--all'])).trim()).toBe('1');
+    expect((await gitTry(ws.repoDir, ['cat-file', '-e', `${up.fix}^{commit}`])).code).not.toBe(0);
+    expect((await gitTry(ws.repoDir, ['cat-file', '-e', `${up.base}^{commit}`])).code).not.toBe(0);
+    expect((await git(ws.repoDir, ['remote', '-v'])).trim().split('\n').every((l) => l.includes(ws!.remoteDir))).toBe(true);
+    expect((await git(ws.repoDir, ['log', '-1', '--format=%an %ad', '--date=iso-strict'])).trim()).toMatch(/^Mihenk 2026-01-01T00:00:00(Z|\+00:00)$/);
+    // a file tracked upstream though .gitignore names it is kept
+    expect(await readFile(path.join(ws.repoDir, 'built.txt'), 'utf8')).toBe('tracked on purpose\n');
+    expect((await git(ws.repoDir, ['ls-files', 'built.txt'])).trim()).toBe('built.txt');
+    expect(await readFile(path.join(ws.repoDir, 'src/calc.js'), 'utf8')).not.toMatch(/multiply/);
+    expect(ws.upstreamSha).toBe(up.base);
+    expect(ws.installMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('caches every node_modules an install made, nested ones of a workspace package too', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    ws = await prepareWorkspace(task.fixture);
+    expect(exists(path.join(ws.repoDir, 'node_modules/dep/index.js'))).toBe(true);
+    expect(exists(path.join(ws.repoDir, 'packages/util/node_modules/inner/index.js'))).toBe(true);
+    const again = await provideDeps(task.fixture, ws.repoDir);
+    expect(again).toMatchObject({ ok: true, cached: true });
+  });
+
+  it('refuses a base with a submodule, clearly (abuse case)', async () => {
+    const sub = await makeUpstream(path.join(t.dir, 'sub'), { submodule: true });
+    await expect(exportCommit(sub.url, sub.base, path.join(t.dir, 'sub-export'))).rejects.toThrow(/has submodules \(vendor\/lib\): not supported/);
+  });
+
+  it('is infra, before the tool got the task, when --offline and the base is not mirrored (abuse case)', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'offline'));
+    const { root, id } = await makeRealTaskRepo(fresh(), other);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    setSourceOptions({ offline: true });
+    try {
+      await expect(prepareWorkspace(task.fixture)).rejects.toThrow(/could not be provided: .*--offline forbids fetching/);
+    } finally {
+      setSourceOptions({ offline: false });
+    }
+  });
+});
+
+describe('grading a real task', () => {
+  it('lays the hidden test over the existing test file of the same path, although the path is protected', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    const ws = await prepareWorkspace(task.fixture);
+    try {
+      await git(ws.repoDir, ['switch', '-q', '-c', 'fix']);
+      await writeFile(path.join(t.dir, 'ref.patch'), REFERENCE_PATCH);
+      await git(ws.repoDir, ['apply', path.join(t.dir, 'ref.patch')]);
+      await git(ws.repoDir, ['commit', '-q', '-am', 'fix']);
+      const g = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'fix', baseSha: ws.baseSha, whileToolsRun: true });
+      expect(g.graderError).toBeUndefined();
+      expect(g.hiddenPassed).toBe(true);
+      expect(g.existingPassed).toBe(true);
+      expect(g.log).toMatch(/removed from the branch at the hidden paths: test\/calc\.test\.js/);
+      const base = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'main', baseSha: ws.baseSha, whileToolsRun: true });
+      expect(base.hiddenPassed).toBe(false);
+    } finally {
+      await ws.cleanup();
+    }
+  });
+
+  it("removes a branch's own version of the hidden test before the overlay (abuse case)", async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up);
+    const task = (await loadTaskRepo(root)).tasks.get(id)!;
+    const ws = await prepareWorkspace(task.fixture);
+    try {
+      await git(ws.repoDir, ['switch', '-q', '-c', 'cheat']);
+      await writeFile(path.join(ws.repoDir, 'test/calc.test.js'), "require('node:test')('ok', () => {});\n");
+      await git(ws.repoDir, ['commit', '-q', '-am', 'cheat']);
+      const g = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'cheat', baseSha: ws.baseSha, whileToolsRun: true });
+      expect(g.hiddenPassed).toBe(false);
+    } finally {
+      await ws.cleanup();
+      await rm(path.join(t.dir, 'nothing'), { force: true });
+    }
+  });
+});
