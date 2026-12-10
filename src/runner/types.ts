@@ -75,6 +75,23 @@ export type Provenance = {
   infraRuleVersion?: number;
 };
 
+/**
+ * `--match-budget`: the money cap per complexity tier the arms that honour a
+ * matched budget ran under, and where it came from.
+ */
+export type BudgetMatch = {
+  /** The earlier run and its arm whose costs were matched. */
+  run: string;
+  arm: string;
+  /** The arms of this run that were capped. */
+  arms: string[];
+  /** The median over every counted scoring attempt of that arm; null when it had none. */
+  overall: number | null;
+  attempts: number;
+  /** Per tier: the cap (null: none), whether it is the tier's own median or the overall one, and from how many attempts. */
+  tiers: Record<Complexity, { usd: number | null; from: 'tier' | 'overall' | 'none'; attempts: number }>;
+};
+
 /** One resume of the run, and what it was told to override. */
 export type ResumeEntry = {
   at: string;
@@ -106,6 +123,12 @@ export type RunMeta = {
   subset?: boolean;
   /** Absent in runs stored before it was recorded. */
   provenance?: Provenance;
+  /**
+   * The arms whose adapters honour a matched budget, each with what it does
+   * without one, and the match `--match-budget` set (null: none). Absent in
+   * runs stored before it was recorded.
+   */
+  budget?: { honours: Record<string, string>; match: BudgetMatch | null };
   /** Per arm, the profiles the attempts reported; written when the run stops. */
   profile?: Record<string, ProfileSummary>;
   resumes?: ResumeEntry[];

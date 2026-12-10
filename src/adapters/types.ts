@@ -52,4 +52,15 @@ export type AttemptResult = {
   details?: Record<string, unknown>;   // tool-specific figures (rounds, stage costs…)
   error?: string;
 };
-export interface Adapter { id: string; arm: string; versions(): Promise<Record<string,string>>; run(input: AttemptInput): Promise<AttemptResult>; }
+export interface Adapter {
+  id: string;
+  arm: string;
+  /**
+   * Present when the arm honours a matched money budget (`--match-budget`
+   * sets `budget.usd` from an earlier run): `unmatched` says what it does
+   * without one, for the report's fairness line.
+   */
+  budgetMatching?: { unmatched: string };
+  versions(): Promise<Record<string, string>>;
+  run(input: AttemptInput): Promise<AttemptResult>;
+}

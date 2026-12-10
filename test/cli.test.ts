@@ -65,6 +65,10 @@ describe('argument validation (m5, abuse cases)', () => {
     await expect(call(['run', '--tier', 'pilot', '--retry-infra'])).rejects.toThrow(/go with --resume/);
     await expect(call(['run', '--tier', 'pilot', '--force-resume'])).rejects.toThrow(/go with --resume/);
   });
+
+  it('refuses --match-budget on a resume: a run keeps the caps it started with (abuse case)', async () => {
+    await expect(call(['run', '--resume', 'some-run', '--match-budget', 'other-run'])).rejects.toThrow(/--match-budget goes with a new run/);
+  });
 });
 
 /** Run with these environment variables set, and the old values back afterwards. */

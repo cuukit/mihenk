@@ -117,10 +117,12 @@ export function renderRun(p: Paint, fig: RunFigures): string {
     L.push(p.bold('lift'));
     for (const l of fig.lift) {
       const [first, ...more] = pairedLine(p, l.paired);
-      L.push(`  ${l.arm} − ${l.baseline}  ${first}`);
+      const budget = l.budget === 'matched' ? `${p('solved', '[budget-matched]')} ` : l.budget === 'not matched' ? `${p('warning', '[budget NOT matched]')} ` : '';
+      L.push(`  ${l.arm} − ${l.baseline}  ${budget}${first}`);
       for (const m of more) L.push(`    ${m}`);
     }
   }
+  for (const f of fig.fairness) L.push(`${p('quiet', 'fairness')}  ${/NOT matched/.test(f) ? p('warning', f) : f}`);
   if (fig.costSourceNote) L.push(p('quiet', fig.costSourceNote));
   if (fig.tier !== 'integrity') L.push(p('quiet', fig.arms[0]?.cost.definition ?? ''));
   return L.join('\n') + '\n';

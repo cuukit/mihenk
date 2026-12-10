@@ -60,6 +60,8 @@ type RunOver = {
   forceResume?: boolean;
   view?: RunView;
   concurrency?: number;
+  matchBudget?: Parameters<typeof runBenchmark>[0]['matchBudget'];
+  settingName?: string;
 };
 
 async function run(arms: Adapter[], over: RunOver = {}) {
@@ -68,8 +70,8 @@ async function run(arms: Adapter[], over: RunOver = {}) {
     tier: over.tier ?? 'full',
     arms: arms.map((a) => a.arm),
     adapters: new Map(arms.map((a) => [a.arm, a])),
-    setting: await loadModelSetting('low'),
-    settingName: 'low',
+    setting: await loadModelSetting(over.settingName ?? 'low'),
+    settingName: over.settingName ?? 'low',
     prices: over.prices ?? (await loadPrices()),
     runsDir: path.join(t.dir, 'runs'),
     view: over.view ?? quietView(),
@@ -80,6 +82,7 @@ async function run(arms: Adapter[], over: RunOver = {}) {
     ...(over.retryInfra ? { retryInfra: true } : {}),
     ...(over.forceResume ? { forceResume: true } : {}),
     ...(over.concurrency ? { concurrency: over.concurrency } : {}),
+    ...(over.matchBudget ? { matchBudget: over.matchBudget } : {}),
   });
 }
 
@@ -557,6 +560,51 @@ describe('the runner keeps tools, graders and attempts apart', () => {
     expect(cost('fake/typed')).toBeCloseTo(costOf(typed, prices)!, 9);
     expect(cost('fake/details')).toBeCloseTo(cost('fake/typed'), 9);
     expect(cost('fake/typed')).toBeGreaterThan(cost('fake/five'));
+  });
+});
+
+describe('--match-budget end to end', () => {
+  const usage = (input: number) => [{ model: 'claude-haiku-5-5', input, output: 0, cacheCreate: 0, cacheRead: 0 }];
+
+  it('caps only the arm that honours a matched budget, at the earlier run\'s median on the task\'s tier, and records it', async () => {
+    // Arrange: an earlier "lonca" run whose three attempts cost 1, 3 and 2 million input tokens
+    const costs = [1_000_000, 3_000_000, 2_000_000];
+    let i = 0;
+    const lonca = new FakeAdapter('lonca', () => ({ claim: 'gave-up', usage: usage(costs[i++]!) }));
+    const earlier = await run([lonca], { tier: 'pilot', repeats: 3, taskIds: ['ex-bulk-discount'] });
+    const prices = await loadPrices();
+    const median = costOf(usage(2_000_000), prices)!;
+    const strong = new FakeAdapter('fake/strong', () => ({ claim: 'gave-up' }));
+    strong.budgetMatching = { unmatched: 'fixed 2 review rounds' };
+    const other = new FakeAdapter('fake/other', () => ({ claim: 'gave-up' }));
+    // Act
+    const r = await run([strong, other], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], matchBudget: { meta: earlier.meta, records: earlier.records, arm: 'lonca' } });
+    // Assert
+    expect(strong.calls[0]!.budget.usd).toBeCloseTo(median, 9);
+    expect(other.calls[0]!.budget.usd).toBeUndefined();
+    expect(r.records.find((x) => x.arm === 'fake/strong')!.budgetUsd).toBeCloseTo(median, 9);
+    const stored = await loadRun(path.join(t.dir, 'runs'), r.dir);
+    expect(stored.meta.budget!.honours).toEqual({ 'fake/strong': 'fixed 2 review rounds' });
+    expect(stored.meta.budget!.match).toMatchObject({ run: earlier.meta.id, arm: 'lonca', arms: ['fake/strong'], attempts: 3 });
+    expect(stored.meta.budget!.match!.tiers.low).toMatchObject({ from: 'tier', attempts: 3 });
+    expect(runFigures(stored.meta, stored.records, { resamples: 20 }).fairness[0]).toMatch(new RegExp(`^fake/strong: budget matched to lonca's median per tier from run ${earlier.meta.id} \\(low \\$`));
+    // a resume keeps the caps it started with, and is refused a new match
+    await expect(run([strong, other], { tier: 'pilot', resumeDir: r.dir, matchBudget: { meta: earlier.meta, records: earlier.records, arm: 'lonca' } })).rejects.toThrow(/goes with a new run/);
+  });
+
+  it('refuses to match against a run on another model setting or task set (abuse cases)', async () => {
+    // Arrange
+    const lonca = () => new FakeAdapter('lonca', () => ({ claim: 'gave-up' }));
+    const mid = await run([lonca()], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], settingName: 'mid' });
+    const low = await run([lonca()], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    const otherTasks = { ...low.meta, taskset: { ...low.meta.taskset, fingerprint: 'another-fingerprint' } };
+    const strong = new FakeAdapter('fake/strong', () => ({ claim: 'gave-up' }));
+    strong.budgetMatching = { unmatched: 'fixed 2 review rounds' };
+    const go = (meta: RunMeta) => run([strong], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], matchBudget: { meta, records: low.records, arm: 'lonca' } });
+    // Act and assert
+    await expect(go(mid.meta)).rejects.toThrow(/another model setting/);
+    await expect(go(otherTasks)).rejects.toThrow(/another task set/);
+    expect(strong.calls).toHaveLength(0);
   });
 });
 

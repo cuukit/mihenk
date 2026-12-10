@@ -32,6 +32,8 @@ export type FakeScript = {
 export class FakeAdapter implements Adapter {
   readonly id = 'fake';
   calls: AttemptInput[] = [];
+  /** Set by a test that wants this arm capped by `--match-budget`. */
+  budgetMatching?: { unmatched: string };
   constructor(
     readonly arm: string,
     private readonly script: (input: AttemptInput, call: number) => FakeScript,

@@ -177,7 +177,8 @@ function arms(fig: RunFigures): Raw {
   const liftRows = lift.map((l) => {
     const p = l.paired;
     const title = `${l.arm} minus ${l.baseline}: ${pts(p.difference)} ${interval(p.interval, true)}; margin ${p.margin}`;
-    return html`<tr><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span></span></th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
+    const budget = l.budget === 'matched' ? html`<span class="two" data-budget="matched">${badge('ok', '✓', 'budget-matched')}</span>` : l.budget === 'not matched' ? html`<span class="two" data-budget="not-matched">${badge('warn', '!', 'budget NOT matched')}</span>` : '';
+    return html`<tr><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span></span>${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
       value: p.difference,
       interval: p.interval,
       domain: dd.domain,
@@ -192,6 +193,7 @@ function arms(fig: RunFigures): Raw {
 <p>Each arm’s score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
 <div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
 <h3>Paired against the baselines</h3>
+${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT matched/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
   lift.length
     ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. Lift is read against <span class="id">claude-code/strong</span>; <span class="id">claude-code/naive</span> shows what the prompt alone buys. The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>

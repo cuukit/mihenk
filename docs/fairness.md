@@ -17,7 +17,7 @@ each arm gets and every difference that remains. Code: `src/adapters/`.
 | Environment | allow-list: `PATH` (node first), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI` | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale |
 | Port | its own (`AttemptInput.port`), not mentioned in the prompt | its own, named in the prompt | its own, in `run_ports` |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
-| Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
+| Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
 | Rounds | 1 | 1 + review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
 | Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
 | How `asked` is detected | heuristic (below) | heuristic (below) | Lonca's own `needs-human` / `stage-agent-input` question |
@@ -92,7 +92,26 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
 
 ## Matching the money
 
-The runner sets `AttemptInput.budget.usd` for `claude-code/strong` from an
-earlier Lonca run on the same model setting: the median cost of Lonca's
-attempts on the task's complexity tier. Without it the strong arm does two
-review rounds.
+`mihenk run … --match-budget <run>[:<arm>]` (the arm defaults to `lonca`)
+caps every arm whose adapter honours a matched budget (`Adapter.budgetMatching`;
+today `claude-code/strong`, never decided by the arm's name). From the earlier
+run it takes the named arm's counted scoring attempts, recomputes each one's
+cost from its tokens at today's list price, and takes the median per
+complexity tier. That median is `AttemptInput.budget.usd` for a task of that
+tier. A tier with no such attempt takes the median over all of them; with
+none at all there is no cap and the task's own budget stands.
+
+The match is refused when the earlier run used another task set (version or
+fingerprint) or another model setting, when it has no such arm, when no arm
+of the new run honours a matched budget, and on `--resume` (a run keeps the
+caps it started with). `run.json` records under `budget` which arms honour
+a match (with what they do without one) and, under `budget.match`, the run,
+the arm, and per tier the cap, whether it is the tier's own median or the
+overall one, and from how many attempts.
+
+Both reports carry a fairness line per such arm: "claude-code/strong: budget
+matched to lonca's median per tier from run X (low $…, …)" or
+"claude-code/strong: fixed 2 review rounds, budget NOT matched". A lift
+against that arm is labelled "budget-matched" only when every complexity
+tier of the run's scoring tasks had a cap; otherwise it says "budget NOT
+matched".

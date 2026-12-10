@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { runFigures } from '../src/figures/index.js';
+import { fairnessLines } from '../src/figures/budget.js';
+import type { PriceTable } from '../src/models/prices.js';
+import { renderRunHtml } from '../src/report/html/index.js';
+import { renderRun } from '../src/report/terminal.js';
+import { BudgetMatchRefused, capsOf, matchBudget, parseMatchBudget, type MatchTarget } from '../src/runner/budget.js';
+import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
+import { painter } from '../src/ui/ansi.js';
+import { fakeMeta, fakeRecord } from './helpers/env.js';
+
+/** One dollar per million input tokens: a usage of n million input tokens costs $n. */
+const PRICES: PriceTable = { m: { input: 1, output: 1, cacheWrite: 1, cacheWrite1h: 2, cacheRead: 0.1 } };
+const usd = (x: number) => [{ model: 'm', input: x * 1_000_000, output: 0, cacheCreate: 0, cacheRead: 0 }];
+
+function task(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity']): TaskMeta {
+  return { hash: 'h', set, expect: set === 'trap' ? 'asked' : 'solved', fixture: 'f', tags: { complexity, area: 'backend', kind: 'feature' }, budget: { minutes: 20 } };
+}
+
+const TASKS: Record<string, TaskMeta> = { l1: task('dev', 'low'), l2: task('dev', 'low'), m1: task('dev', 'medium'), h1: task('dev', 'high'), t1: task('trap', 'high') };
+
+/** An earlier run of lonca: low costs 1, 3 and (infra, left out) 100; medium 2; the trap 50 (not scoring); high nothing. */
+function source(over: Partial<RunMeta> = {}): { meta: RunMeta; records: AttemptRecord[] } {
+  const meta = fakeMeta({ id: 'run-lonca', arms: ['lonca'], taskset: { version: '1', fingerprint: 'fp-1', tasks: TASKS }, ...over });
+  const r = (t: string, n: number, cost: number, outcome: AttemptRecord['outcome'] = 'solved') => fakeRecord({ task: t, n, arm: 'lonca', outcome, usage: usd(cost), costUsd: 999 });
+  return { meta, records: [r('l1', 1, 1), r('l2', 1, 3), r('l1', 2, 100, 'infra'), r('m1', 1, 2, 'stuck'), r('t1', 1, 50, 'asked')] };
+}
+
+const TO: MatchTarget = { fingerprint: 'fp-1', version: '1', settingName: 'low', settingHash: 'h-low', arms: ['claude-code/strong'], prices: PRICES };
+
+describe('--match-budget', () => {
+  it('reads <run>[:<arm>], the arm lonca by default', () => {
+    expect(parseMatchBudget('20261210-1200-ab12')).toEqual({ run: '20261210-1200-ab12', arm: 'lonca' });
+    expect(parseMatchBudget('20261210-1200-ab12:claude-code/strong')).toEqual({ run: '20261210-1200-ab12', arm: 'claude-code/strong' });
+    expect(() => parseMatchBudget(':lonca')).toThrow(BudgetMatchRefused);
+  });
+
+  it('caps each tier at the median recomputed cost of the counted scoring attempts, else the overall median, else nothing', () => {
+    // Act
+    const m = matchBudget(source(), 'lonca', TO);
+    // Assert: the infra attempt and the trap stay out; costs are recomputed from tokens, not read
+    expect(m).toMatchObject({ run: 'run-lonca', arm: 'lonca', arms: ['claude-code/strong'], overall: 2, attempts: 3 });
+    expect(m.tiers.low).toEqual({ usd: 2, from: 'tier', attempts: 2 });
+    expect(m.tiers.medium).toEqual({ usd: 2, from: 'tier', attempts: 1 });
+    expect(m.tiers.high).toEqual({ usd: 2, from: 'overall', attempts: 0 });
+    expect(capsOf(m)).toEqual({ 'claude-code/strong': { low: 2, medium: 2, high: 2, 'very-high': 2 } });
+    const empty = matchBudget({ ...source(), records: [] }, 'lonca', TO);
+    expect(empty.overall).toBeNull();
+    expect(empty.tiers.low).toEqual({ usd: null, from: 'none', attempts: 0 });
+  });
+
+  it('refuses another task set, another model setting, an arm the run lacks, and a run with no arm to cap (abuse cases)', () => {
+    const s = source();
+    expect(() => matchBudget(s, 'lonca', { ...TO, fingerprint: 'fp-2' })).toThrow(/another task set/);
+    expect(() => matchBudget(s, 'lonca', { ...TO, version: '2' })).toThrow(/another task set/);
+    expect(() => matchBudget(s, 'lonca', { ...TO, settingHash: 'h-other' })).toThrow(/another model setting/);
+    expect(() => matchBudget(s, 'lonca', { ...TO, settingName: 'high' })).toThrow(/another model setting/);
+    expect(() => matchBudget(s, 'claude-code/strong', TO)).toThrow(/has no arm "claude-code\/strong"/);
+    expect(() => matchBudget(s, 'lonca', { ...TO, arms: [] })).toThrow(/no arm of this run honours a matched budget/);
+  });
+});
+
+describe('the fairness line and the lift label', () => {
+  /** A run of lonca against strong (and naive) on the five tasks. */
+  function run(budget: RunMeta['budget']): { meta: RunMeta; records: AttemptRecord[] } {
+    const arms = ['lonca', 'claude-code/strong', 'claude-code/naive'];
+    const meta = fakeMeta({ id: 'run-b', arms, taskset: { version: '1', fingerprint: 'fp-1', tasks: TASKS }, ...(budget ? { budget } : {}) });
+    const records = arms.flatMap((arm) => Object.keys(TASKS).map((t) => fakeRecord({ task: t, n: 1, arm, outcome: TASKS[t]!.set === 'trap' ? 'asked' : 'solved' })));
+    return { meta, records };
+  }
+  const honours = { 'claude-code/strong': 'fixed 2 review rounds' };
+
+  it('says when the strong arm ran without a matched budget, and the lift is not labelled budget-matched', () => {
+    const { meta, records } = run({ honours, match: null });
+    const fig = runFigures(meta, records, { resamples: 20 });
+    expect(fig.fairness).toEqual(['claude-code/strong: fixed 2 review rounds, budget NOT matched']);
+    expect(fig.lift.map((l) => [l.baseline, l.budget])).toEqual([
+      ['claude-code/strong', 'not matched'],
+      ['claude-code/naive', null],
+    ]);
+    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/strong {2}\[budget NOT matched\]/);
+    expect(renderRunHtml(fig)).toContain('data-budget="not-matched"');
+  });
+
+  it('names the run, the arm and the cap per tier when it was matched, and labels the lift budget-matched', () => {
+    const match = matchBudget(source(), 'lonca', TO);
+    const { meta, records } = run({ honours, match });
+    const fig = runFigures(meta, records, { resamples: 20 });
+    expect(fig.fairness).toEqual(["claude-code/strong: budget matched to lonca's median per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
+    expect(fig.lift[0]!.budget).toBe('matched');
+    const text = renderRun(painter('none'), fig);
+    expect(text).toMatch(/lonca − claude-code\/strong {2}\[budget-matched\]/);
+    expect(text).toContain("fairness  claude-code/strong: budget matched to lonca's median per tier from run run-lonca");
+    const page = renderRunHtml(fig);
+    expect(page).toContain('data-budget="matched"');
+    expect(page).toContain('data-figure="fairness"');
+  });
+
+  it('does not call a match with an uncapped tier budget-matched (abuse case)', () => {
+    const match = matchBudget({ ...source(), records: [] }, 'lonca', TO);
+    const { meta, records } = run({ honours, match });
+    const fig = runFigures(meta, records, { resamples: 20 });
+    expect(fig.lift[0]!.budget).toBe('not matched');
+    expect(fig.fairness[0]).toMatch(/low no cap, medium no cap, high no cap\); NOT matched on low, medium, high: no cost to match$/);
+  });
+
+  it('shows no fairness line for a run stored before it was recorded', () => {
+    const { meta, records } = run(undefined);
+    expect(fairnessLines(meta)).toEqual([]);
+    expect(runFigures(meta, records, { resamples: 20 }).lift[0]!.budget).toBeNull();
+  });
+});

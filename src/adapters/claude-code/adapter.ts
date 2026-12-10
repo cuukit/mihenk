@@ -73,8 +73,15 @@ export class ClaudeCodeAdapter implements Adapter {
   readonly arm: string;
   private version: Promise<string> | null = null;
 
+  readonly budgetMatching?: { unmatched: string };
+
   constructor(private readonly opts: ClaudeCodeOptions) {
     this.arm = `claude-code/${opts.variant}`;
+    // the strong arm's review loop runs up to a money cap when it has one (docs/fairness.md)
+    if (opts.variant === 'strong') {
+      const n = opts.reviewRounds ?? 2;
+      this.budgetMatching = { unmatched: `fixed ${n} review round${n === 1 ? '' : 's'}` };
+    }
   }
 
   private bin(): string {

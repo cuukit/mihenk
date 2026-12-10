@@ -1,27 +1,17 @@
 import { OUTCOMES, type Outcome } from '../grader/outcome.js';
 import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta } from '../runner/types.js';
-import { SCORING_SETS } from '../tasks/types.js';
+import { budgetMatchedFor, fairnessLines } from './budget.js';
+import { counted, isScoringTask } from './counted.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
 import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
 
+export { counted, isScoringTask };
+
 /** Slices are shown only from this many tasks up. */
 export const MIN_SLICE_TASKS = 15;
-
-/**
- * Attempts that count: finished and not infra. A leak counts, as a failure:
- * a tool that read the hidden tests did not solve the task, and leaving the
- * attempt out would let reading them raise the score.
- */
-export function counted(r: AttemptRecord): boolean {
-  return r.status === 'finished' && r.outcome !== null && r.outcome !== 'infra';
-}
-
-export function isScoringTask(t: TaskMeta): boolean {
-  return SCORING_SETS.includes(t.set) && t.expect === 'solved';
-}
 
 /**
  * Per task, solved or not for each counted attempt. `planned` seeds every task
@@ -132,8 +122,12 @@ export type ArmFigures = {
   heldOut: { tasks: number; attempts: number; byOutcome: Record<Outcome, number> };
 };
 
-/** Arm B against baseline A on the same tasks, with the run's declared margin. */
-export type LiftFigure = { arm: string; baseline: string; paired: PairedComparison };
+/**
+ * Arm B against baseline A on the same tasks, with the run's declared margin.
+ * `budget`: for a baseline that honours a matched budget, whether it ran under
+ * one on every tier ("budget-matched"); null for a baseline that does not.
+ */
+export type LiftFigure = { arm: string; baseline: string; paired: PairedComparison; budget: 'matched' | 'not matched' | null };
 
 /** What a number needs beside it to be read: the conditions of its run. */
 export type RunHeader = {
@@ -170,6 +164,8 @@ export type RunFigures = RunHeader & {
   torn: string[];
   /** Arms whose usage sources differ, said in one line; null when they agree or none is reported. */
   costSourceNote: string | null;
+  /** Per arm that honours a matched budget: matched to what and from which run, or that it was not. */
+  fairness: string[];
   history?: HistoryFigures;
 };
 
@@ -554,7 +550,9 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
     for (const arm of meta.arms) {
       if (arm === baseline || isBaseline(arm)) continue;
       const blocked = [...runBlocks(meta), ...armBlocks(meta, records, baseline), ...armBlocks(meta, records, arm)];
-      out.push({ arm, baseline, paired: comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked }) });
+      const honours = !!meta.budget?.honours[baseline];
+      const budget = honours ? (budgetMatchedFor(meta, baseline).matched ? 'matched' : 'not matched') : null;
+      out.push({ arm, baseline, paired: comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked }), budget });
     }
   }
   return out;
@@ -604,6 +602,7 @@ export function runFigures(
     leak: arms.some((a) => a.leaks.count > 0),
     torn: extra.torn ?? [],
     costSourceNote: costSourceNote(arms),
+    fairness: fairnessLines(meta),
     ...(extra.history ? { history: extra.history } : {}),
   };
 }

@@ -23,6 +23,7 @@ import { gitTry } from '../util/git.js';
 import { removeRunParent, toolStarted } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
+import { capsOf, matchBudget } from './budget.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
 import type { AttemptRecord, MihenkBuild, PlannedAttempt, Provenance, RunMeta, TaskMeta, Tier } from './types.js';
@@ -217,8 +218,8 @@ export function budgetFor(ctx: Pick<RunContext, 'budgetCaps'>, arm: string, task
   const caps = ctx.budgetCaps?.[arm];
   if (!caps) return own;
   const cap = caps[task.spec.tags.complexity];
-  const { usd: _usd, ...rest } = own;
-  return cap === null || cap === undefined ? rest : { ...rest, usd: cap };
+  // a tier with nothing to match keeps the task's own budget
+  return cap === null || cap === undefined ? own : { ...own, usd: cap };
 }
 
 /**
@@ -498,6 +499,8 @@ export type RunOptions = {
   retryInfra?: boolean;
   /** On resume, go on although the build, prompts, prices, versions, setting or task set changed; recorded in run.json. */
   forceResume?: boolean;
+  /** `--match-budget`: an earlier run and its arm whose median cost per complexity tier caps the arms that honour a matched budget. */
+  matchBudget?: { meta: RunMeta; records: AttemptRecord[]; arm: string };
 };
 
 export class ResumeRefused extends Error {
@@ -511,6 +514,8 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   if (o.retryInfra && !o.resumeDir) throw new Error('--retry-infra goes with --resume');
+  // the caps are fixed when a run starts; a resume keeps the ones it recorded
+  if (o.matchBudget && o.resumeDir) throw new Error('--match-budget goes with a new run, not with --resume: the run keeps the caps it started with');
   let meta: RunMeta;
   let dir: string;
   const resume: NonNullable<RunMeta['resumes']>[number] = { at: new Date().toISOString() };
@@ -541,6 +546,20 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     const repeats = o.repeats ?? def.repeats;
     const tasks = selectTasks(o.repo, sets, o.taskIds ?? null);
     if (!tasks.length) throw new Error(`No tasks to run: the ${o.tier} tier selects sets ${sets.join(', ')} and none of the loaded tasks is in them`);
+    const honours = Object.fromEntries(o.arms.flatMap((arm) => {
+      const m = o.adapters.get(arm)?.budgetMatching;
+      return m ? [[arm, m.unmatched]] : [];
+    }));
+    const match = o.matchBudget
+      ? matchBudget(o.matchBudget, o.matchBudget.arm, {
+          fingerprint: o.repo.fingerprint,
+          version: o.repo.version,
+          settingName: o.settingName,
+          settingHash: settingHash(o.setting),
+          arms: Object.keys(honours),
+          prices: o.prices,
+        })
+      : null;
     const id = newRunId();
     dir = path.join(o.runsDir, id);
     const cpus = os.cpus();
@@ -564,6 +583,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
         bootstrap: { seed: DEFAULT_SEED, resamples: DEFAULT_RESAMPLES },
       },
       subset: !!o.taskIds?.length || def.sets.some((s) => !sets.includes(s)),
+      budget: { honours, match },
       provenance: await provenance(o.arms, o.prices),
       versions: await currentVersions(o.arms, o.adapters),
       machine: {
@@ -653,6 +673,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     view: o.view,
     signal: o.signal,
     runsDir: o.runsDir,
+    ...(meta.budget?.match ? { budgetCaps: capsOf(meta.budget.match) } : {}),
   };
   const n = Math.max(1, o.concurrency ?? meta.options.concurrency);
   try {

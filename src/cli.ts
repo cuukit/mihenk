@@ -11,6 +11,7 @@ import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
+import { parseMatchBudget } from './runner/budget.js';
 import { mihenkBuild, runBenchmark } from './runner/run.js';
 import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
 import { TIERS, type Tier } from './runner/types.js';
@@ -120,6 +121,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       resume: { type: 'string' },
       'retry-infra': { type: 'boolean' },
       'force-resume': { type: 'boolean' },
+      'match-budget': { type: 'string' },
       json: { type: 'boolean' },
       html: { type: 'boolean' },
       out: { type: 'string' },
@@ -147,6 +149,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
   const concurrency = v.concurrency !== undefined ? parseConcurrency(v.concurrency) : undefined;
   const margin = v.margin !== undefined ? parseMargin(v.margin) : undefined;
   if ((v['retry-infra'] || v['force-resume']) && !v.resume) throw new UsageError('--retry-infra and --force-resume go with --resume <id>');
+  if (v['match-budget'] !== undefined && v.resume) throw new UsageError('--match-budget goes with a new run: a resumed run keeps the caps it started with');
 
   switch (cmd) {
     case 'validate': {
@@ -200,6 +203,12 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       for (const s of sets) if (!SETS.includes(s)) throw new UsageError(`--set must be one of ${SETS.join(', ')}`);
       const repo = await loadTaskRepo(v.tasks, v.task?.length ? { only: v.task } : {});
       const setting = await loadModelSetting(modelsName);
+      let matchBudget: Parameters<typeof runBenchmark>[0]['matchBudget'];
+      if (v['match-budget'] !== undefined) {
+        const m = parseMatchBudget(v['match-budget']);
+        const src = await loadRun(runsDir, m.run);
+        matchBudget = { meta: src.meta, records: src.records, arm: m.arm };
+      }
       const r = await runBenchmark({
         repo,
         tier,
@@ -216,6 +225,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         ...(concurrency !== undefined ? { concurrency } : {}),
         ...(sets.length ? { sets } : {}),
         ...(v.task?.length ? { taskIds: v.task } : {}),
+        ...(matchBudget ? { matchBudget } : {}),
       });
       out(renderRun(paint, runFigures(r.meta, r.records)));
       out(paint('quiet', `stored in ${r.dir}\n`));
