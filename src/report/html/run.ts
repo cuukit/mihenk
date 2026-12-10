@@ -1,3 +1,4 @@
+import { sandboxLine } from '../terminal.js';
 import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
@@ -344,8 +345,8 @@ function costTime(fig: RunFigures): Raw {
     return html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td class="num">${usd(c.scoring.perAttempt)}<span class="two">${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}</span></td><td class="num">${usd(c.scoring.perSolvedTask)}</td><td class="num">${usd(c.traps.total)}<span class="two">${c.traps.attempts} attempts${unknown(c.traps.unknownAttempts)}</span></td><td class="num">${usd(c.infra.total)}<span class="two">${c.infra.attempts} tries${unknown(c.infra.unknownAttempts)}</span></td><td class="num">${dur(f.wallMs.median)}<span class="two">${f.turns.median ?? '—'} turns</span></td></tr>`;
   })}</tbody></table></div>
 <h3>Where the token counts come from</h3>
-<div class="scroll"><table data-figure="usage-sources"><thead><tr><th scope="col">Arm</th><th scope="col">Usage source, as the adapter reports it</th><th scope="col">Claude profile</th></tr></thead><tbody>${fig.arms.map(
-    (f) => html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td>${f.cost.usageSources.length ? f.cost.usageSources.join(', ') : html`<span class="quiet">not reported</span>`}</td><td>${profileCell(f)}</td></tr>`,
+<div class="scroll"><table data-figure="usage-sources"><thead><tr><th scope="col">Arm</th><th scope="col">Usage source, as the adapter reports it</th><th scope="col">Claude profile</th><th scope="col">Read isolation</th></tr></thead><tbody>${fig.arms.map(
+    (f) => html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td>${f.cost.usageSources.length ? f.cost.usageSources.join(', ') : html`<span class="quiet">not reported</span>`}</td><td>${profileCell(f)}</td><td data-figure="sandbox">${sandboxLine(f.sandbox)}</td></tr>`,
   )}</tbody></table></div>
 ${fig.costSourceNote ? html`<p class="flag" data-flag="usage-sources">${badge('warn', '!', 'different sources')}: ${fig.costSourceNote}</p>` : ''}
 <p class="quiet small">Wall time is this machine’s only and is never compared across machines.</p>

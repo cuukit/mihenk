@@ -1,5 +1,6 @@
 import type { ModelSetting } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
+import type { Isolation } from './sandbox.js';
 
 export type { Fixture } from '../tasks/types.js';
 export type { ModelSetting } from '../models/settings.js';
@@ -46,6 +47,8 @@ export type AttemptInput = {
   budget: { minutes: number; usd?: number };
   /** The port the fixture's app should listen on for this attempt (fixture.run), chosen free by the runner; absent: the fixture's own. */
   port?: number;
+  /** The places the tool's process may not read, where the adapter can enforce it (adapters/sandbox.ts); it records what it did in `details.sandbox`. */
+  isolation?: Isolation;
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };

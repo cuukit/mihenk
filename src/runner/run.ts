@@ -21,7 +21,7 @@ import type { RunView } from '../ui/live.js';
 import { exec } from '../util/exec.js';
 import { exists, isDir, listFiles, readJson, sha256, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
-import { removeRunParent, toolStarted } from '../util/private.js';
+import { removeRunParent, runParent, toolStarted } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { capsOf, matchBudget } from './budget.js';
@@ -304,6 +304,15 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       models: ctx.setting,
       budget: t.budget,
       ...(t.port !== undefined ? { port: t.port } : {}),
+      // every attempt's and grader's folder is below the run's parent; the attempt's own are allowed again by the adapter
+      isolation: {
+        denyRead: [
+          { label: 'tasks', path: ctx.repo.root },
+          { label: 'cache', path: cacheRoot() },
+          { label: 'runs', path: ctx.runsDir },
+          { label: 'other attempts', path: runParent() },
+        ],
+      },
       signal: ctx.signal,
       onProgress: (ev) => ctx.view.progress(a, ev),
     };

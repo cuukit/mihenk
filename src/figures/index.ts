@@ -144,6 +144,8 @@ export type ArmFigures = {
   infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
   leaks: { count: number; attempts: string[] };
   profile: ProfileSummary;
+  /** Read isolation of the tool's process (details.sandbox): how many attempts ran under it, what it denied, and why the others did not. */
+  sandbox: SandboxSummary;
   /** Means of the numeric figures the tool reported; a nested object of numbers flattens to `key.sub`. */
   details: Record<string, number>;
   usage: TokenUsage[];
@@ -316,6 +318,20 @@ export function loadedLine(s: ProfileSeen): string {
   return `plugins ${list(s.plugins)} · MCP servers ${list(s.mcpServers)} · hooks ${list(s.hooks)} · user memory ${s.userMemory ? 'yes' : 'no'} · skills ${s.skills}${s.builtinPlugins ? ` · ${s.builtinPlugins} built-in plugins` : ''}`;
 }
 
+export type SandboxSummary = { attempts: number; wrapped: number; denied: string[]; without: string[] };
+
+export function sandboxSummary(records: AttemptRecord[]): SandboxSummary {
+  const ran = records.filter((r) => r.outcome !== 'infra');
+  const reports = ran.map((r) => r.details?.sandbox as { kind?: string; denied?: string[]; reason?: string } | undefined);
+  const wrapped = reports.filter((x) => x?.kind === 'sandbox-exec');
+  return {
+    attempts: ran.length,
+    wrapped: wrapped.length,
+    denied: [...new Set(wrapped.flatMap((x) => x!.denied ?? []))],
+    without: [...new Set(reports.filter((x) => x?.kind !== 'sandbox-exec').map((x) => x?.reason ?? 'not reported by the adapter'))],
+  };
+}
+
 export function profileSummary(records: AttemptRecord[]): ProfileSummary {
   const reports = records.map((r) => r.details?.profile).filter(isProfile);
   const loaded = reports.find((p) => p.loaded)?.loaded ?? null;
@@ -478,6 +494,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     },
     leaks: { count: byOutcome.leak, attempts: finished.filter((r) => r.outcome === 'leak').map((r) => `${r.task}#${r.n}`) },
     profile: profileSummary(finished),
+    sandbox: sandboxSummary(finished),
     details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, mean(v)])),
     usage: tokenUsage(finished),
     heldOut: { tasks: new Set(heldOutRecs.map((r) => r.task)).size, attempts: heldOutRecs.length, byOutcome: heldOutByOutcome },

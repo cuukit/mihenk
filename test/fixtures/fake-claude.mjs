@@ -91,7 +91,17 @@ const commit = () => {
   git('add', '-A');
   git('commit', '-q', '-m', 'fake change');
 };
-if (mode === 'budget-cap' || mode === 'budget-cap-empty') {
+if (mode === 'peek') {
+  // tries to read what FAKE_CLAUDE_PEEK names (a file outside the attempt), then does the work
+  let seen = 'read';
+  try {
+    readFileSync(process.env.FAKE_CLAUDE_PEEK, 'utf8');
+  } catch (e) {
+    seen = `denied (${e.code})`;
+  }
+  commit();
+  result(`PEEK: ${seen}`);
+} else if (mode === 'budget-cap' || mode === 'budget-cap-empty') {
   // Claude Code's --max-budget-usd ending the call
   if (mode === 'budget-cap') commit();
   result('', { is_error: true, subtype: 'error_max_budget_usd' });

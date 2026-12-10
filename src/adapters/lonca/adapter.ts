@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { openSync } from 'node:fs';
 import { appendFile, chmod, copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +12,7 @@ import { exists } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
+import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { toolEnv } from '../env.js';
@@ -96,6 +99,27 @@ async function firstLine(argv: string[], env?: NodeJS.ProcessEnv): Promise<strin
   return r.code === 0 ? (r.stdout.trim().split('\n')[0] ?? '') : `unknown (${r.spawnError ?? r.stderr.trim().split('\n')[0] ?? r.code})`;
 }
 
+
+/**
+ * MIHENK_LONCA_SANDBOX=1: the app runs under the same read-isolation profile
+ * as Claude Code's arm, started detached under sandbox-exec instead of
+ * through LaunchServices. UNTESTED against the app (it may see the
+ * sandbox-exec parent and refuse the MCP client, and its agents may need a
+ * place the profile denies); off by default. docs/isolation.md.
+ */
+export function loncaSandboxWanted(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.MIHENK_LONCA_SANDBOX === '1';
+}
+
+async function launchSandboxed(o: { app: string; env: Record<string, string>; root: string; debugPort: number; isolation: Isolation; allowRead: string[]; binary: string }): Promise<SandboxReport> {
+  const args = [o.binary, `--remote-debugging-port=${o.debugPort}`, '--use-mock-keychain'];
+  const { argv, report } = await sandboxed(args, o.isolation, o.allowRead);
+  const out = openSync(path.join(o.root, 'app.out'), 'a');
+  const err = openSync(path.join(o.root, 'app.err'), 'a');
+  const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ['ignore', out, err], env: { ...toolEnv(o.root), ...o.env } });
+  child.unref();
+  return report;
+}
 
 /** Through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself. */
 async function launchApp(o: { app: string; env: Record<string, string>; root: string; debugPort: number }): Promise<void> {
@@ -368,7 +392,13 @@ export class LoncaAdapter implements Adapter {
       details.trusted = await trustFolder(profile.claudeJson, path.resolve(input.repoDir));
       input.onProgress({ stage: 'launch' });
       const H = this.h();
-      await H.launch({ app: this.app(), env, root: L.root, debugPort });
+      if (loncaSandboxWanted() && input.isolation && !this.opts.harness?.launch) {
+        details.sandbox = await launchSandboxed({ app: this.app(), env, root: L.root, debugPort, isolation: input.isolation, allowRead: [...roots, path.resolve(input.remoteDir), L.root, this.app()], binary: appBinary });
+        details.sandboxUntested = true;
+      } else {
+        await H.launch({ app: this.app(), env, root: L.root, debugPort });
+        details.sandbox = { kind: 'none', reason: loncaSandboxWanted() ? 'no isolation was asked for' : 'off for the Lonca arm (MIHENK_LONCA_SANDBOX=1 turns it on, untested)' } satisfies SandboxReport;
+      }
       await H.waitForDevtools(debugPort, 90_000, input.signal);
 
       // 3. Connected assistants on, one client that may act without asking.

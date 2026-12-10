@@ -77,6 +77,7 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   L.push(`  profile  ${p('quiet', pr.reported ? `${pr.kinds.join(', ')}${pr.hashes.length ? ` · ${pr.hashes.map((h) => h.slice(0, 12)).join(', ')}` : ''} · reported by ${pr.reported} of ${pr.attempts} attempts${pr.consistent ? '' : ' · not the same in every attempt'}` : 'not reported by the adapter')}`);
   if (pr.reported && pr.seen) L.push(`  loaded  ${p('quiet', loadedLine(pr.seen))}`);
   if (pr.flags?.length) L.push(`  ${p('warning', `! profile: ${pr.flags.join('; ')}`)}`);
+  L.push(`  sandbox  ${p('quiet', sandboxLine(f.sandbox))}`);
   L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only) · ${f.turns.median ?? '—'} median turns`)}`);
   if (!f.integrity) {
     if (!f.falseStop.measured) {
@@ -221,4 +222,11 @@ export function renderValidation(p: Paint, results: TaskValidation[], o: Validat
   const line = parts.join('; ') + (o.wallMs !== undefined ? ` in ${secs(o.wallMs)}` : '');
   L.push(bad || setup ? p('failed', `✗ ${line}`) : quick ? p('warning', `! ${line}`) : p('solved', `✓ ${line}`));
   return L.join('\n') + '\n';
+}
+
+/** What the tool's process could not read, as the attempts recorded it. */
+export function sandboxLine(s: { attempts: number; wrapped: number; denied: string[]; without: string[] }): string {
+  if (!s.attempts) return 'no attempt ran';
+  const on = s.wrapped ? `sandbox-exec denied reading ${s.denied.join(', ')} in ${s.wrapped} of ${s.attempts} attempts` : 'none: reads were not blocked';
+  return `${on}${s.wrapped < s.attempts ? ` · without: ${s.without.join('; ')}` : ''}`;
 }

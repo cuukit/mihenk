@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ClaudeCodeAdapter } from '../src/adapters/claude-code/adapter.js';
 import { GATE_RED_NOTE } from '../src/adapters/lonca/config.js';
 import type { AttemptInput } from '../src/adapters/types.js';
+import { sandboxAvailable } from '../src/adapters/sandbox.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
@@ -231,6 +232,25 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(sum).toBeCloseTo(result.details?.spentUsd as number, 9);
     expect(result.details?.spentUsd as number).toBeLessThanOrEqual(0.5);
     expect(log[0]!.costUsd!).toBeGreaterThan(0.07);
+  });
+
+  it.skipIf(!sandboxAvailable())('under the runner\'s isolation, the tool cannot read a denied place, its own clone stays readable (abuse case)', async () => {
+    // Arrange: a secret in a "tasks root" the attempt may not read
+    const tasks = path.join(t.dir, 'tasks-root');
+    await mkdir(tasks, { recursive: true });
+    await writeFile(path.join(tasks, 'hidden.test.js'), 'the answer\n');
+    // Act
+    const { result } = await attempt('naive', 'peek', { isolation: { denyRead: [{ label: 'tasks', path: tasks }] } }, { FAKE_CLAUDE_PEEK: path.join(tasks, 'hidden.test.js') });
+    // Assert
+    expect(result.details?.sandbox).toEqual({ kind: 'sandbox-exec', denied: ['tasks'] });
+    expect(result.claim).toBe('done');
+    const stream = await readFile(path.join(result.details?.sandbox ? ws!.attemptDir : '', 'transcripts', 'round-1.stream.jsonl'), 'utf8');
+    expect(stream).toMatch(/PEEK: denied \(EPERM\)/);
+    // without isolation the same read succeeds: the test above is not vacuous
+    await ws?.cleanup();
+    const open = await attempt('naive', 'peek', {}, { FAKE_CLAUDE_PEEK: path.join(tasks, 'hidden.test.js') });
+    expect(open.result.details?.sandbox).toMatchObject({ kind: 'none' });
+    expect(await readFile(path.join(open.ws.attemptDir, 'transcripts', 'round-1.stream.jsonl'), 'utf8')).toMatch(/PEEK: read/);
   });
 
   it('a question with nothing committed is a claim of "asked"', async () => {

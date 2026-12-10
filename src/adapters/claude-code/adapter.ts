@@ -17,6 +17,7 @@ import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths
 import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
+import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
@@ -160,6 +161,7 @@ export class ClaudeCodeAdapter implements Adapter {
     // The session's figures as the last result reported them: a resumed call's result covers the whole session.
     let sessionSoFar: { usage: ModelUsage[]; costUsd: number | null } | null = null;
     let cumulativeResults = false;
+    let sandbox: SandboxReport = { kind: 'none', reason: 'no call was made' };
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
     // the in-run figure follows the final cost's rules (the session's transcripts, the long-context rate); the CLI's figure stands in until a transcript exists
     const ownRoots = withRealpaths([input.attemptDir, input.repoDir, input.remoteDir]);
@@ -190,7 +192,9 @@ export class ClaudeCodeAdapter implements Adapter {
       }
       input.onProgress({ stage, round: rounds });
       let toolsSeen = 0;
-      const r = await exec([this.bin(), ...args], {
+      const wrapped = await sandboxed([this.bin(), ...args], input.isolation, [input.attemptDir, input.repoDir, input.remoteDir]);
+      sandbox = wrapped.report;
+      const r = await exec(wrapped.argv, {
         cwd: input.repoDir,
         env: this.env(input.repoDir),
         input: text,
@@ -319,6 +323,7 @@ export class ClaudeCodeAdapter implements Adapter {
       forget,
       profile: evidence,
       mayAsk: this.opts.variant === 'strong',
+      sandbox,
       port,
       wallMs: Date.now() - started,
     };
