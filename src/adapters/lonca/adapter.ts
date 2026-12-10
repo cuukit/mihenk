@@ -20,6 +20,7 @@ import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import { connectOperator, type Operator } from './mcp.js';
 import { claudeProfile, withRealpaths, type ClaudeProfile } from './paths.js';
+import { installerProblem } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
 
@@ -320,6 +321,12 @@ export class LoncaAdapter implements Adapter {
     const appBinary = await this.appBinary();
 
     try {
+      // A manager that cannot start here would stop Lonca's setup after the hand-off; before it, the stop is the harness's.
+      const installer = await installerProblem(path.resolve(input.repoDir), { HOME: os.homedir(), PATH: env.PATH!, TMPDIR: tmp, ...FIXED_ENV });
+      if (installer) {
+        details.installerProblem = installer;
+        throw new LoncaHarnessError(installer);
+      }
       // 2. Launch through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself.
       // The person trusts a repository in Claude Code before Lonca runs on it; Lonca then trusts each worktree itself.
       details.trusted = await trustFolder(profile.claudeJson, path.resolve(input.repoDir));

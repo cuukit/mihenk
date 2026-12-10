@@ -117,6 +117,7 @@ to run it. `details.config.install` says which route a fixture took.
 | a kind not in this table | `error` naming it (`stuck`), so a new kind is seen |
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
 | `signal` aborted | `error: aborted` |
+| the package manager Lonca's setup will pick (by lock file) does not start in the clone with Lonca's PATH (`<manager> --version`), checked before the launch | the adapter throws: `infra`, `details.installerProblem` |
 | launch, DevTools, MCP or hand-off failed **before** a successful hand-off | the adapter throws: `infra` |
 | after the hand-off: the app crashed, an MCP call timed out, `task_status` unreadable 15 times in a row | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
 
