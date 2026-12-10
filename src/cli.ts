@@ -16,7 +16,7 @@ import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
 import { TIERS, type Tier } from './runner/types.js';
 import { TaskFormatError } from './tasks/check.js';
 import { loadTaskRepo } from './tasks/loader.js';
-import { sealTask, unsealTask } from './tasks/seal.js';
+import { sealTask, stampSolutionCanary, unsealTask } from './tasks/seal.js';
 import { SETS, type TaskSet } from './tasks/types.js';
 import { detectColor, painter } from './ui/ansi.js';
 import { LiveView, PlainView } from './ui/live.js';
@@ -24,18 +24,26 @@ import { validateTask } from './validate.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
-  mihenk validate [task...] --tasks <root>          prove tasks before they are admitted
-  mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> --tasks <root>
+  mihenk validate [task...] [--tasks <root>]        prove tasks before they are admitted
+  mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
-  mihenk run --resume <id> --tasks <root> [--runs <dir>] [--retry-infra] [--force-resume]
+             [--match-budget <run>[:<arm>]]
+             --match-budget caps the arms that honour a matched budget (claude-code/strong) at the
+             median cost per complexity tier of <arm> (default lonca) in an earlier run
+  mihenk run --resume <id> [--tasks <root>] [--runs <dir>] [--retry-infra] [--force-resume]
              --retry-infra re-runs infra attempts (at most 3 retries each, in all); --force-resume
              goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
   mihenk report <run> --html [--out file] [--history <runs-dir>]
                                                     one self-contained HTML page (stdout without --out)
   mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--json | --html [--out file]]   δ is the one runB declared
-  mihenk seal --tasks <root> [task...] [--keep]     encrypt hidden/ into hidden.enc (MIHENK_KEY)
-  mihenk unseal --tasks <root> [task...]            decrypt hidden.enc back into hidden/
+  mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
+  mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
+                                                    hidden.enc and solutions.enc
+  mihenk unseal [task...] [--tasks <root>]          decrypt them back into hidden/ and solutions/
+
+  --tasks      the task repository; prefer MIHENK_TASKS (an argument is visible in ps)
+  the key      MIHENK_KEY_FILE (a file of mode 0600), else MIHENK_KEY
 
   mihenk --help | -h | help                         this text; also mihenk <command> --help
   mihenk --version                                  Mihenk's version and build
@@ -142,7 +150,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
 
   switch (cmd) {
     case 'validate': {
-      const repo = await loadTaskRepo(need(v.tasks, '--tasks <root>'), { only: pos });
+      const repo = await loadTaskRepo(v.tasks, { only: pos });
       const results = [];
       for (const id of repo.taskIds) {
         process.stderr.write(paint('quiet', `validating ${id}…\n`));
@@ -163,7 +171,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const view = paint.level !== 'none' && process.stdout.isTTY ? new LiveView(paint, process.stdout) : new PlainView(paint, process.stdout);
       if (v.resume) {
         const { dir, meta } = await loadRun(runsDir, v.resume);
-        const repo = await loadTaskRepo(need(v.tasks, '--tasks <root>'), { only: Object.keys(meta.taskset.tasks) });
+        const repo = await loadTaskRepo(v.tasks, { only: Object.keys(meta.taskset.tasks) });
         const setting = await loadModelSetting(meta.models.name);
         const r = await runBenchmark({
           repo,
@@ -190,7 +198,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const modelsName = need(v.models, '--models <name>');
       const sets = (v.set ?? []).flatMap((s) => s.split(',')) as TaskSet[];
       for (const s of sets) if (!SETS.includes(s)) throw new UsageError(`--set must be one of ${SETS.join(', ')}`);
-      const repo = await loadTaskRepo(need(v.tasks, '--tasks <root>'), v.task?.length ? { only: v.task } : {});
+      const repo = await loadTaskRepo(v.tasks, v.task?.length ? { only: v.task } : {});
       const setting = await loadModelSetting(modelsName);
       const r = await runBenchmark({
         repo,
@@ -245,13 +253,21 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
       return 0;
     }
+    case 'stamp':
     case 'seal':
     case 'unseal': {
-      const repo = await loadTaskRepo(need(v.tasks, '--tasks <root>'), { only: pos });
+      const repo = await loadTaskRepo(v.tasks, { only: pos });
       for (const id of repo.taskIds) {
-        const dir = repo.tasks.get(id)!.dir;
-        if (cmd === 'seal') out(`${id}: ${await sealTask(dir, v.keep)}\n`);
-        else out(`${id}: ${(await unsealTask(dir)) ? 'unsealed' : 'nothing to unseal'}\n`);
+        const task = repo.tasks.get(id)!;
+        if (cmd === 'unseal') {
+          out(`${id}: ${(await unsealTask(task.dir)) ? 'unsealed' : 'nothing to unseal'}\n`);
+          continue;
+        }
+        // the canary header goes on before sealing, so a sealed solution always carries it
+        const stamped = await stampSolutionCanary(path.join(task.dir, 'solutions'), repo.canary);
+        const note = stamped.length ? `canary header added to ${stamped.join(', ')}` : task.sealedSolutions && cmd === 'stamp' ? 'solutions are sealed: unseal to stamp them' : 'every solution patch already carries the canary header';
+        if (cmd === 'stamp') out(`${id}: ${note}\n`);
+        else out(`${id}: ${await sealTask(task.dir, v.keep, repo.canary)}${stamped.length ? ` (${note})` : ''}\n`);
       }
       return 0;
     }

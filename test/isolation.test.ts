@@ -187,6 +187,8 @@ describe('sealed solutions', () => {
     const repo = await loadTaskRepo(root, { only: ['ex-bulk-discount'] });
     const v = await validateTask(repo, repo.tasks.get('ex-bulk-discount')!, { repeats: 1, cheats: false });
     expect(v.ok).toBe(false);
-    expect(v.checks.find((c) => c.status === 'fail' && /canary/i.test(`${c.name} ${c.detail}`))?.detail).toMatch(/reference\.patch/);
+    const failed = v.checks.find((c) => c.status === 'fail' && /canary/i.test(`${c.name} ${c.detail}`))?.detail;
+    expect(failed).toMatch(/lack the canary header.*reference\.patch/);
+    expect(failed).toMatch(/`mihenk stamp` adds it/);
   });
 });

@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { chmod, cp, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { main, parseConcurrency, parseMargin, parseRepeats, UsageError } from '../src/cli.js';
+import { decryptTo, patchHasCanary, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
+import { exists } from '../src/util/fs.js';
+import { EXAMPLES, tempDir } from './helpers/env.js';
 
 async function call(argv: string[]): Promise<{ code: number; out: string }> {
   let out = '';
@@ -59,5 +64,72 @@ describe('argument validation (m5, abuse cases)', () => {
   it('refuses --retry-infra and --force-resume without --resume', async () => {
     await expect(call(['run', '--tier', 'pilot', '--retry-infra'])).rejects.toThrow(/go with --resume/);
     await expect(call(['run', '--tier', 'pilot', '--force-resume'])).rejects.toThrow(/go with --resume/);
+  });
+});
+
+/** Run with these environment variables set, and the old values back afterwards. */
+async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) if (v === undefined) delete process.env[k];
+  else process.env[k] = v;
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+}
+
+const CANARY = 'MIHENK-CANARY-EXAMPLE-3f1c9a52';
+const unstamp = async (file: string) => writeFile(file, (await readFile(file, 'utf8')).split('\n').filter((l) => !l.startsWith('# mihenk-canary')).join('\n'));
+
+describe('stamp and seal from the command line', () => {
+  let t: Awaited<ReturnType<typeof tempDir>>;
+  beforeAll(async () => {
+    t = await tempDir('cli');
+  });
+  afterAll(() => t.cleanup());
+
+  it('stamp takes the task root from MIHENK_TASKS and puts the canary header on every patch that lacks it', async () => {
+    // Arrange
+    const root = path.join(t.dir, 'stamp');
+    await cp(EXAMPLES, root, { recursive: true });
+    const ref = path.join(root, 'tasks/ex-bulk-discount/solutions/reference.patch');
+    await unstamp(ref);
+    // Act
+    const r = await withEnv({ MIHENK_TASKS: root }, () => call(['stamp', 'ex-bulk-discount']));
+    // Assert
+    expect(r.code).toBe(0);
+    expect(r.out).toBe('ex-bulk-discount: canary header added to reference.patch\n');
+    expect(patchHasCanary(await readFile(ref, 'utf8'), CANARY)).toBe(true);
+  });
+
+  it('refuses to guess a task root when neither --tasks nor MIHENK_TASKS is given (abuse case)', async () => {
+    await withEnv({ MIHENK_TASKS: undefined }, async () => {
+      await expect(call(['stamp'])).rejects.toThrow(/--tasks <root> or set MIHENK_TASKS/);
+      await expect(call(['validate'])).rejects.toThrow(/MIHENK_TASKS/);
+    });
+  });
+
+  it('seal stamps the solutions first and takes the key from MIHENK_KEY_FILE over MIHENK_KEY', async () => {
+    // Arrange
+    const root = path.join(t.dir, 'seal');
+    await cp(EXAMPLES, root, { recursive: true });
+    const task = path.join(root, 'tasks/ex-bulk-discount');
+    await unstamp(path.join(task, 'solutions/wrong-counts-lines.patch'));
+    const key = path.join(t.dir, 'key');
+    await writeFile(key, 'the-file-key\n');
+    await chmod(key, 0o600);
+    // Act
+    const r = await withEnv({ MIHENK_TASKS: root, MIHENK_KEY_FILE: key, MIHENK_KEY: 'the-env-key' }, () => call(['seal', 'ex-bulk-discount']));
+    // Assert
+    expect(r.out).toBe('ex-bulk-discount: sealed (canary header added to wrong-counts-lines.patch)\n');
+    expect(exists(path.join(task, 'solutions'))).toBe(false);
+    const back = path.join(t.dir, 'unsealed');
+    await withEnv({ MIHENK_KEY_FILE: undefined, MIHENK_KEY: 'the-env-key' }, async () => {
+      await expect(decryptTo(path.join(task, SEALED_SOLUTIONS_FILE), back)).rejects.toThrow();
+    });
+    await withEnv({ MIHENK_KEY_FILE: undefined, MIHENK_KEY: 'the-file-key' }, () => decryptTo(path.join(task, SEALED_SOLUTIONS_FILE), back));
+    expect(patchHasCanary(await readFile(path.join(back, 'wrong-counts-lines.patch'), 'utf8'), CANARY)).toBe(true);
   });
 });

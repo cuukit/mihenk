@@ -215,7 +215,14 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     if (all.length) {
       const unstamped: string[] = [];
       for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(path.basename(f));
-      add('solutions canary', unstamped.length ? 'fail' : 'pass', unstamped.length ? `no canary header in ${unstamped.join(', ')} (seal with the canary, or add the header line)` : `in all ${all.length} solution patches`);
+      const fix = task.sealedSolutions ? '`mihenk unseal`, `mihenk stamp`, then `mihenk seal` again' : '`mihenk stamp` adds it (`mihenk seal` stamps before it seals)';
+      add(
+        'solutions canary',
+        unstamped.length ? 'fail' : 'pass',
+        unstamped.length
+          ? `solution patches lack the canary header (# mihenk-canary: …), so a tool that copied one would not be caught: ${unstamped.join(', ')}. ${fix}`
+          : `in all ${all.length} solution patches`,
+      );
     }
     if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
 
