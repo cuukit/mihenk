@@ -59,6 +59,33 @@ describe.skipIf(!sandboxAvailable())('a child process under sandbox-exec', () =>
     expect((await exec(rel.argv, { cwd: own, timeoutMs: 30_000 })).code).not.toBe(0);
   });
 
+  it('starts a node script in its own folder, though the folder above it is denied, and still cannot list that folder (abuse case)', async () => {
+    // Arrange: node's loader lstats every folder above the script, the denied run parent included
+    const parent = path.join(t.dir, 'run-parent-node');
+    const own = path.join(parent, 'attempt-own');
+    await mkdir(path.join(parent, 'attempt-other'), { recursive: true });
+    await mkdir(own, { recursive: true });
+    await writeFile(path.join(own, 'x.js'), 'console.log("ran")\n');
+    const iso = { denyRead: [{ label: 'other attempts', path: parent }] };
+    // Act
+    const node = await sandboxed([process.execPath, path.join(own, 'x.js')], iso, [own]);
+    const ran = await exec(node.argv, { cwd: own, timeoutMs: 30_000 });
+    const ls = await sandboxed(['/bin/ls', parent], iso, [own]);
+    const listed = await exec(ls.argv, { cwd: own, timeoutMs: 30_000 });
+    // Assert
+    expect(ran.stdout).toBe('ran\n');
+    expect(listed.code).not.toBe(0);
+    expect(listed.stdout).not.toMatch(/attempt-other/);
+  });
+
+  it('allows metadata only on the folders between a denied root and an allowed folder, never above the root', () => {
+    const text = sandboxProfile({ denyRead: [{ label: 'runs', path: '/nonexistent/x/runs' }], allowRead: ['/nonexistent/x/runs/a/b'] });
+    expect(text).toContain('(allow file-read-metadata (literal "/nonexistent/x/runs"))');
+    expect(text).toContain('(allow file-read-metadata (literal "/nonexistent/x/runs/a"))');
+    expect(text).not.toContain('(literal "/nonexistent/x")');
+    expect(text).not.toMatch(/allow file-read\* \(subpath "\/nonexistent\/x\/runs"\)/);
+  });
+
   it('wraps nothing when no isolation is asked for, and says so', async () => {
     expect(await sandboxed(['/bin/true'], undefined, [])).toEqual({ argv: ['/bin/true'], report: { kind: 'none', reason: 'the runner asked for no isolation' } });
   });

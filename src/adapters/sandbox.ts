@@ -51,8 +51,26 @@ const quote = (p: string) => `"${p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"
  */
 export function sandboxProfile(o: { denyRead: DeniedPlace[]; allowRead: string[] }): string {
   const lines = ['(version 1)', '(allow default)'];
-  for (const d of o.denyRead) for (const p of spellings(d.path)) lines.push(`(deny file-read* (subpath ${quote(p)}))`);
+  const denied = o.denyRead.flatMap((d) => spellings(d.path));
+  for (const p of denied) lines.push(`(deny file-read* (subpath ${quote(p)}))`);
   for (const a of o.allowRead) for (const p of spellings(a)) lines.push(`(allow file-read* (subpath ${quote(p)}))`);
+  // realpath (node's module loader, every resolver) lstats each folder above
+  // a path; denying that on the folders between a denied root and an allowed
+  // folder makes every script in the allowed folder fail to start. Their own
+  // metadata only: listing them or reading anything else in them stays denied.
+  const within = (p: string, root: string) => {
+    const rel = path.relative(root, p);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  const between = new Set<string>();
+  for (const a of o.allowRead) {
+    for (const p of spellings(a)) {
+      for (let up = path.dirname(p); up !== path.dirname(up); up = path.dirname(up)) {
+        if (denied.some((root) => within(up, root))) between.add(up);
+      }
+    }
+  }
+  for (const p of between) lines.push(`(allow file-read-metadata (literal ${quote(p)}))`);
   return `${lines.join('\n')}\n`;
 }
 
