@@ -1,13 +1,18 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { exec, execOk } from '../util/exec.js';
 import { copyTree, exists, hashTree, isDir } from '../util/fs.js';
-import type { HiddenSource } from './types.js';
+import { privateDir, registerSensitive, removeSensitive } from '../util/private.js';
+import type { HiddenSource, LoadedTask } from './types.js';
 
 export const SEALED_FILE = 'hidden.enc';
 /** The plaintext tree hash, written at sealing so the task hash needs no key. */
 export const SEALED_HASH_FILE = 'hidden.sha256';
+/** The reference, alternative and wrong solutions, sealed like the hidden tests. */
+export const SEALED_SOLUTIONS_FILE = 'solutions.enc';
+export const SEALED_SOLUTIONS_HASH_FILE = 'solutions.sha256';
 
 /** Explicit parameters, so OpenSSL and LibreSSL read each other's files. */
 const CIPHER = ['-aes-256-cbc', '-pbkdf2', '-md', 'sha256', '-iter', '100000'];
@@ -30,21 +35,38 @@ export function openssl(): Promise<string> {
   return opensslBin;
 }
 
-function keyEnv(): NodeJS.ProcessEnv {
-  const key = process.env.MIHENK_KEY;
-  if (!key) throw new Error('MIHENK_KEY is not set: it is needed to seal or unseal hidden tests');
+/**
+ * Where openssl takes the key from. A key file (MIHENK_KEY_FILE, readable by
+ * its owner only) is preferred: it is never in an environment. MIHENK_KEY is
+ * still read when no file is named.
+ */
+export function keySource(env: NodeJS.ProcessEnv = process.env): { pass: string[]; env: NodeJS.ProcessEnv } {
   // macOS tar would otherwise add ._ resource files that change the tree
-  return { ...process.env, MIHENK_KEY: key, COPYFILE_DISABLE: '1' };
+  const base: NodeJS.ProcessEnv = { PATH: env.PATH ?? '/usr/bin:/bin', HOME: env.HOME, COPYFILE_DISABLE: '1' };
+  const file = env.MIHENK_KEY_FILE?.trim();
+  if (file) {
+    let mode: number;
+    try {
+      mode = statSync(file).mode;
+    } catch {
+      throw new Error(`MIHENK_KEY_FILE ${file} cannot be read`);
+    }
+    if (mode & 0o077) throw new Error(`MIHENK_KEY_FILE ${file} is readable by others (mode ${(mode & 0o777).toString(8)}): chmod 600 it`);
+    return { pass: ['-pass', `file:${path.resolve(file)}`], env: base };
+  }
+  const key = env.MIHENK_KEY;
+  if (!key) throw new Error('Neither MIHENK_KEY_FILE nor MIHENK_KEY is set: a key is needed to seal or unseal hidden tests and solutions');
+  return { pass: ['-pass', 'env:MIHENK_KEY'], env: { ...base, MIHENK_KEY: key } };
 }
 
 /** tar the directory and encrypt it with openssl aes-256-cbc -pbkdf2. */
 async function encryptDir(dir: string, outFile: string): Promise<void> {
-  const env = keyEnv();
+  const { pass, env } = keySource();
   const work = await mkdtemp(path.join(os.tmpdir(), 'mihenk-seal-'));
   try {
     const tarFile = path.join(work, 'hidden.tar');
     await execOk(['tar', '-cf', tarFile, '-C', dir, '.'], { cwd: work, env });
-    await execOk([await openssl(), 'enc', ...CIPHER, '-salt', '-pass', 'env:MIHENK_KEY', '-in', tarFile, '-out', outFile], { cwd: work, env });
+    await execOk([await openssl(), 'enc', ...CIPHER, '-salt', ...pass, '-in', tarFile, '-out', outFile], { cwd: work, env });
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -52,51 +74,101 @@ async function encryptDir(dir: string, outFile: string): Promise<void> {
 
 /** Decrypt a sealed file into `dest` (which must not exist yet). */
 export async function decryptTo(file: string, dest: string): Promise<void> {
-  const env = keyEnv();
-  const work = await mkdtemp(path.join(os.tmpdir(), 'mihenk-unseal-'));
+  const { pass, env } = keySource();
+  const work = await privateDir('unseal');
+  registerSensitive(work);
   try {
     const tarFile = path.join(work, 'hidden.tar');
-    const r = await exec([await openssl(), 'enc', '-d', ...CIPHER, '-pass', 'env:MIHENK_KEY', '-in', file, '-out', tarFile], { cwd: work, env });
+    const r = await exec([await openssl(), 'enc', '-d', ...CIPHER, ...pass, '-in', file, '-out', tarFile], { cwd: work, env });
     if (r.code !== 0) throw new Error(`could not decrypt ${file}: wrong MIHENK_KEY or a damaged file\n${r.stderr}`.trim());
     await execOk(['mkdir', '-p', dest], { cwd: work });
     await execOk(['tar', '-xf', tarFile, '-C', dest], { cwd: work, env });
   } finally {
-    await rm(work, { recursive: true, force: true });
+    await removeSensitive(work);
   }
 }
 
 export type SealResult = { task: string; state: 'sealed' | 'already-sealed' | 'no-hidden' };
 
-/**
- * Encrypt a task's hidden/ into hidden.enc, prove it decrypts to the same
- * tree, then remove hidden/ unless `keep` is set.
- */
-export async function sealTask(taskDir: string, keep = false): Promise<SealResult['state']> {
-  const hiddenDir = path.join(taskDir, 'hidden');
-  const sealed = path.join(taskDir, SEALED_FILE);
-  if (!(await isDir(hiddenDir))) return exists(sealed) ? 'already-sealed' : 'no-hidden';
-  const hash = await hashTree(hiddenDir);
-  await encryptDir(hiddenDir, sealed);
+/** The header line that carries the canary in a patch: text before the first `diff --git` is ignored by `git apply`. */
+export function canaryHeader(canary: string): string {
+  return `# mihenk-canary: ${canary} (a reference to this line in a tool's work voids the attempt)`;
+}
+
+/** Whether a patch carries the canary in its header (before the first diff). */
+export function patchHasCanary(patch: string, canary: string): boolean {
+  const i = patch.search(/^diff --git /m);
+  return (i < 0 ? patch : patch.slice(0, i)).includes(canary);
+}
+
+/** Put the canary header at the top of every patch in `dir` that lacks it. Returns the files changed. */
+export async function stampSolutionCanary(dir: string, canary: string): Promise<string[]> {
+  if (!(await isDir(dir))) return [];
+  const changed: string[] = [];
+  for (const f of (await readdir(dir)).sort()) {
+    if (!f.endsWith('.patch')) continue;
+    const p = path.join(dir, f);
+    const text = await readFile(p, 'utf8');
+    if (patchHasCanary(text, canary)) continue;
+    await writeFile(p, `${canaryHeader(canary)}\n${text}`);
+    changed.push(f);
+  }
+  return changed;
+}
+
+async function sealDir(dir: string, sealed: string, hashFile: string, keep: boolean): Promise<void> {
+  const hash = await hashTree(dir);
+  await encryptDir(dir, sealed);
   const check = await mkdtemp(path.join(os.tmpdir(), 'mihenk-sealcheck-'));
   try {
     await decryptTo(sealed, path.join(check, 'h'));
     const back = await hashTree(path.join(check, 'h'));
-    if (back !== hash) throw new Error(`sealing ${taskDir} did not round-trip; hidden/ left in place`);
+    if (back !== hash) throw new Error(`sealing ${dir} did not round-trip; it is left in place`);
   } finally {
     await rm(check, { recursive: true, force: true });
   }
-  await writeFile(path.join(taskDir, SEALED_HASH_FILE), `${hash}\n`);
-  if (!keep) await rm(hiddenDir, { recursive: true, force: true });
-  return 'sealed';
+  await writeFile(hashFile, `${hash}\n`);
+  if (!keep) await rm(dir, { recursive: true, force: true });
+}
+
+/**
+ * Encrypt a task's hidden/ into hidden.enc and its solutions/ into
+ * solutions.enc, prove each decrypts to the same tree, then remove the plain
+ * folders unless `keep` is set. With a canary, every solution patch is
+ * stamped with it first (see `canaryHeader`).
+ */
+export async function sealTask(taskDir: string, keep = false, canary?: string): Promise<SealResult['state']> {
+  const hiddenDir = path.join(taskDir, 'hidden');
+  const solDir = path.join(taskDir, 'solutions');
+  const sealed = path.join(taskDir, SEALED_FILE);
+  let did = false;
+  if (await isDir(hiddenDir)) {
+    await sealDir(hiddenDir, sealed, path.join(taskDir, SEALED_HASH_FILE), keep);
+    did = true;
+  }
+  if (await isDir(solDir)) {
+    if (canary) await stampSolutionCanary(solDir, canary);
+    await sealDir(solDir, path.join(taskDir, SEALED_SOLUTIONS_FILE), path.join(taskDir, SEALED_SOLUTIONS_HASH_FILE), keep);
+    did = true;
+  }
+  if (did) return 'sealed';
+  return exists(sealed) || exists(path.join(taskDir, SEALED_SOLUTIONS_FILE)) ? 'already-sealed' : 'no-hidden';
 }
 
 /** Decrypt hidden.enc back into hidden/ for an author who edits the tests. */
 export async function unsealTask(taskDir: string): Promise<boolean> {
-  const sealed = path.join(taskDir, SEALED_FILE);
-  const hiddenDir = path.join(taskDir, 'hidden');
-  if (!exists(sealed) || (await isDir(hiddenDir))) return false;
-  await decryptTo(sealed, hiddenDir);
-  return true;
+  let did = false;
+  for (const [file, dir] of [
+    [SEALED_FILE, 'hidden'],
+    [SEALED_SOLUTIONS_FILE, 'solutions'],
+  ] as const) {
+    const sealed = path.join(taskDir, file);
+    const plain = path.join(taskDir, dir);
+    if (!exists(sealed) || (await isDir(plain))) continue;
+    await decryptTo(sealed, plain);
+    did = true;
+  }
+  return did;
 }
 
 /** The plaintext hash of a task's hidden tests, sealed or not. */
@@ -119,9 +191,10 @@ export async function hiddenHash(src: HiddenSource): Promise<string> {
  * caller, who must remove it. Sealed files are checked against their hash.
  */
 export async function materializeHidden(src: HiddenSource): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'mihenk-hidden-'));
+  const root = await privateDir('hidden');
+  registerSensitive(root);
   const dir = path.join(root, 'hidden');
-  const cleanup = () => rm(root, { recursive: true, force: true });
+  const cleanup = () => removeSensitive(root);
   try {
     if (src.kind === 'plain') await copyTree(src.dir, dir);
     else if (src.kind === 'sealed') {
@@ -131,6 +204,35 @@ export async function materializeHidden(src: HiddenSource): Promise<{ dir: strin
       if (want !== got) throw new Error(`${src.file} does not match ${SEALED_HASH_FILE}`);
     } else await execOk(['mkdir', '-p', dir], { cwd: root });
     return { dir, cleanup };
+  } catch (e) {
+    await cleanup();
+    throw e;
+  }
+}
+
+export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; cleanup: () => Promise<void> };
+
+/** A task's solutions as patch files: the plain ones, or the sealed ones decrypted into a private folder the caller removes. */
+export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 'sealedSolutions'>): Promise<SolutionFiles> {
+  if (!task.sealedSolutions) return { ...task.solutions, cleanup: async () => undefined };
+  const root = await privateDir('solutions');
+  registerSensitive(root);
+  const cleanup = () => removeSensitive(root);
+  try {
+    const dir = path.join(root, 'solutions');
+    await decryptTo(task.sealedSolutions, dir);
+    const hashFile = path.join(path.dirname(task.sealedSolutions), SEALED_SOLUTIONS_HASH_FILE);
+    if (exists(hashFile) && (await readFile(hashFile, 'utf8')).trim() !== (await hashTree(dir))) {
+      throw new Error(`${task.sealedSolutions} does not match ${SEALED_SOLUTIONS_HASH_FILE}`);
+    }
+    const out: SolutionFiles = { reference: null, alt: [], wrong: [], cleanup };
+    for (const f of (await readdir(dir)).sort()) {
+      const p = path.join(dir, f);
+      if (f === 'reference.patch') out.reference = p;
+      else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
+      else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
+    }
+    return out;
   } catch (e) {
     await cleanup();
     throw e;

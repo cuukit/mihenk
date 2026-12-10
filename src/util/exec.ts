@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { killTree, ProcSet, reapLeftovers } from './procs.js';
 
 export type ExecOptions = {
   cwd: string;
@@ -12,6 +13,12 @@ export type ExecOptions = {
   onStdoutLine?: (line: string) => void;
   /** Keep at most this many bytes of each stream (the tail). */
   maxCapture?: number;
+  /**
+   * Walk the command's process tree every few seconds, so a timeout or an
+   * abort also reaches processes that left its process group, and kill what
+   * it left running when it ends. For tools and for tool-written code.
+   */
+  track?: boolean;
 };
 
 export type ExecResult = {
@@ -24,26 +31,11 @@ export type ExecResult = {
   /** Spawning failed (command not found and the like). */
   spawnError?: string;
   ms: number;
+  /** With `track`: processes still running when the command ended, which were killed. */
+  leftovers?: number[];
 };
 
 const DEFAULT_CAPTURE = 4 * 1024 * 1024;
-
-/** Kill a process group started with `detached: true`, then make sure. */
-function killTree(pid: number): void {
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
-    // already gone
-  }
-  const hard = setTimeout(() => {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      // already gone
-    }
-  }, 5_000);
-  hard.unref();
-}
 
 function tail(chunks: string, max: number): string {
   return chunks.length > max ? chunks.slice(chunks.length - max) : chunks;
@@ -82,23 +74,31 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
       resolve({ code: null, signal: null, stdout, stderr, timedOut, aborted, spawnError: (err as Error).message, ms: 0 });
       return;
     }
+    const tracked = new ProcSet();
+    const poll = opts.track && child.pid ? setInterval(() => tracked.snapshot(child.pid!), 2_000) : undefined;
+    poll?.unref();
     const finish = (r: Omit<ExecResult, 'stdout' | 'stderr' | 'timedOut' | 'aborted' | 'ms'>) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (poll) clearInterval(poll);
+      if (opts.track && child.pid) {
+        const left = reapLeftovers(child.pid, tracked);
+        if (left.length) r = { ...r, leftovers: left };
+      }
       opts.signal?.removeEventListener('abort', onAbort);
       if (lineBuf && opts.onStdoutLine) opts.onStdoutLine(lineBuf);
       resolve({ ...r, stdout, stderr, timedOut, aborted, ms: Date.now() - started });
     };
     const onAbort = () => {
       aborted = true;
-      if (child.pid) killTree(child.pid);
+      if (child.pid) killTree(child.pid, tracked);
     };
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     const timer = opts.timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          if (child.pid) killTree(child.pid);
+          if (child.pid) killTree(child.pid, tracked);
         }, opts.timeoutMs)
       : undefined;
     child.stdout!.setEncoding('utf8');

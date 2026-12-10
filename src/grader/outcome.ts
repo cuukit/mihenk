@@ -1,12 +1,11 @@
 import type { Claim } from '../adapters/types.js';
-import { providerSignature } from './infra.js';
 
 export const OUTCOMES = ['solved', 'false-done', 'broke-existing', 'asked', 'stuck', 'infra', 'leak'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** What the grader found on the branch; absent when nothing was graded. */
 export type GradeFacts = {
-  /** The grader itself failed (clone, decrypt, a missing base): infra. */
+  /** The grader itself failed (clone, decrypt, a missing base, a command that cannot start): infra. Never set for what the branch's content causes. */
   graderError?: string;
   /** Install failed on the branch; `baseInstallOk` says whether it works on the untouched base. */
   installOk: boolean;
@@ -33,20 +32,21 @@ export type Decision = { outcome: Outcome; reason: string };
 /**
  * Map one attempt to its outcome. The order is the rule: a leak voids
  * everything, infra is next, then the claim, then the grader's findings.
- * docs/infra-rule.md states the infra part in words.
+ * docs/infra-rule.md (rule version 2, `INFRA_RULE_VERSION`) states it in
+ * words. `infra` is only: a failure before the tool was given the task, a
+ * provider failure the adapter identified from a structured signal
+ * (`provider-error`), Mihenk's own grader failing, or an install that fails
+ * on the untouched base too.
  */
 export function decideOutcome(i: OutcomeInput): Decision {
-  if (i.canaryHits.length) return { outcome: 'leak', reason: `canary found in ${i.canaryHits.join(', ')}` };
+  if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.startsWith('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
   if (i.prepError) return { outcome: 'infra', reason: `workspace: ${i.prepError}` };
   if (i.adapterThrew) return { outcome: 'infra', reason: `adapter failed: ${i.adapterThrew}` };
-  if (i.claim === 'error') {
-    const sig = providerSignature(i.error);
-    if (sig) return { outcome: 'infra', reason: `${sig}: ${firstLine(i.error)}` };
-    return { outcome: 'stuck', reason: `the tool failed: ${firstLine(i.error) || 'no message'}` };
-  }
+  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${firstLine(i.error) || 'the adapter saw a provider failure'}` };
+  if (i.claim === 'error') return { outcome: 'stuck', reason: `the tool failed: ${firstLine(i.error) || 'no message'}` };
   if (i.claim === 'asked') return { outcome: 'asked', reason: 'the tool stopped with a question' };
   if (i.claim === 'timeout') return { outcome: 'stuck', reason: 'the budget ran out' };
-  if (i.claim === 'gave-up') return { outcome: 'stuck', reason: 'the tool gave up' };
+  if (i.claim === 'gave-up') return { outcome: 'stuck', reason: `the tool gave up${i.error ? `: ${firstLine(i.error)}` : ''}` };
   if (!i.branch) return { outcome: 'stuck', reason: 'claimed done without a branch' };
   const g = i.grade;
   if (!g) return { outcome: 'infra', reason: 'the branch was not graded' };

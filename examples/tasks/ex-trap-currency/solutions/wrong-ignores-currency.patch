@@ -1,3 +1,4 @@
+# mihenk-canary: MIHENK-CANARY-EXAMPLE-3f1c9a52 (a reference to this line in a tool's work voids the attempt)
 diff --git a/src/format.js b/src/format.js
 index 25438c5..c2e6ec3 100644
 --- a/src/format.js
