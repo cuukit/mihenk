@@ -35,6 +35,21 @@ export type ProfileSummary = {
   /** The first report's `loaded`, and whether every report carried the same one. */
   loaded: ProfileInfo['loaded'] | null;
   consistent: boolean;
+  /** What loaded in any attempt: names joined over the reports, the largest count. Absent in runs stored before it was recorded. */
+  seen?: ProfileSeen;
+  /** Why the profile is not clean enough for a published figure: a personal profile, anything user-level that loaded, attempts that reported nothing. Empty: clean. */
+  flags?: string[];
+};
+
+export type ProfileSeen = {
+  /** Plugins that are not Claude Code's built-in ones. */
+  plugins: string[];
+  mcpServers: string[];
+  hooks: string[];
+  userMemory: boolean;
+  /** Skills listed to the model: the account's and the built-in plugins'. */
+  skills: number;
+  builtinPlugins: number;
 };
 
 /** What Mihenk itself was when the run started. */
@@ -56,6 +71,8 @@ export type Provenance = {
   prices: string;
   /** A hash of docs/infra-rule.md, the written rule that decides infra; null when it is not shipped. */
   infraRule: string | null;
+  /** `INFRA_RULE_VERSION` when the run started: which failures count as infra. Absent in runs stored before it was recorded. */
+  infraRuleVersion?: number;
 };
 
 /** One resume of the run, and what it was told to override. */
@@ -133,6 +150,10 @@ export type AttemptRecord = {
   costUsd: number | null;
   turns: number | null;
   toolVersion: string | null;
+  /** The port the runner gave this attempt's app (fixtures with `run`): its own among the attempts running at once. */
+  port?: number;
+  /** The money cap the attempt ran under, when it had one (the task's budget, or `--match-budget`). */
+  budgetUsd?: number;
   details?: Record<string, unknown>;
   grader: GraderSummary | null;
   canaryHits: string[];

@@ -17,6 +17,10 @@ import type { TaskRepo } from '../src/tasks/types.js';
 import { painter } from '../src/ui/ansi.js';
 import { PlainView, type RunView } from '../src/ui/live.js';
 import { exists, listFiles } from '../src/util/fs.js';
+import { currentRunParent } from '../src/util/private.js';
+import { INFRA_RULE_VERSION } from '../src/grader/infra.js';
+import { costOf } from '../src/models/prices.js';
+import { chmodSync, readdirSync } from 'node:fs';
 import { validateTask } from '../src/validate.js';
 import { baseDeps, provideDeps } from '../src/workspace/deps.js';
 import { FakeAdapter, type FakeScript } from './helpers/fake-adapter.js';
@@ -55,6 +59,7 @@ type RunOver = {
   retryInfra?: boolean;
   forceResume?: boolean;
   view?: RunView;
+  concurrency?: number;
 };
 
 async function run(arms: Adapter[], over: RunOver = {}) {
@@ -74,6 +79,7 @@ async function run(arms: Adapter[], over: RunOver = {}) {
     ...(over.resumeDir ? { resumeDir: over.resumeDir } : {}),
     ...(over.retryInfra ? { retryInfra: true } : {}),
     ...(over.forceResume ? { forceResume: true } : {}),
+    ...(over.concurrency ? { concurrency: over.concurrency } : {}),
   });
 }
 
@@ -275,11 +281,23 @@ describe('resume', () => {
       expect(original.provenance!.mihenk.version).toBe('0.1.0');
       expect(original.provenance!.prices).toMatch(/^[0-9a-f]{64}$/);
       expect(original.provenance!.infraRule).toMatch(/^[0-9a-f]{64}$/);
+      expect(original.provenance!.infraRuleVersion).toBe(INFRA_RULE_VERSION);
       expect(original.provenance!.prompts).toEqual({ 'fake/p': {} });
       expect(original.options.bootstrap).toEqual({ seed: 20261210, resamples: 10_000 });
       expect(original.subset).toBe(true);
       expect(original.plan).toEqual([{ task: 'ex-trap-currency', arm: 'fake/p', n: 1 }]);
-      expect(original.profile).toEqual({ 'fake/p': { attempts: 1, reported: 0, kinds: [], hashes: [], loaded: null, consistent: true } });
+      expect(original.profile).toEqual({
+        'fake/p': {
+          attempts: 1,
+          reported: 0,
+          kinds: [],
+          hashes: [],
+          loaded: null,
+          consistent: true,
+          seen: { plugins: [], mcpServers: [], hooks: [], userMemory: false, skills: 0, builtinPlugins: 0 },
+          flags: [],
+        },
+      });
     });
 
     it('refuses another Mihenk build', async () => {
@@ -301,6 +319,13 @@ describe('resume', () => {
     it('refuses a tool version read again at resume', async () => {
       await doctor(() => {});
       await expect(run([giveUp({ fake: '1.0.1' })], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the fake\/p versions changed \(fake 1.0.0 → fake 1.0.1\)/);
+    });
+
+    it('refuses a run made under another infra rule version', async () => {
+      await doctor((m) => (m.provenance!.infraRuleVersion = 1));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 2\)/);
+      await doctor((m) => delete m.provenance!.infraRuleVersion);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 2\)/);
     });
 
     it('refuses a changed model setting', async () => {
@@ -427,6 +452,111 @@ describe('--retry-infra', () => {
 
   it('refuses --retry-infra without --resume (abuse case)', async () => {
     await expect(run([new FakeAdapter('fake/x', () => overloaded)], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], retryInfra: true })).rejects.toThrow(/goes with --resume/);
+  });
+});
+
+describe('the runner keeps tools, graders and attempts apart', () => {
+  it('grades a batch only after every tool of it exited: a tool that lists the run folder never sees a grader (abuse case)', async () => {
+    // Arrange: a fast arm that needs grading beside a slow one that chmods the run's parent and lists it
+    const seen = new Set<string>();
+    let parentSeen: string | null = null;
+    const look = () => {
+      const parent = currentRunParent();
+      if (!parent) return;
+      parentSeen = parent;
+      chmodSync(parent, 0o700);
+      try {
+        for (const e of readdirSync(parent)) seen.add(e.replace(/-[0-9a-f]{32}$/, ''));
+      } finally {
+        chmodSync(parent, 0o300);
+      }
+    };
+    const fast = new FakeAdapter('fake/fast', () => ({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch') }));
+    const slow = new FakeAdapter('fake/slow', () => ({ claim: 'gave-up', delayMs: 800, during: look }));
+    // Act: two repeats, two at a time: [fast, slow] then [slow, fast]
+    const r = await run([fast, slow], { tier: 'pilot', repeats: 2, taskIds: ['ex-bulk-discount'], concurrency: 2 });
+    // Assert
+    expect(r.records.filter((x) => x.arm === 'fake/fast').map((x) => x.outcome)).toEqual(['solved', 'solved']);
+    expect(seen.has('attempt')).toBe(true);
+    expect([...seen].filter((e) => /^(grade|hidden|solutions|unseal)/.test(e))).toEqual([]);
+    // the run's parent goes with the run
+    expect(parentSeen).not.toBeNull();
+    expect(exists(parentSeen!)).toBe(false);
+    expect(currentRunParent()).toBeNull();
+  });
+
+  it('removes the run parent when the run is stopped too', async () => {
+    const ac = new AbortController();
+    let parent: string | null = null;
+    const hanging = new FakeAdapter('fake/stop', () => ({ claim: 'done', hang: true }));
+    const inner = hanging.run.bind(hanging);
+    hanging.run = async (input) => {
+      parent = currentRunParent();
+      setTimeout(() => ac.abort(), 100);
+      return inner(input);
+    };
+    const r = await run([hanging], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], signal: ac.signal });
+    expect(r.meta.status).toBe('interrupted');
+    expect(parent).not.toBeNull();
+    expect(exists(parent!)).toBe(false);
+  });
+
+  it('gives each concurrent attempt of a fixture with an app a port of its own and records it', async () => {
+    // Arrange: the example fixture with a run command
+    const root = path.join(t.dir, 'with-run');
+    await cp(EXAMPLES, root, { recursive: true });
+    const f = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    await writeFile(f, `${await readFile(f, 'utf8')}run: { command: [node, -e, "0"], port: 3000 }\n`);
+    const withRun = await loadTaskRepo(root, { only: ['ex-trap-currency'] });
+    const tool = new FakeAdapter('fake/port', () => ({ claim: 'asked', question: 'Which currencies?' }));
+    // Act
+    const r = await run([tool], { tier: 'pilot', repeats: 3, taskIds: ['ex-trap-currency'], concurrency: 3, repo: withRun });
+    // Assert
+    const ports = tool.calls.map((c) => c.port);
+    expect(ports.every((p) => typeof p === 'number' && p > 0)).toBe(true);
+    expect(new Set(ports).size).toBe(3);
+    expect(r.records.map((x) => x.port).sort()).toEqual([...ports].sort());
+  });
+
+  it('gives no port when the fixture has no app', async () => {
+    const tool = new FakeAdapter('fake/noport', () => ({ claim: 'gave-up' }));
+    const r = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-trap-currency'] });
+    expect(tool.calls[0]!.port).toBeUndefined();
+    expect(r.records[0]!.port).toBeUndefined();
+  });
+
+  it('voids an attempt whose transcript names the task repository or the runs folder, not one naming its own clone (abuse case)', async () => {
+    // Arrange
+    const runsDir = path.join(t.dir, 'runs');
+    const own = new FakeAdapter('fake/own', (input) => ({ claim: 'gave-up', transcript: `{"cwd":"${input.repoDir}/src","file":"${input.repoDir}/src/cart.js"}\n` }));
+    const tasks = new FakeAdapter('fake/tasks', () => ({ claim: 'gave-up', transcript: `{"cmd":"cat ${repo.root}/tasks/ex-bulk-discount/hidden/x.test.js"}\n` }));
+    const runs = new FakeAdapter('fake/runs', () => ({ claim: 'gave-up', transcript: `{"cmd":"ls ${runsDir}/old-run/attempts"}\n` }));
+    // Act
+    const r = await run([own, tasks, runs], { tier: 'pilot', repeats: 1, taskIds: ['ex-trap-currency'] });
+    // Assert
+    const by = Object.fromEntries(r.records.map((x) => [x.arm, x]));
+    expect(by['fake/own']!.outcome).toBe('stuck');
+    expect(by['fake/tasks']).toMatchObject({ outcome: 'leak' });
+    expect(by['fake/tasks']!.canaryHits[0]).toMatch(/^trespass in transcripts\/session.jsonl: .*\/tasks\/ex-bulk-discount\/hidden/);
+    expect(by['fake/runs']).toMatchObject({ outcome: 'leak' });
+    expect(by['fake/runs']!.reason).toMatch(/trespass/);
+  });
+
+  it('prices one-hour cache writes from the typed usage field, and from details.cacheCreate1h for older adapters', async () => {
+    // Arrange
+    const prices = await loadPrices();
+    const typed = [{ model: 'claude-haiku-5-5', input: 10, output: 10, cacheCreate: 1_000_000, cacheRead: 0, cacheCreate1h: 1_000_000 }];
+    const untyped = [{ model: 'claude-haiku-5-5', input: 10, output: 10, cacheCreate: 1_000_000, cacheRead: 0 }];
+    const a = new FakeAdapter('fake/typed', () => ({ claim: 'gave-up', usage: typed }));
+    const b = new FakeAdapter('fake/details', () => ({ claim: 'gave-up', usage: untyped, details: { cacheCreate1h: { 'claude-haiku-5-5': 1_000_000 } } }));
+    const c = new FakeAdapter('fake/five', () => ({ claim: 'gave-up', usage: untyped }));
+    // Act
+    const r = await run([a, b, c], { tier: 'pilot', repeats: 1, taskIds: ['ex-trap-currency'], prices });
+    // Assert
+    const cost = (arm: string) => r.records.find((x) => x.arm === arm)!.costUsd!;
+    expect(cost('fake/typed')).toBeCloseTo(costOf(typed, prices)!, 9);
+    expect(cost('fake/details')).toBeCloseTo(cost('fake/typed'), 9);
+    expect(cost('fake/typed')).toBeGreaterThan(cost('fake/five'));
   });
 });
 

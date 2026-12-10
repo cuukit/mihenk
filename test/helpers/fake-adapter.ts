@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Adapter, AttemptInput, AttemptResult, Claim } from '../../src/adapters/types.js';
+import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../../src/adapters/types.js';
 import { git, gitTry } from '../../src/util/git.js';
 
 /** What the fake tool does on one attempt. */
@@ -18,6 +18,11 @@ export type FakeScript = {
   throws?: string;
   /** Wait for the abort signal before returning. */
   hang?: boolean;
+  /** Work this long before returning; `during` runs meanwhile, every 50 ms. */
+  delayMs?: number;
+  during?: () => void;
+  usage?: ModelUsage[];
+  details?: Record<string, unknown>;
 };
 
 /**
@@ -45,6 +50,13 @@ export class FakeAdapter implements Adapter {
     if (s.hang) {
       await new Promise<void>((res) => input.signal.addEventListener('abort', () => res(), { once: true }));
     }
+    if (s.delayMs) {
+      const until = Date.now() + s.delayMs;
+      while (Date.now() < until) {
+        s.during?.();
+        await new Promise((res) => setTimeout(res, 50));
+      }
+    }
     if (s.throws) throw new Error(s.throws);
     let branch: string | null = null;
     if (s.patch) {
@@ -60,10 +72,10 @@ export class FakeAdapter implements Adapter {
       claim: s.claim,
       branch,
       where: s.where ?? 'clone',
-      usage: [{ model: 'claude-haiku-5-5', input: 1000, output: 200, cacheCreate: 0, cacheRead: 0 }],
+      usage: s.usage ?? [{ model: 'claude-haiku-5-5', input: 1000, output: 200, cacheCreate: 0, cacheRead: 0 }],
       turns: 3,
       toolVersion: 'fake 1.0.0',
-      details: { rounds: 1 },
+      details: s.details ?? { rounds: 1 },
       ...(s.error ? { error: s.error } : {}),
       ...(s.question ? { question: s.question } : {}),
     };

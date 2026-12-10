@@ -3,14 +3,16 @@ import { cp, mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
+import { freePort } from '../adapters/lonca/proc.js';
 import type { Adapter, AttemptResult } from '../adapters/types.js';
 import { findCanary } from '../grader/canary.js';
-import { gradeBranch, type GradeResult } from '../grader/grade.js';
+import { gradeDeferred, type GradeInput, type GradeResult } from '../grader/grade.js';
+import { INFRA_RULE_VERSION } from '../grader/infra.js';
 import { decideOutcome } from '../grader/outcome.js';
-import { MAX_INFRA_RETRIES, oneHourOf, profileSummary } from '../figures/index.js';
+import { MAX_INFRA_RETRIES, profileSummary } from '../figures/index.js';
 import { integrityNext } from '../figures/integrity.js';
 import { DEFAULT_RESAMPLES, DEFAULT_SEED } from '../figures/stats.js';
-import { costOf, type PriceTable } from '../models/prices.js';
+import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
 import { openssl } from '../tasks/seal.js';
 import type { LoadedTask, TaskRepo, TaskSet } from '../tasks/types.js';
@@ -18,7 +20,9 @@ import type { RunView } from '../ui/live.js';
 import { exec } from '../util/exec.js';
 import { exists, isDir, listFiles, readJson, sha256, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
-import { InfraError, prepareWorkspace } from '../workspace/prepare.js';
+import { removeRunParent, toolStarted } from '../util/private.js';
+import { cacheRoot } from '../workspace/deps.js';
+import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
 import type { AttemptRecord, MihenkBuild, PlannedAttempt, Provenance, RunMeta, TaskMeta, Tier } from './types.js';
@@ -35,6 +39,10 @@ export type RunContext = {
   prices: PriceTable;
   view: RunView;
   signal: AbortSignal;
+  /** Where runs are stored: a place no tool may name. */
+  runsDir: string;
+  /** Per arm, the money cap per complexity tier that `--match-budget` set; absent: the task's own budget. */
+  budgetCaps?: Record<string, Partial<Record<string, number | null>>>;
 };
 
 function newRunId(): string {
@@ -108,6 +116,7 @@ export async function provenance(arms: string[], prices: PriceTable): Promise<Pr
     prompts: await promptHashes(arms),
     prices: sha256(JSON.stringify(stable(prices))),
     infraRule: exists(rule) ? sha256(await readFile(rule)) : null,
+    infraRuleVersion: INFRA_RULE_VERSION,
   };
 }
 
@@ -156,6 +165,10 @@ export function resumeDifferences(meta: RunMeta, now: { fingerprint: string; set
       }
     }
     if (was.prices !== now.provenance.prices) out.push('the price table changed');
+    // the rule decides which failures are infra; two versions in one run would count them two ways
+    if (was.infraRuleVersion !== now.provenance.infraRuleVersion) {
+      out.push(`the infra rule changed (version ${was.infraRuleVersion ?? 'not recorded'} → ${now.provenance.infraRuleVersion ?? 'not recorded'})`);
+    }
   }
   const v = meta.versions;
   for (const k of ['node', 'git', 'openssl'] as const) if (v[k] !== now.versions[k]) out.push(`${k} changed (${v[k]} → ${now.versions[k]})`);
@@ -176,132 +189,179 @@ async function branchExists(dir: string, branch: string): Promise<boolean> {
   return (await gitTry(dir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`])).code === 0;
 }
 
-/** One try of one attempt, written to `dir`. */
-async function oneTry(
-  ctx: RunContext,
-  a: PlannedAttempt,
-  task: LoadedTask,
-  dir: string,
-  infraRetries: number,
-  infraTries: NonNullable<AttemptRecord['infraTries']>,
-): Promise<AttemptRecord> {
-  const startedAt = new Date();
-  await mkdir(dir, { recursive: true });
-  let graderLog = '';
-  let prepError: string | undefined;
-  let adapterThrew: string | undefined;
-  let result: AttemptResult | undefined;
-  let grade: GradeResult | undefined;
-  let diff = '';
-  let branch: string | null = null;
-  let canaryHits: string[] = [];
-  const transcripts = path.join(dir, 'transcripts');
+/** One try of one attempt, up to the moment its tool stopped: what the grader and the record need. */
+type ToolTry = {
+  a: PlannedAttempt;
+  task: LoadedTask;
+  dir: string;
+  infraRetries: number;
+  infraTries: NonNullable<AttemptRecord['infraTries']>;
+  startedAt: Date;
+  graderLog: string;
+  prepError?: string;
+  adapterThrew?: string;
+  result?: AttemptResult;
+  diff: string;
+  branch: string | null;
+  canaryHits: string[];
+  /** A tool that returned before the run was stopped did its work: it is graded and kept, not redone. */
+  resultBeforeStop: boolean;
+  ws?: Workspace;
+  port?: number;
+  budget: { minutes: number; usd?: number };
+};
 
-  let ws: Awaited<ReturnType<typeof prepareWorkspace>> | undefined;
+/** The money cap `--match-budget` gives this arm on this task's complexity tier, else the task's own budget. */
+export function budgetFor(ctx: Pick<RunContext, 'budgetCaps'>, arm: string, task: LoadedTask): { minutes: number; usd?: number } {
+  const own = task.spec.budget;
+  const caps = ctx.budgetCaps?.[arm];
+  if (!caps) return own;
+  const cap = caps[task.spec.tags.complexity];
+  const { usd: _usd, ...rest } = own;
+  return cap === null || cap === undefined ? rest : { ...rest, usd: cap };
+}
+
+/**
+ * The tool's part of one try: a fresh workspace, the adapter, the branch and
+ * its diff, the canary and trespass scan. Nothing is graded here: the grader
+ * runs only once every tool of the batch has exited (see `runBatches`). The
+ * workspace is kept for the grader; `finishTry` removes it.
+ */
+async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<ToolTry> {
+  const a = j.a;
+  const t: ToolTry = {
+    a,
+    task,
+    dir: j.dir,
+    infraRetries: j.infraRetries,
+    infraTries: j.infraTries,
+    startedAt: new Date(),
+    graderLog: '',
+    diff: '',
+    branch: null,
+    canaryHits: [],
+    resultBeforeStop: false,
+    ...(j.port !== undefined ? { port: j.port } : {}),
+    budget: budgetFor(ctx, a.arm, task),
+  };
+  await mkdir(t.dir, { recursive: true });
+  const transcripts = path.join(t.dir, 'transcripts');
   ctx.view.progress(a, { stage: 'prepare' });
   try {
-    ws = await prepareWorkspace(task.fixture, ctx.signal);
+    t.ws = await prepareWorkspace(task.fixture, ctx.signal);
   } catch (e) {
-    prepError = (e as Error).message;
-    graderLog += `== workspace preparation failed\n${prepError}\n${e instanceof InfraError ? e.log : ''}\n`;
+    t.prepError = (e as Error).message;
+    t.graderLog += `== workspace preparation failed\n${t.prepError}\n${e instanceof InfraError ? e.log : ''}\n`;
+    return t;
   }
+  const ws = t.ws;
   let hardStopped = false;
-  // a tool that returned before the run was stopped did its work: it is graded and kept, not redone
-  let resultBeforeStop = false;
   try {
-    if (ws) {
-      graderLog += `== workspace: base ${ws.baseSha}${ws.installCached ? ', dependencies from cache' : ''}\n${ws.installLog}`;
-      const adapter = ctx.adapters.get(a.arm);
-      if (!adapter) throw new Error(`no adapter for arm ${a.arm}`);
-      const budget = task.spec.budget;
-      const ac = new AbortController();
-      const onRunAbort = () => ac.abort();
-      ctx.signal.addEventListener('abort', onRunAbort, { once: true });
-      const hard = setTimeout(() => {
-        hardStopped = true;
-        ac.abort();
-      }, budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
-      try {
-        result = await adapter.run({
-          attemptDir: ws.attemptDir,
-          repoDir: ws.repoDir,
-          remoteDir: ws.remoteDir,
-          baseSha: ws.baseSha,
-          issue: { key: a.task, title: task.spec.title, markdown: task.issue },
-          fixture: task.fixture.spec,
-          models: ctx.setting,
-          budget,
-          signal: ac.signal,
-          onProgress: (ev) => ctx.view.progress(a, ev),
-        });
-        resultBeforeStop = !ctx.signal.aborted;
-      } catch (e) {
-        adapterThrew = (e as Error).message;
-      } finally {
-        clearTimeout(hard);
-        ctx.signal.removeEventListener('abort', onRunAbort);
-      }
-      if (result && hardStopped) result = { ...result, claim: 'timeout' };
-      if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
+    t.graderLog += `== workspace: base ${ws.baseSha}${ws.installCached ? ', dependencies from cache' : ''}\n${ws.installLog}`;
+    const adapter = ctx.adapters.get(a.arm);
+    if (!adapter) throw new Error(`no adapter for arm ${a.arm}`);
+    const ac = new AbortController();
+    const onRunAbort = () => ac.abort();
+    ctx.signal.addEventListener('abort', onRunAbort, { once: true });
+    const hard = setTimeout(() => {
+      hardStopped = true;
+      ac.abort();
+    }, t.budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
+    // marked here as well as in the adapters: the grader never starts while this tool works, whatever the adapter does
+    const release = toolStarted();
+    try {
+      t.result = await adapter.run({
+        attemptDir: ws.attemptDir,
+        repoDir: ws.repoDir,
+        remoteDir: ws.remoteDir,
+        baseSha: ws.baseSha,
+        issue: { key: a.task, title: task.spec.title, markdown: task.issue },
+        fixture: task.fixture.spec,
+        models: ctx.setting,
+        budget: t.budget,
+        ...(t.port !== undefined ? { port: t.port } : {}),
+        signal: ac.signal,
+        onProgress: (ev) => ctx.view.progress(a, ev),
+      });
+      t.resultBeforeStop = !ctx.signal.aborted;
+    } catch (e) {
+      t.adapterThrew = (e as Error).message;
+    } finally {
+      release();
+      clearTimeout(hard);
+      ctx.signal.removeEventListener('abort', onRunAbort);
+    }
+    if (t.result && hardStopped) t.result = { ...t.result, claim: 'timeout' };
+    if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
 
-      if (result?.branch) {
-        const source = result.where === 'remote' ? ws.remoteDir : ws.repoDir;
-        if (await branchExists(source, result.branch)) {
-          branch = result.branch;
-          diff = (await gitTry(source, ['diff', '--binary', ws.baseSha, branch])).stdout;
-        } else {
-          graderLog += `== the reported branch ${result.branch} does not exist in the ${result.where}\n`;
-        }
-      }
-      canaryHits = await findCanary(ctx.repo.canary, diff, transcripts);
-      if (result?.claim === 'done' && branch && !canaryHits.length && resultBeforeStop) {
-        ctx.view.progress(a, { stage: 'grade' });
-        // the stop does not reach the grader of a result that came before it
-        grade = await gradeBranch({ task, sourceDir: result.where === 'remote' ? ws.remoteDir : ws.repoDir, branch, baseSha: ws.baseSha, signal: new AbortController().signal });
-        graderLog += grade.log;
+    const result = t.result;
+    if (result?.branch) {
+      const source = result.where === 'remote' ? ws.remoteDir : ws.repoDir;
+      if (await branchExists(source, result.branch)) {
+        t.branch = result.branch;
+        t.diff = (await gitTry(source, ['diff', '--binary', ws.baseSha, t.branch])).stdout;
+      } else {
+        t.graderLog += `== the reported branch ${result.branch} does not exist in the ${result.where}\n`;
       }
     }
+    // the attempt's own folder is exempt; every other place Mihenk keeps is not the tool's business
+    t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, {
+      own: [ws.root],
+      extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
+    });
   } catch (e) {
-    adapterThrew ??= `mihenk: ${(e as Error).message}`;
-  } finally {
-    await ws?.cleanup();
+    t.adapterThrew ??= `mihenk: ${(e as Error).message}`;
   }
+  return t;
+}
 
+function gradeJob(t: ToolTry): GradeInput | null {
+  if (!t.ws || !t.branch || !t.resultBeforeStop || t.canaryHits.length || t.result?.claim !== 'done') return null;
+  // the stop does not reach the grader of a result that came before it
+  return { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
+}
+
+/** The outcome and the record of a try, written to its folder; the workspace goes. */
+async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undefined): Promise<AttemptRecord> {
+  await t.ws?.cleanup();
+  const { a, result } = t;
+  const graderLog = t.graderLog + (grade?.log ?? '');
   const decision = decideOutcome({
-    prepError,
-    adapterThrew,
+    prepError: t.prepError,
+    adapterThrew: t.adapterThrew,
     claim: result?.claim,
     error: result?.error,
-    branch,
-    canaryHits,
+    branch: t.branch,
+    canaryHits: t.canaryHits,
     grade: grade
       ? { graderError: grade.graderError, installOk: grade.installOk, baseInstallOk: grade.baseInstallOk, existingPassed: grade.existingPassed, hiddenPassed: grade.hiddenPassed }
       : undefined,
   });
   const usage = result?.usage ?? [];
   const endedAt = new Date();
-  const stopped = ctx.signal.aborted && !resultBeforeStop;
-  // one-hour cache writes: a typed field on the usage entry when the adapter sets one, else details.cacheCreate1h
-  const oneHour = Object.fromEntries(usage.map((u) => [u.model, oneHourOf(u, result?.details)]));
+  const stopped = ctx.signal.aborted && !t.resultBeforeStop;
   const rec: AttemptRecord = {
     schema: 1,
     task: a.task,
     arm: a.arm,
     n: a.n,
     ...(a.retryOf ? { retryOf: a.retryOf } : {}),
-    taskHash: task.hash,
+    taskHash: t.task.hash,
     status: stopped ? 'aborted' : 'finished',
     outcome: stopped ? null : decision.outcome,
     reason: stopped ? 'the run was interrupted' : decision.reason,
     claim: result?.claim ?? null,
-    ...(result?.error ? { error: result.error } : adapterThrew ? { error: adapterThrew } : {}),
+    ...(result?.error ? { error: result.error } : t.adapterThrew ? { error: t.adapterThrew } : {}),
     ...(result?.question ? { question: result.question } : {}),
-    branch,
+    branch: t.branch,
     where: result?.where ?? null,
     usage,
-    costUsd: costOf(usage, ctx.prices, oneHour),
+    // the typed one-hour cache writes on each usage entry win; details.cacheCreate1h is the older fallback
+    costUsd: costOf(usage, ctx.prices, oneHourWrites(result?.details)),
     turns: result?.turns ?? null,
     toolVersion: result?.toolVersion ?? null,
+    ...(t.port !== undefined ? { port: t.port } : {}),
+    ...(t.budget.usd !== undefined ? { budgetUsd: t.budget.usd } : {}),
     ...(result?.details ? { details: result.details } : {}),
     grader: grade
       ? {
@@ -314,18 +374,19 @@ async function oneTry(
           ...(grade.graderError ? { graderError: grade.graderError } : {}),
         }
       : null,
-    canaryHits,
-    infraRetries,
-    ...(infraTries.length ? { infraTries } : {}),
-    startedAt: startedAt.toISOString(),
+    canaryHits: t.canaryHits,
+    infraRetries: t.infraRetries,
+    ...(t.infraTries.length ? { infraTries: t.infraTries } : {}),
+    startedAt: t.startedAt.toISOString(),
     endedAt: endedAt.toISOString(),
-    wallMs: endedAt.getTime() - startedAt.getTime(),
+    wallMs: endedAt.getTime() - t.startedAt.getTime(),
   };
-  await writeFile(path.join(dir, 'diff.patch'), diff);
-  await writeFile(path.join(dir, 'grader.log'), graderLog);
+  const transcripts = path.join(t.dir, 'transcripts');
+  await writeFile(path.join(t.dir, 'diff.patch'), t.diff);
+  await writeFile(path.join(t.dir, 'grader.log'), graderLog);
   await mkdir(transcripts, { recursive: true });
   // written last and atomically: a run stopped mid-write leaves no torn attempt.json
-  await writeJsonAtomic(path.join(dir, 'attempt.json'), rec);
+  await writeJsonAtomic(path.join(t.dir, 'attempt.json'), rec);
   return rec;
 }
 
@@ -338,28 +399,80 @@ async function keepTry(dir: string): Promise<void> {
   for (const e of await readdir(dir)) if (!e.startsWith('infra-try-')) await rename(path.join(dir, e), path.join(keep, e));
 }
 
+const triesOf = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd }];
+
 /**
- * One attempt. An infra outcome is retried once, fresh; the first try is kept
- * under infra-try-1/ and the attempt's own files are the retry's.
- *
- * With `prior` (an infra attempt `--retry-infra` re-runs), the earlier try is
- * kept the same way and exactly one more try is made. An attempt is never
- * retried more than MAX_INFRA_RETRIES times in all.
+ * One try waiting to run. A first try whose outcome is infra is retried once,
+ * fresh: the first try is kept under infra-try-1/ and the attempt's own files
+ * are the retry's. A try made for `--retry-infra` (with an earlier infra
+ * record) is exactly one more try, never retried again in the same run.
  */
-export async function executeAttempt(ctx: RunContext, a: PlannedAttempt, dir: string, prior?: AttemptRecord): Promise<AttemptRecord> {
-  const task = ctx.repo.tasks.get(a.task);
-  if (!task) throw new Error(`task ${a.task} is not loaded`);
-  const tries = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd }];
-  if (prior) {
-    if (prior.infraRetries >= MAX_INFRA_RETRIES) return prior;
-    await keepTry(dir);
-    return oneTry(ctx, a, task, dir, prior.infraRetries + 1, tries(prior));
+type Job = {
+  a: PlannedAttempt;
+  dir: string;
+  infraRetries: number;
+  infraTries: NonNullable<AttemptRecord['infraTries']>;
+  retryOnInfra: boolean;
+  /** The earlier record of an attempt `--retry-infra` re-runs: its files are kept before the new try. */
+  prior?: AttemptRecord;
+  /** A retry in this run: the view already shows the attempt. */
+  isRetry?: boolean;
+  port?: number;
+};
+
+export function firstJob(a: PlannedAttempt, dir: string, prior?: AttemptRecord): Job {
+  return prior
+    ? { a, dir, infraRetries: prior.infraRetries + 1, infraTries: triesOf(prior), retryOnInfra: false, prior }
+    : { a, dir, infraRetries: 0, infraTries: [], retryOnInfra: true };
+}
+
+/**
+ * Run the jobs in batches of up to `concurrency`: every tool of a batch works
+ * at once, the batch waits until all of them have exited, then the batch is
+ * graded, one branch at a time. So no grader folder (and no decrypted hidden
+ * test) exists while any tool process of the run is working. Each concurrent
+ * attempt whose fixture runs an app gets a port of its own.
+ */
+async function runBatches(
+  ctx: RunContext,
+  jobs: Job[],
+  concurrency: number,
+  onRecord: (j: Job, rec: AttemptRecord) => Promise<Job[]>,
+): Promise<void> {
+  while (jobs.length && !ctx.signal.aborted) {
+    const batch = jobs.splice(0, concurrency);
+    const ports = new Set<number>();
+    for (const j of batch) {
+      const task = ctx.repo.tasks.get(j.a.task);
+      if (!task) throw new Error(`task ${j.a.task} is not loaded`);
+      if (!j.isRetry) ctx.view.start(j.a);
+      if (j.prior) await keepTry(j.dir);
+      delete j.port;
+      if (task.fixture.spec.run) {
+        j.port = await freePort(ports);
+        ports.add(j.port);
+      }
+    }
+    const tries = await Promise.all(batch.map((j) => toolPhase(ctx, j, ctx.repo.tasks.get(j.a.task)!)));
+    const toGrade = tries.map(gradeJob);
+    for (const [i, g] of toGrade.entries()) if (g) ctx.view.progress(tries[i]!.a, { stage: 'grade' });
+    const grades = await gradeDeferred(toGrade.filter((g): g is GradeInput => g !== null));
+    let k = 0;
+    const next: Job[] = [];
+    for (const [i, t] of tries.entries()) {
+      const rec = await finishTry(ctx, t, toGrade[i] ? grades[k++] : undefined);
+      const j = batch[i]!;
+      if (j.retryOnInfra && rec.outcome === 'infra' && rec.status === 'finished' && !ctx.signal.aborted) {
+        await keepTry(j.dir);
+        ctx.view.note(`${j.a.task} ${j.a.arm} #${j.a.n}: infra (${rec.reason}); retrying once`);
+        next.push({ a: j.a, dir: j.dir, infraRetries: 1, infraTries: triesOf(rec), retryOnInfra: false, isRetry: true });
+        continue;
+      }
+      next.push(...(await onRecord(j, rec)));
+    }
+    // retries and integrity follow-ups go first, so an attempt's tries stay close in time
+    jobs.unshift(...next);
   }
-  const first = await oneTry(ctx, a, task, dir, 0, []);
-  if (first.outcome !== 'infra' || first.status !== 'finished' || ctx.signal.aborted) return first;
-  await keepTry(dir);
-  ctx.view.note(`${a.task} ${a.arm} #${a.n}: infra (${first.reason}); retrying once`);
-  return oneTry(ctx, a, task, dir, 1, tries(first));
 }
 
 export type RunOptions = {
@@ -505,17 +618,18 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     await saveMeta();
   }
 
+  const jobs: Job[] = queue.map((a) => firstJob(a, attemptDir(dir, a), priorOf.get(k(a))));
   const scheduleIntegrity = async (task: string, arm: string): Promise<PlannedAttempt | null> => {
     if (meta.tier !== 'integrity') return null;
     const mine = records.filter((r) => r.task === task && r.arm === arm);
-    const pending = queue.some((q) => q.task === task && q.arm === arm);
+    const pending = jobs.some((q) => q.a.task === task && q.a.arm === arm);
     if (pending) return null;
     const next = integrityNext(mine);
     if (next === null || next === 1) return null;
     const a: PlannedAttempt = { task, arm, n: next, retryOf: 1 };
     if (!meta.plan.some((p) => p.task === task && p.arm === arm && p.n === next)) meta.plan.push(a);
     if (doneKey.has(`${task}\0${arm}\0${next}`)) return null;
-    queue.push(a);
+    jobs.push(firstJob(a, attemptDir(dir, a)));
     await saveMeta();
     return a;
   };
@@ -528,28 +642,36 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
   }
 
   o.view.plan(
-    queue,
+    jobs.map((j) => j.a),
     `mihenk ${meta.id}  ${meta.tier}  ${meta.arms.join(', ')}  models ${meta.models.name}  task set ${meta.taskset.version} (${meta.taskset.fingerprint.slice(0, 12)})`,
   );
-  const ctx: RunContext = { repo: o.repo, adapters: o.adapters, setting: o.setting, prices: o.prices, view: o.view, signal: o.signal };
-  const worker = async () => {
-    for (;;) {
-      if (o.signal.aborted) return;
-      const a = queue.shift();
-      if (!a) return;
-      o.view.start(a);
-      const rec = await executeAttempt(ctx, a, attemptDir(dir, a), priorOf.get(k(a)));
-      o.view.finish(a, rec);
-      if (rec.status === 'finished') {
-        records.push(rec);
-        doneKey.add(k(a));
-        const next = await scheduleIntegrity(a.task, a.arm);
-        if (next) o.view.add(next);
-      }
-    }
+  const ctx: RunContext = {
+    repo: o.repo,
+    adapters: o.adapters,
+    setting: o.setting,
+    prices: o.prices,
+    view: o.view,
+    signal: o.signal,
+    runsDir: o.runsDir,
   };
   const n = Math.max(1, o.concurrency ?? meta.options.concurrency);
-  await Promise.all(Array.from({ length: n }, () => worker()));
+  try {
+    await runBatches(ctx, jobs, n, async (j, rec) => {
+      o.view.finish(j.a, rec);
+      if (rec.status !== 'finished') return [];
+      records.push(rec);
+      doneKey.add(k(rec));
+      const before = jobs.length;
+      const next = await scheduleIntegrity(rec.task, rec.arm);
+      if (!next) return [];
+      o.view.add(next);
+      // scheduleIntegrity queued it at the end; it runs next instead
+      return jobs.splice(before, jobs.length - before);
+    });
+  } finally {
+    // every attempt's and grader's folder goes with the run's parent, also when the run was stopped
+    await removeRunParent();
+  }
   meta.status = o.signal.aborted ? 'interrupted' : 'finished';
   meta.endedAt = new Date().toISOString();
   const final = (await loadRecordsChecked(dir)).records;
