@@ -1,6 +1,7 @@
 import type { Outcome } from '../grader/outcome.js';
 import type { AttemptRecord, PlannedAttempt } from '../runner/types.js';
-import { stateLabel, visibleLength, type Paint } from './ansi.js';
+import { stateLabel, type Paint } from './ansi.js';
+import { truncate } from './wrap.js';
 
 export interface RunView {
   plan(attempts: PlannedAttempt[], header: string): void;
@@ -114,6 +115,11 @@ export class LiveView extends BaseView {
   private drawn = 0;
   private timer: NodeJS.Timeout | null = null;
 
+  /** `width`: the columns to fit, when `--width` or `COLUMNS` names them; else the terminal's own. */
+  constructor(p: Paint, out: NodeJS.WriteStream | { write(s: string): unknown }, private readonly width?: number) {
+    super(p, out);
+  }
+
   plan(attempts: PlannedAttempt[], header: string): void {
     this.header = header;
     for (const a of attempts) this.queued.set(key(a), a);
@@ -154,9 +160,10 @@ export class LiveView extends BaseView {
   }
 
   private draw(): void {
-    const cols = (this.out as NodeJS.WriteStream).columns ?? 100;
+    const cols = this.width ?? (this.out as NodeJS.WriteStream).columns ?? 100;
     const rows = (this.out as NodeJS.WriteStream).rows ?? 40;
-    const fit = (s: string) => (visibleLength(s) > cols - 1 ? s.slice(0, cols - 2) + '…' : s);
+    // one line per attempt: a line that wrapped would throw the redraw's line count off; the last column stays free
+    const fit = (s: string) => truncate(s, cols - 1);
     const lines: string[] = [this.p('brand', this.header)];
     const room = Math.max(4, rows - 8 - this.running.size);
     lines.push(...this.done.slice(-room));

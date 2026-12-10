@@ -21,5 +21,16 @@ Rules:
   not a terminal. A piped run prints plain lines, one per event.
 - The live view redraws in place: one line per task, the running ones with
   their stage and round. The score line and the gates stay at the bottom.
+  A line longer than the terminal is cut with `…`, never wrapped, so the
+  redraw keeps its count of lines.
+- `report` and `compare` fit the terminal: every line is wrapped to its
+  width (`--width N`, else `COLUMNS`, else the terminal's columns, else 100
+  when the output is not a terminal). A row breaks at a ` · ` near the end
+  of the line, else at a space, and goes on under its value column (`gates
+  ✓ …` continues under the `✓`). A break never falls inside an escape
+  sequence, between a number and its unit or count word, between a sign and
+  its word, or inside a bracketed interval; a colour open at a break is
+  closed at the line's end and opened again on the next. Only a single word
+  longer than a whole line is cut (`src/ui/wrap.ts`).
 - The HTML report uses the same roles on the indigo and pearl of the logo, in
   light and dark.

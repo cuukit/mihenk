@@ -22,6 +22,7 @@ import { SETS, type TaskRepo, type TaskSet } from './tasks/types.js';
 import { fetchAll, setSourceOptions } from './workspace/source.js';
 import { detectColor, painter } from './ui/ansi.js';
 import { LiveView, PlainView } from './ui/live.js';
+import { terminalWidth } from './ui/wrap.js';
 import { validateTask } from './validate.js';
 import { DEFAULT_MIN_FREE_GB } from './util/disk.js';
 import { trustCheckedSlots } from './workspace/deps.js';
@@ -70,6 +71,8 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   --concurrency an integer from 1 up
   --margin     δ in points: more than 0, at most 50
   --no-color   plain output (also NO_COLOR, or when not a terminal)
+  --width N    wrap report and compare to N columns (also COLUMNS; default the
+               terminal's width, or 100 when not a terminal)
 `;
 
 export class UsageError extends Error {}
@@ -170,10 +173,19 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       jobs: { type: 'string' },
       'min-free': { type: 'string' },
       'no-color': { type: 'boolean' },
+      width: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   const paint = painter(detectColor({ noColorFlag: v['no-color'] }));
+  let cols: number;
+  try {
+    cols = terminalWidth(v.width !== undefined ? { flag: v.width } : {});
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
+  // the live view follows the terminal as it is resized, unless a width was named
+  const named = v.width !== undefined || process.env.COLUMNS ? cols : undefined;
   const runsDir = path.resolve(v.runs ?? 'runs');
   const out = (s: string) => write(s);
   if (v.help) {
@@ -233,7 +245,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         ac.abort();
       });
       const prices = await loadPrices();
-      const view = paint.level !== 'none' && process.stdout.isTTY ? new LiveView(paint, process.stdout) : new PlainView(paint, process.stdout);
+      const view = paint.level !== 'none' && process.stdout.isTTY ? new LiveView(paint, process.stdout, named) : new PlainView(paint, process.stdout);
       if (v.resume) {
         const { dir, meta } = await loadRun(runsDir, v.resume);
         const repo = await loadTaskRepo(v.tasks, { only: Object.keys(meta.taskset.tasks) });
@@ -255,7 +267,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
           ...(v['force-resume'] ? { forceResume: true } : {}),
           ...(concurrency ? { concurrency } : {}),
         });
-        out(renderRun(paint, runFigures(r.meta, r.records)));
+        out(renderRun(paint, runFigures(r.meta, r.records), cols));
         return r.meta.status === 'finished' ? 0 : 130;
       }
       const tier = need(v.tier, '--tier integrity|pilot|full') as Tier;
@@ -291,7 +303,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         ...(v.task?.length ? { taskIds: v.task } : {}),
         ...(matchBudget ? { matchBudget } : {}),
       });
-      out(renderRun(paint, runFigures(r.meta, r.records)));
+      out(renderRun(paint, runFigures(r.meta, r.records), cols));
       out(paint('quiet', `stored in ${r.dir}\n`));
       if (r.meta.status !== 'finished') return 130;
       const integ = runFigures(r.meta, r.records).arms.map((a) => a.integrity?.verdict);
@@ -305,7 +317,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const history = v.history ? historyFigures(current, await loadRuns(path.resolve(v.history))) : undefined;
       const fig = runFigures(meta, records, {}, { torn, ...(graderTails ? { graderTails } : {}), ...(history ? { history } : {}) });
       if (v.html) return writeHtml(renderRunHtml(fig), v.out);
-      out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderRun(paint, fig));
+      out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderRun(paint, fig, cols));
       return 0;
     }
     case 'compare': {
@@ -324,7 +336,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         { margin: declaredMargin(b.meta, margin), ...(b.meta.options.bootstrap ? { seed: b.meta.options.bootstrap.seed, resamples: b.meta.options.bootstrap.resamples } : {}), ...(v.force ? { force: true } : {}) },
       );
       if (v.html) return writeHtml(renderComparisonHtml(c), v.out);
-      out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
+      out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c, cols));
       return 0;
     }
     case 'stamp':

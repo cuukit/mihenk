@@ -4,6 +4,7 @@ import { attemptKey, compareRuns, COST_DEFINITION, runFigures, type RunFigures }
 import { BOOTSTRAP_METHOD } from '../src/figures/score.js';
 import { renderComparison, renderRun } from '../src/report/terminal.js';
 import { painter } from '../src/ui/ansi.js';
+import { stripAnsi, width } from '../src/ui/wrap.js';
 import type { Outcome } from '../src/grader/outcome.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
 import { INTEGRITY_CLAIM } from '../src/report/html/run.js';
@@ -439,5 +440,40 @@ describe('the HTML comparison', () => {
     expect(html).toContain('a held-out task');
     expect(html).toContain('Held-out tasks, aggregates only');
     expect(html).not.toMatch(/https?:\/\//);
+  });
+});
+
+describe('the terminal report at a width', () => {
+  const colour = painter('truecolor');
+  const reports = () => {
+    const f = figures({ subset: true } as Partial<RunMeta>);
+    const a = fixture({ id: 'run-a' }, { noHeldOut: true });
+    const b = fixture({ id: 'run-b' }, { noHeldOut: true });
+    const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: b.records, arm: 'claude-code/strong' }, { margin: 10, resamples: 200, force: true });
+    return { run: (w?: number) => renderRun(colour, f, w), compare: (w?: number) => renderComparison(colour, c, w) };
+  };
+  const words = (s: string) => stripAnsi(s).replace(/\s+/g, '');
+
+  for (const w of [80, 100, 160]) {
+    it(`fits ${w} columns without losing or reordering text`, () => {
+      for (const render of Object.values(reports())) {
+        // Arrange
+        const wide = render();
+        // Act
+        const narrow = render(w);
+        // Assert: the unwrapped report is long enough to need it, and every line fits
+        expect(wide.split('\n').some((l) => width(l) > w)).toBe(true);
+        for (const line of narrow.split('\n')) expect(width(line), stripAnsi(line)).toBeLessThanOrEqual(w);
+        expect(words(narrow)).toBe(words(wide));
+        // every line closes what it opens: a line drawn alone keeps its colours
+        for (const line of narrow.split('\n')) expect(line.endsWith('\x1b[39m') || !/\x1b\[38;/.test(line.split('\x1b[39m').pop()!)).toBe(true);
+      }
+    });
+  }
+
+  it('never cuts an escape sequence (abuse case)', () => {
+    const narrow = reports().run(80);
+    expect(narrow).not.toMatch(/\x1b\[[0-9;]*\n/);
+    expect(narrow).not.toMatch(/\x1b(?!\[[0-9;]*m)/);
   });
 });

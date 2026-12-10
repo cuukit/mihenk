@@ -3,6 +3,7 @@ import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigur
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
+import { wrapText } from '../ui/wrap.js';
 
 /** A question on one line, cut at 400 characters: the full text is in attempt.json and the HTML report. */
 const oneLine = (s: string) => {
@@ -131,7 +132,8 @@ function pairedLine(p: Paint, pr: PairedComparison): string[] {
   return L;
 }
 
-export function renderRun(p: Paint, fig: RunFigures): string {
+/** The run's report; with `width`, every line wrapped to that many columns (src/ui/wrap.ts). */
+export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
   const L: string[] = [];
   const unfinished = fig.status !== 'finished';
   L.push(
@@ -170,7 +172,12 @@ export function renderRun(p: Paint, fig: RunFigures): string {
   if (fig.costSourceNote) L.push(p('quiet', fig.costSourceNote));
   if (fig.tier !== 'integrity') L.push(p('quiet', fig.arms[0]?.cost.definition ?? ''));
   L.push(p('quiet', DETECTION_NOTE));
-  return L.join('\n') + '\n';
+  return fitted(L, width);
+}
+
+function fitted(lines: string[], width: number | undefined): string {
+  const text = lines.join('\n') + '\n';
+  return width ? wrapText(text, width) : text;
 }
 
 /** Said under every report: what the leak checks are, and what they are not. */
@@ -201,7 +208,8 @@ const VERDICT_ROLE: Record<Verdict, 'solved' | 'failed' | 'warning' | 'brand'> =
 };
 const VERDICT_SIGN: Record<Verdict, string> = { better: '✓', 'not worse': '✓', worse: '✗', inconclusive: '!' };
 
-export function renderComparison(p: Paint, c: Comparison): string {
+/** The comparison; with `width`, every line wrapped to that many columns. */
+export function renderComparison(p: Paint, c: Comparison, width?: number): string {
   const L: string[] = [];
   L.push(p('brand', `mihenk compare  A ${c.a.run} ${c.a.arm}  →  B ${c.b.run} ${c.b.arm}`));
   L.push(p('quiet', `${SET_WORDS[c.set]}, ${c.track} tasks · task set ${c.taskset.version} (${c.taskset.fingerprint.slice(0, 12)}) · models ${c.models} · margin δ ${c.paired.margin} points, declared before the run`));
@@ -224,7 +232,7 @@ export function renderComparison(p: Paint, c: Comparison): string {
   if (c.flips.length) {
     for (const f of c.flips) L.push(p('failed', `✗ flip ${f.task}: ${f.repeatsA}/${f.repeatsA} solved → 0/${f.repeatsB}${f.confirmed ? ' (confirmed)' : ' (unconfirmed below k = 5)'}`));
   } else L.push(p('quiet', 'no flips'));
-  return L.join('\n') + '\n';
+  return fitted(L, width);
 }
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
