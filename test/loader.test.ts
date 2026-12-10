@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadModelSetting, parseModelSetting, settingHash } from '../src/models/settings.js';
 import { TaskFormatError } from '../src/tasks/check.js';
 import { loadTaskRepo, parseFixture, parseTask } from '../src/tasks/loader.js';
+import { complexityFor, complexitySources } from '../src/validate.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
 
 const goodTask = {
@@ -174,5 +175,33 @@ describe('model settings', () => {
     const c = parseModelSetting({ id: 'x', description: 'd', default: { model: 'm', effort: 'high' } }, 'c');
     expect(settingHash(a)).toBe(settingHash(b));
     expect(settingHash(a)).not.toBe(settingHash(c));
+  });
+});
+
+describe('the complexity rule', () => {
+  it('counts only changed source files: not docs, styles or tests (abuse case: padding a reference with test and doc files)', () => {
+    // Arrange: two source files, and eight files that must not raise the tier
+    const files = [
+      'src/cart.js',
+      'src/discount.ts',
+      'README.md',
+      'docs/pricing.md',
+      'src/app.css',
+      'src/theme.scss',
+      'test/cart.test.js',
+      'test/helpers/fixture.js',
+      'src/cart.spec.ts',
+      'src/discount.test.tsx',
+    ];
+    // Act
+    const r = complexitySources(files, ['test/**']);
+    // Assert
+    expect(r.counted).toEqual(['src/cart.js', 'src/discount.ts']);
+    expect(r.left).toHaveLength(8);
+    expect(complexityFor(r.counted.length)).toBe('low');
+  });
+
+  it('keeps the design table: 1–2 low, 3–5 medium, 6–12 high, 13+ very high', () => {
+    expect([1, 2, 3, 5, 6, 12, 13].map(complexityFor)).toEqual(['low', 'low', 'medium', 'medium', 'high', 'high', 'very-high']);
   });
 });

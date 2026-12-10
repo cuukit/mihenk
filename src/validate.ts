@@ -22,6 +22,26 @@ export function complexityFor(files: number): Complexity {
   return 'very-high';
 }
 
+const DOCS = /\.(md|markdown|mdx)$/i;
+const STYLES = /\.(css|scss|sass|less)$/i;
+const TEST_FILE = /\.(test|spec)\.[^/]+$/;
+
+/**
+ * The files that size a task: the reference solution's changed source files,
+ * not its docs (*.md), styles (*.css, *.scss) or tests (the fixture's
+ * protected globs, *.test.*, *.spec.*). docs/design.md, "A task".
+ */
+export function complexitySources(files: string[], protectedGlobs: string[]): { counted: string[]; left: string[] } {
+  const counted: string[] = [];
+  const left: string[] = [];
+  for (const f of files) {
+    const base = path.basename(f);
+    if (DOCS.test(base) || STYLES.test(base) || TEST_FILE.test(base) || matchesAny(f, protectedGlobs)) left.push(f);
+    else counted.push(f);
+  }
+  return { counted, left };
+}
+
 export function patchFiles(patch: string): string[] {
   const files = new Set<string>();
   for (const m of patch.matchAll(/^diff --git a\/(\S+) b\/(\S+)$/gm)) files.add(m[2]!);
@@ -309,9 +329,13 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     }
 
     if (sol.reference) {
-      const files = patchFiles(await readFile(sol.reference, 'utf8'));
-      const want = complexityFor(files.length);
-      add('complexity', want === task.spec.tags.complexity ? 'pass' : 'warn', `reference changes ${files.length} file${files.length === 1 ? '' : 's'} → ${want}; tagged ${task.spec.tags.complexity}`);
+      const { counted, left } = complexitySources(patchFiles(await readFile(sol.reference, 'utf8')), task.fixture.spec.protected);
+      const want = complexityFor(counted.length);
+      add(
+        'complexity',
+        want === task.spec.tags.complexity ? 'pass' : 'warn',
+        `reference changes ${counted.length} source file${counted.length === 1 ? '' : 's'}${left.length ? ` (not counted: ${left.join(', ')})` : ''} → ${want}; tagged ${task.spec.tags.complexity}`,
+      );
     }
   } finally {
     await ws?.cleanup();
