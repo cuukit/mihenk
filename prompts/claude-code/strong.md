@@ -22,7 +22,7 @@ below completely, on your own: nobody will answer questions while you work.
    ```
 {{gate}}
    ```
-
+{{gateNote}}
 6. {{run}}
 7. Go through the acceptance criteria one by one. For each, point to the code
    that satisfies it and to a test that shows it. Add tests where a criterion

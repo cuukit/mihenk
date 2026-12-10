@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ClaudeCodeAdapter } from '../src/adapters/claude-code/adapter.js';
+import { GATE_RED_NOTE } from '../src/adapters/lonca/config.js';
 import type { AttemptInput } from '../src/adapters/types.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
@@ -139,6 +140,22 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(mine[1]!.prompt).toContain('git diff main...mihenk/ex-bulk-discount');
     expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/ex-bulk-discount', details: { rounds: 2, reviewClean: true, reviewStop: 'REVIEW: CLEAN', mayAsk: true } });
     expect(result.usage[0]!.input).toBe(200);
+  });
+
+  it('strong: tells the arm when a gate is red at base, the same words Lonca gets, and nothing when it is not', async () => {
+    const before = (await calls()).length;
+    const task = repo.tasks.get('ex-bulk-discount')!;
+    await attempt('strong', 'commit', { fixture: { ...task.fixture.spec, gateRedAtBase: true } });
+    const red = (await calls()).slice(before)[0]!.prompt;
+    expect(red).toContain(GATE_RED_NOTE);
+    expect(red).toMatch(/node scripts\/lint\.js[\s\S]*```\n\n   Some of these checks already fail/);
+    await ws?.cleanup();
+    ws = undefined;
+    const mid = (await calls()).length;
+    await attempt('strong', 'commit');
+    const green = (await calls()).slice(mid)[0]!.prompt;
+    expect(green).not.toContain('already fail');
+    expect(green).not.toContain('{{gateNote}}');
   });
 
   it('keeps "done" when a review round fails after a good first round (abuse case)', async () => {

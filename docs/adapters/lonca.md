@@ -67,8 +67,8 @@ login-shell wrapper.
 | --- | --- |
 | `workspaces[0]` | id `mihenk`, local prefix `MH` |
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
-| `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below), 15 min each |
-| `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands |
+| `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below); each may take the fixture's `timeout_minutes`, at least 15 |
+| `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the strong baseline gets: some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
 | `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
 | `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
@@ -78,12 +78,29 @@ login-shell wrapper.
 
 No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
 
+**Real tasks.** A task on a git-sourced fixture runs on the fixture as that
+task overrides it: its `install`, `test`, `gate`, `protected` and
+`timeout_minutes` replace the fixture's, so the config, its frozen
+template and `details.config.hash` are per task. The repository Lonca is
+given is the same history-free export of the base commit every arm gets
+(one commit, `origin` the attempt's bare remote, nothing that points
+upstream). Lonca's own install is `<manager> install` with `CI=1`, lifecycle
+scripts run, for at most 20 minutes (`setup/install.ts`), whatever the
+fixture's `install_scripts` says: a repository that needs its scripts works
+in both; one whose scripts fail on this machine would fail Lonca's setup,
+which `validate` (it proves the install Mihenk's way) does not show. Keep
+such repositories out of the task set. The leak scan reads the tool calls
+of every agent's transcript for upstream access (docs/isolation.md).
+
 **Dependencies.** Lonca works in git worktrees, where `node_modules` does not
 exist. It has no configurable install command: its setup runs
 `<manager> install` for the lockfile it finds (npm without one,
 `setup/install.ts`), and `.worktreeinclude` never copies `node_modules`. So a
-fixture whose install is a plain `npm|pnpm|yarn|bun install|i|ci` is served
-by Lonca's own step. Any other install command is the least-bad supported
+fixture whose install is a plain `npm|pnpm|yarn|bun install|i|ci` (flags
+such as `--frozen-lockfile` or `--immutable` aside, a bare `yarn`, the same
+behind `corepack`) is served by Lonca's own step. In a pnpm or yarn
+workspace that is the root install, which installs every package, as
+Mihenk's own install does. Any other install command is the least-bad supported
 route: it runs first in the gate, and the tests guide tells the implementer
 to run it. `details.config.install` says which route a fixture took.
 

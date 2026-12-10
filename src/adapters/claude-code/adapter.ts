@@ -1,3 +1,4 @@
+import { GATE_RED_NOTE } from '../lonca/config.js';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
@@ -140,6 +141,7 @@ export class ClaudeCodeAdapter implements Adapter {
       branch,
       test: input.fixture.test.join(' '),
       gate: input.fixture.gate.map((g) => `   ${g.join(' ')}`).join('\n'),
+      gateNote: input.fixture.gateRedAtBase ? `\n   ${GATE_RED_NOTE}\n` : '',
       run,
     };
 

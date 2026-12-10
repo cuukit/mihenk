@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
-import { configTemplate, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -119,6 +119,26 @@ describe('installing in a worktree', () => {
     expect(installRoute(fixture).kind).toBe('lonca-builtin');
     expect(installRoute({ ...fixture, install: [['pnpm', 'install', '--frozen-lockfile']] }).kind).toBe('lonca-builtin');
     expect(installRoute({ ...fixture, install: [['npm', 'ci']] }).kind).toBe('lonca-builtin');
+  });
+
+  it('leaves the root install of a pnpm or yarn workspace to Lonca, with or without corepack', () => {
+    for (const install of [[['yarn']], [['yarn', 'install', '--immutable']], [['corepack', 'pnpm', 'install', '--frozen-lockfile']], [['pnpm', 'i']]]) {
+      expect(installRoute({ ...fixture, install }).kind).toBe('lonca-builtin');
+    }
+    // a filtered or partial install is not what Lonca's own step does (abuse case)
+    expect(installRoute({ ...fixture, install: [['pnpm', 'install', 'left-pad']] }).kind).toBe('gate-and-guide');
+    expect(installRoute({ ...fixture, install: [['yarn', 'workspace', 'a', 'install']] }).kind).toBe('gate-and-guide');
+  });
+
+  it('gives a real repository the task\'s test policy, a gate limit that fits its commands, and the gate-red note', () => {
+    const real: Fixture = { ...fixture, id: 'calc', test: ['pnpm', 'vitest', 'run', 'packages/a/test/x.test.ts'], gate: [['pnpm', 'lint']], timeoutMinutes: 40, gateRedAtBase: true, source: { git: 'https://github.com/acme/calc.git', license: 'MIT' } };
+    const repo = (configTemplate(real, low).doc as Doc).workspaces[0]!.repos[0]!;
+    expect((repo.gate as { timeout_minutes: number }).timeout_minutes).toBe(40);
+    expect((repo.tests as { match: string[] }).match).toEqual(['^pnpm\\s+vitest\\s+run(\\s|$)']);
+    expect((repo.tests as { guide: string }).guide).toContain(GATE_RED_NOTE);
+    const plain = (configTemplate(fixture, low).doc as Doc).workspaces[0]!.repos[0]!;
+    expect((plain.gate as { timeout_minutes: number }).timeout_minutes).toBe(15);
+    expect((plain.tests as { guide: string }).guide).not.toContain('already fail');
   });
 
   it('puts any other install first in the gate and in the guide', () => {

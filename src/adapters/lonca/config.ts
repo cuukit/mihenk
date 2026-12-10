@@ -44,7 +44,7 @@ const PACKAGE_MANAGERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
  */
 export function installRoute(fixture: Fixture): InstallRoute {
   if (fixture.install.length === 0) return { kind: 'lonca-builtin', note: 'the fixture installs nothing; Lonca runs its own lockfile-detected install when a package.json is present' };
-  const plain = fixture.install.every((argv) => PACKAGE_MANAGERS.has(argv[0] ?? '') && ['install', 'i', 'ci'].includes(argv[1] ?? ''));
+  const plain = fixture.install.every(isPlainInstall);
   if (plain) return { kind: 'lonca-builtin', note: `the fixture's install (${fixture.install.map((a) => a.join(' ')).join('; ')}) is served by Lonca's own lockfile-detected install` };
   return {
     kind: 'gate-and-guide',
@@ -52,6 +52,29 @@ export function installRoute(fixture: Fixture): InstallRoute {
     note: "Lonca cannot run a custom install in a worktree; the fixture's install commands run first in the pre-PR gate and the tests guide tells the implementer to run them",
   };
 }
+
+/**
+ * A package manager's install of the whole tree, flags aside: `npm ci`,
+ * `pnpm install --frozen-lockfile`, `yarn install --immutable`, a bare
+ * `yarn`, the same behind `corepack`. In a pnpm or yarn workspace that is the
+ * root install, which installs every package: what Lonca's step runs too.
+ */
+function isPlainInstall(argv: Argv): boolean {
+  const a = argv[0] === 'corepack' ? argv.slice(1) : argv;
+  if (!PACKAGE_MANAGERS.has(a[0] ?? '')) return false;
+  const words = a.slice(1).filter((x) => !x.startsWith('-'));
+  if (a[0] === 'yarn' && words.length === 0) return true;
+  return words.length === 1 && ['install', 'i', 'ci'].includes(words[0]!);
+}
+
+/** Each gate command's limit in Lonca: at least its own 15 minutes, more when the fixture's commands may take more (a large real repository). */
+export function gateTimeoutMinutes(fixture: Fixture): number {
+  return Math.max(15, Math.ceil(fixture.timeoutMinutes ?? 0));
+}
+
+/** Said to every arm alike when a gate command already fails on the untouched base. */
+export const GATE_RED_NOTE =
+  'Some of these checks already fail on the untouched base branch. A failure your change did not cause is not yours to fix; make sure your change adds none.';
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -110,6 +133,7 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
   const guideLines = [
     `Run this repository's tests with: ${test}`,
     ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map((g) => g.join(' ')).join('; ')}`] : []),
+    ...(fixture.gate.length && fixture.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map((c) => c.join(' ')).join('; ')}`] : []),
   ];
   const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...fixture.gate];
@@ -120,7 +144,7 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
     branch_pattern: 'feature/{{issueKey}}-{{slug}}',
     tests: { match: [testMatchPattern(fixture.test)], forbidden: [], guide: guideLines.join('\n') },
   };
-  if (gateCommands.length) repo.gate = { commands: gateCommands, timeout_minutes: 15 };
+  if (gateCommands.length) repo.gate = { commands: gateCommands, timeout_minutes: gateTimeoutMinutes(fixture) };
   if (fixture.run) {
     // The fixture's app reads PORT; Lonca hands each task a port from this pool. No e2e block: fixtures carry no E2E routine.
     repo.run = shellQuote(fixture.run.command);
