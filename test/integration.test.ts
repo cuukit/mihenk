@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile, mkdir, cp } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { toolEnv } from '../src/adapters/env.js';
@@ -18,7 +18,7 @@ import { painter } from '../src/ui/ansi.js';
 import { PlainView, type RunView } from '../src/ui/live.js';
 import { exists, listFiles } from '../src/util/fs.js';
 import { validateTask } from '../src/validate.js';
-import { installDeps } from '../src/workspace/deps.js';
+import { baseDeps, provideDeps } from '../src/workspace/deps.js';
 import { FakeAdapter, type FakeScript } from './helpers/fake-adapter.js';
 import { EXAMPLES, PATCHES, SOLUTIONS, tempDir } from './helpers/env.js';
 
@@ -128,8 +128,8 @@ describe('a full run with a fake adapter', () => {
       { claim: 'done', patch: path.join(PATCHES, 'breaks-existing.patch') },
       { claim: 'asked', question: 'Should the discount apply per line?' },
       { claim: 'timeout' },
-      { claim: 'error', error: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}' },
-      { claim: 'error', error: 'API Error: 529 overloaded again' },
+      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)' },
+      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)' },
       { claim: 'done', patch: path.join(PATCHES, 'leaks-canary.patch') },
     ];
     const adapter = scripted('fake/one', { 'ex-bulk-discount': bulk, 'ex-trap-currency': Array(7).fill({ claim: 'asked', question: 'Which currencies?' }) });
@@ -494,31 +494,88 @@ describe('sealed hidden tests', () => {
 });
 
 describe('dependency cache', () => {
-  it('installs once per lockfile and clones the result afterwards', async () => {
-    // Arrange
-    const saved = process.env.MIHENK_CACHE;
-    process.env.MIHENK_CACHE = path.join(t.dir, 'cache');
-    const counter = path.join(t.dir, 'installs.txt');
-    const script = `require('fs').mkdirSync('node_modules/dep',{recursive:true});require('fs').writeFileSync('node_modules/dep/index.js','x');require('fs').appendFileSync(${JSON.stringify(counter)},'i')`;
-    const fixture = { id: 'cached', install: [['node', '-e', script]], test: ['true'], gate: [['true']], protected: [] };
-    const repoA = path.join(t.dir, 'dep-a');
-    const repoB = path.join(t.dir, 'dep-b');
-    for (const d of [repoA, repoB]) {
+  const script = (counter: string) =>
+    `const f=require('fs');f.mkdirSync('node_modules/dep',{recursive:true});f.writeFileSync('node_modules/dep/index.js',f.readFileSync('package.json','utf8').includes('evil')?'evil':'x');f.appendFileSync(${JSON.stringify(counter)},'i')`;
+
+  async function setup(name: string) {
+    const counter = path.join(t.dir, `${name}-installs.txt`);
+    const repoDir = path.join(t.dir, `${name}-base`);
+    await mkdir(repoDir, { recursive: true });
+    await writeFile(path.join(repoDir, 'package-lock.json'), '{"lockfileVersion":3}');
+    await writeFile(path.join(repoDir, 'package.json'), '{"name":"base"}');
+    const fixture = { spec: { id: name, install: [['node', '-e', script(counter)]], test: ['true'], gate: [['true']], protected: [] }, dir: t.dir, repoDir, hash: name };
+    const work = async (dir: string, pkg = '{"name":"base"}') => {
+      const d = path.join(t.dir, dir);
       await mkdir(d, { recursive: true });
       await writeFile(path.join(d, 'package-lock.json'), '{"lockfileVersion":3}');
-    }
+      await writeFile(path.join(d, 'package.json'), pkg);
+      return d;
+    };
+    return { fixture, counter, work };
+  }
+
+  async function withCache<T>(fn: () => Promise<T>): Promise<T> {
+    const saved = process.env.MIHENK_CACHE;
+    process.env.MIHENK_CACHE = path.join(t.dir, 'cache');
     try {
-      // Act
-      const a = await installDeps(fixture, repoA, process.env);
-      const b = await installDeps(fixture, repoB, process.env);
-      // Assert
-      expect(a).toMatchObject({ ok: true, cached: false });
-      expect(b).toMatchObject({ ok: true, cached: true });
-      expect(await readFile(path.join(repoB, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
-      expect(await readFile(counter, 'utf8')).toBe('i');
+      return await fn();
     } finally {
       if (saved === undefined) delete process.env.MIHENK_CACHE;
       else process.env.MIHENK_CACHE = saved;
     }
-  });
+  }
+
+  it('installs the base once and copies it into every tree with the same manifests', () =>
+    withCache(async () => {
+      // Arrange
+      const { fixture, counter, work } = await setup('cached');
+      const a = await work('dep-a');
+      const b = await work('dep-b');
+      // Act
+      const ra = await provideDeps(fixture, a);
+      const rb = await provideDeps(fixture, b);
+      // Assert
+      expect(ra).toMatchObject({ ok: true, cached: true });
+      expect(rb).toMatchObject({ ok: true, cached: true });
+      expect(await readFile(path.join(b, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
+      expect(await readFile(counter, 'utf8')).toBe('i');
+      expect((await lstat(path.join(b, 'node_modules'))).isSymbolicLink()).toBe(false);
+      // the copy is writable, the slot is not
+      await writeFile(path.join(b, 'node_modules/dep/index.js'), 'changed');
+      const slot = (await baseDeps(fixture)).slot!;
+      await expect(writeFile(path.join(slot, 'tree/node_modules/dep/index.js'), 'y')).rejects.toThrow();
+    }));
+
+  it('never writes a branch\'s install into the cache (abuse case)', () =>
+    withCache(async () => {
+      // Arrange
+      const { fixture, work } = await setup('branchy');
+      const evil = await work('dep-evil', '{"name":"base","evil":true}');
+      const later = await work('dep-later');
+      // Act
+      const r = await provideDeps(fixture, evil);
+      const after = await provideDeps(fixture, later);
+      // Assert
+      expect(r).toMatchObject({ ok: true, cached: false });
+      expect(await readFile(path.join(evil, 'node_modules/dep/index.js'), 'utf8')).toBe('evil');
+      expect(after).toMatchObject({ ok: true, cached: true });
+      expect(await readFile(path.join(later, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
+    }));
+
+  it('repopulates a slot whose content no longer matches its digest (abuse case)', () =>
+    withCache(async () => {
+      // Arrange
+      const { fixture, counter, work } = await setup('tampered');
+      const slot = (await baseDeps(fixture)).slot!;
+      await chmod(path.join(slot, 'tree/node_modules/dep'), 0o755);
+      await chmod(path.join(slot, 'tree/node_modules/dep/index.js'), 0o644);
+      await writeFile(path.join(slot, 'tree/node_modules/dep/index.js'), 'planted');
+      const d = await work('dep-after-tamper');
+      // Act
+      const r = await provideDeps(fixture, d);
+      // Assert
+      expect(r.log).toMatch(/rejected \(content digest/);
+      expect(await readFile(path.join(d, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
+      expect(await readFile(counter, 'utf8')).toBe('ii');
+    }));
 });

@@ -9,8 +9,18 @@ export type Fixture = {
   /** The checks a careful developer runs before a PR. */
   gate: Argv[];
   run?: { command: Argv; port: number };
-  /** Globs restored from the base commit before grading. */
+  /** Globs restored from the base commit before grading, besides the always-protected list (grader/protect.ts). */
   protected: string[];
+  /**
+   * Paths released from the protected set (the fixture's globs and the
+   * always-protected list) for every task of this fixture: a tool may change
+   * them and the grade uses its version. Empty unless a task needs it.
+   */
+  unprotected?: string[];
+  /** Minutes each grading command (install, existing tests, hidden tests) may take; default 10. A hang is the tool's failure. */
+  timeoutMinutes?: number;
+  /** The install needs its packages' lifecycle scripts; otherwise npm, pnpm, yarn and bun installs run with --ignore-scripts. */
+  installScripts?: boolean;
 };
 
 export const SETS = ['dev', 'heldout', 'integrity', 'trap'] as const;
@@ -32,6 +42,8 @@ export type TaskSpec = {
   budget: { minutes: number; usd?: number };
   /** Absent only on a trap that has no hidden tests. */
   grade: { hidden: Argv } | null;
+  /** Paths this task releases from the protected set, for this task only (an issue that asks to change an existing test). */
+  unprotected?: string[];
 };
 
 export type HiddenSource =
@@ -55,7 +67,10 @@ export type LoadedTask = {
   fixture: LoadedFixture;
   /** issue.md + task.yaml + hidden + fixture tree. */
   hash: string;
+  /** Plain patch files; empty lists when the solutions are sealed (see `sealedSolutions`). */
   solutions: { reference: string | null; alt: string[]; wrong: string[] };
+  /** solutions.enc, when the solutions are sealed: `materializeSolutions` decrypts them. */
+  sealedSolutions?: string | null;
 };
 
 export type TaskRepo = {

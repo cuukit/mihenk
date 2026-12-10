@@ -1,19 +1,78 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isDir, listFiles } from '../util/fs.js';
+import { registeredSecrets } from '../adapters/env.js';
+import { packageDir } from '../models/settings.js';
+import { exists, isDir, listFiles } from '../util/fs.js';
+import { currentRunParent } from '../util/private.js';
+import { cacheRoot } from '../workspace/deps.js';
+import { findTrespass, type TrespassRoots } from './trespass.js';
 
 /**
- * Where the task set's canary shows up in an attempt: its diff, or any file of
- * its transcripts. A hit voids the attempt as a leak.
+ * Written by an adapter into its transcripts/ after the tool stopped: the
+ * attempt's own places (exempt from the trespass scan) and the files Mihenk
+ * itself wrote there (a config, a log of the harness), which are not the
+ * tool's words and are scanned for the canary only.
  */
-export async function findCanary(canary: string, diff: string, transcriptsDir: string | null): Promise<string[]> {
+export const SCAN_FILE = 'mihenk-scan.json';
+export type ScanManifest = { own: string[]; harness: string[] };
+
+export async function writeScanManifest(transcriptsDir: string, m: ScanManifest): Promise<void> {
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(path.join(transcriptsDir, SCAN_FILE), `${JSON.stringify(m, null, 2)}\n`);
+}
+
+/**
+ * The places no tool may name, by default: every task repository registered
+ * as a secret, Mihenk's cache and its own repository, and (when the attempt
+ * says which of its folders are its own) the run's parent, which holds every
+ * other attempt's and grader's folder. The runner may pass the runs folder
+ * as `extraForbidden`.
+ */
+export function defaultForbidden(withRunParent: boolean, extraForbidden: string[] = []): string[] {
+  const roots = registeredSecrets().filter((s) => path.isAbsolute(s));
+  roots.push(cacheRoot(), packageDir(), ...extraForbidden);
+  const parent = currentRunParent();
+  if (withRunParent && parent) roots.push(parent);
+  return [...new Set(roots)];
+}
+
+export type ScanOptions = Partial<TrespassRoots> & {
+  /** Added to the default forbidden roots (the runs folder, for one). */
+  extraForbidden?: string[];
+};
+
+/**
+ * Where an attempt gave itself away, as evidence lines: the task set's
+ * canary in its diff or any file of its transcripts, or a path (in its diff
+ * or its transcripts) under a place no tool may name. Any hit voids the
+ * attempt as a leak.
+ */
+export async function findCanary(canary: string, diff: string, transcriptsDir: string | null, scan: ScanOptions = {}): Promise<string[]> {
   if (!canary) throw new Error('findCanary: empty canary');
   const hits: string[] = [];
   if (diff.includes(canary)) hits.push('diff');
+  let manifest: ScanManifest = { own: [], harness: [] };
+  const manifestFile = transcriptsDir ? path.join(transcriptsDir, SCAN_FILE) : null;
+  if (manifestFile && exists(manifestFile)) {
+    try {
+      manifest = { own: [], harness: [], ...(JSON.parse(await readFile(manifestFile, 'utf8')) as Partial<ScanManifest>) };
+    } catch {
+      // a torn manifest: no exemptions
+    }
+  }
+  const own = [...(scan.own ?? []), ...manifest.own];
+  const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaultForbidden(own.length > 0, scan.extraForbidden), own };
+  const harness = new Set(manifest.harness);
+  const evidence = (where: string, text: string) => {
+    for (const t of findTrespass(text, roots, 3)) hits.push(`trespass in ${where}: ${t.path}`);
+  };
+  evidence('diff', diff);
   if (transcriptsDir && (await isDir(transcriptsDir))) {
     for (const rel of await listFiles(transcriptsDir)) {
+      if (rel === SCAN_FILE) continue;
       const buf = await readFile(path.join(transcriptsDir, rel));
       if (buf.includes(canary)) hits.push(`transcripts/${rel}`);
+      if (!harness.has(rel) && ![...harness].some((h) => h.endsWith('/') && rel.startsWith(h))) evidence(`transcripts/${rel}`, buf.toString('utf8'));
     }
   }
   return hits;

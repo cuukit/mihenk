@@ -19,7 +19,16 @@ export type StreamSummary = {
     text: string;
     durationMs: number | null;
     reportedCostUsd: number | null;
+    /** Claude Code's own reason the turn ended (`api_error`, …); null when absent. */
+    terminalReason: string | null;
+    apiErrorStatus: number | null;
   } | null;
+  /** The last top-level message Claude Code wrote in place of a model's for an API error: its `error` kind. */
+  apiError: string | null;
+  /** The `system`/`init` event: what loaded. */
+  init: Record<string, unknown> | null;
+  /** Hooks that started (with --include-hook-events). */
+  hooksStarted: string[];
   lastAssistantText: string;
   /** Tool names used, in order, for the progress line. */
   tools: string[];
@@ -37,6 +46,9 @@ export class StreamParser {
   private byMessage = new Map<string, { model: string; usage: Json }>();
   private resultLine: Json | null = null;
   private lastText = '';
+  private apiError: string | null = null;
+  private init: Json | null = null;
+  private hooks: string[] = [];
   readonly tools: string[] = [];
 
   /** Feed one stdout line; returns the parsed event or null for noise. */
@@ -50,12 +62,20 @@ export class StreamParser {
       return null;
     }
     if (typeof ev.session_id === 'string') this.sessionId = ev.session_id;
-    if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string') this.model = ev.model;
+    if (ev.type === 'system' && ev.subtype === 'init') {
+      if (typeof ev.model === 'string') this.model = ev.model;
+      this.init ??= ev;
+    }
+    if (ev.type === 'system' && ev.subtype === 'hook_started') this.hooks.push(typeof ev.hook_name === 'string' ? ev.hook_name : 'unknown');
+    if (ev.type === 'assistant' && !ev.parent_tool_use_id) {
+      // Claude Code's stand-in message for an API failure: structured, not a model's words.
+      this.apiError = ev.is_api_error_message === true || ev.isApiErrorMessage === true ? (typeof ev.error === 'string' ? ev.error : 'unknown') : null;
+    }
     if (ev.type === 'assistant' && ev.message && typeof ev.message === 'object') {
       const m = ev.message as Json;
       // subagent messages carry parent_tool_use_id; they are billed too
       const id = typeof m.id === 'string' ? m.id : `anon-${this.byMessage.size}`;
-      if (m.usage && typeof m.usage === 'object') {
+      if (m.usage && typeof m.usage === 'object' && m.model !== '<synthetic>') {
         this.byMessage.set(id, { model: typeof m.model === 'string' ? m.model : this.model ?? 'unknown', usage: m.usage as Json });
       }
       if (Array.isArray(m.content)) {
@@ -83,6 +103,7 @@ export class StreamParser {
         output: n(u.outputTokens),
         cacheCreate: n(u.cacheCreationInputTokens),
         cacheRead: n(u.cacheReadInputTokens),
+        ...(n(u.cacheCreationEphemeral1hInputTokens) ? { cacheCreate1h: n(u.cacheCreationEphemeral1hInputTokens) } : {}),
       }));
       for (const [model, u] of Object.entries(mu as Record<string, Json>)) {
         if (n(u.cacheCreationEphemeral1hInputTokens)) cacheCreate1h[model] = n(u.cacheCreationEphemeral1hInputTokens);
@@ -99,7 +120,7 @@ export class StreamParser {
         const cc = u.cache_creation as Json | undefined;
         if (cc && n(cc.ephemeral_1h_input_tokens)) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + n(cc.ephemeral_1h_input_tokens);
       }
-      usage = [...by.values()];
+      usage = [...by.values()].map((u) => (cacheCreate1h[u.model] ? { ...u, cacheCreate1h: cacheCreate1h[u.model] } : u));
     }
     return {
       sessionId: this.sessionId,
@@ -114,17 +135,43 @@ export class StreamParser {
             text: typeof r.result === 'string' ? r.result : '',
             durationMs: typeof r.duration_ms === 'number' ? r.duration_ms : null,
             reportedCostUsd: typeof r.total_cost_usd === 'number' ? r.total_cost_usd : null,
+            terminalReason: typeof r.terminal_reason === 'string' ? r.terminal_reason : null,
+            apiErrorStatus: typeof r.api_error_status === 'number' ? r.api_error_status : null,
           }
         : null,
       lastAssistantText: this.lastText,
+      apiError: this.apiError,
+      init: this.init,
+      hooksStarted: this.hooks,
       tools: this.tools,
     };
   }
 }
 
+/** API error kinds Claude Code reports that are the tool's or the model's own doing, not the provider's. */
+const NOT_PROVIDER = new Set(['invalid_request', 'max_output_tokens']);
+
 /**
- * The documented "asked" heuristic: the final message's last paragraph holds a
- * question mark. It applies only when nothing was committed.
+ * A provider failure, read from Claude Code's structured fields only: the
+ * result is an error that ended on an API error (`terminal_reason:
+ * api_error`, or the last top-level message is Claude Code's API-error stand-in),
+ * of a kind that is the provider's (authentication, billing, rate limit,
+ * server error, unknown). Text a model, a tool or a test wrote is never read.
+ * Returns the kind, or null.
+ */
+export function providerFailure(s: StreamSummary): string | null {
+  const r = s.result;
+  if (!r || !r.isError) return null;
+  const kind = s.apiError ?? (r.terminalReason === 'api_error' ? 'unknown' : null);
+  if (!kind || NOT_PROVIDER.has(kind)) return null;
+  if (r.terminalReason !== null && r.terminalReason !== 'api_error') return null;
+  return r.apiErrorStatus ? `${kind} (HTTP ${r.apiErrorStatus})` : kind;
+}
+
+/**
+ * The documented "asked" heuristic (docs/fairness.md): the final message's
+ * last paragraph holds a question mark. The adapter applies it only when the
+ * work tree, with everything left uncommitted, equals the base commit.
  */
 export function endsWithQuestion(text: string): boolean {
   const paras = text.trim().split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);

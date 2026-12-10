@@ -1,0 +1,138 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, rmSync } from 'node:fs';
+import { chmod, mkdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+/*
+ * Where attempts and graders work: one parent per Mihenk process, under the
+ * system's temporary folder, readable by its owner only, and with no read
+ * bit once made (mode 0300), so a process of the same user can create and
+ * enter a folder it knows the name of but cannot list its siblings. Every
+ * folder below has an unguessable name (128 random bits). Same user, no
+ * sandbox: a tool that chmods the parent back can list it. This makes
+ * trespass a deliberate act, which the trespass scan then reports.
+ */
+
+let parent: string | null = null;
+
+export function runParent(): string {
+  if (parent) return parent;
+  const dir = path.join(process.env.MIHENK_WORK_ROOT ?? os.tmpdir(), `mihenk-run-${randomBytes(8).toString('hex')}`);
+  mkdirSync(dir, { mode: 0o700, recursive: false });
+  chmodSync(dir, 0o300);
+  parent = dir;
+  registerSensitive(dir, { parentOnly: true });
+  return dir;
+}
+
+/** A fresh folder below the run's parent: `<prefix>-<32 hex>`, mode 0700. */
+export async function privateDir(prefix: string): Promise<string> {
+  const dir = path.join(runParent(), `${prefix}-${randomBytes(16).toString('hex')}`);
+  await mkdir(dir, { mode: 0o700 });
+  return dir;
+}
+
+/** Whether a path lies in the run's parent (every attempt's and grader's folder). */
+export function currentRunParent(): string | null {
+  return parent;
+}
+
+/*
+ * Folders that hold decrypted hidden tests or solutions. They are removed by
+ * their owner in a `finally`; this is the backstop for a second Ctrl-C or a
+ * SIGTERM that ends the process before the `finally` runs.
+ */
+const sensitive = new Map<string, { parentOnly: boolean }>();
+let hooked = false;
+
+function sweep(includeParent: boolean): void {
+  for (const [dir, o] of sensitive) {
+    if (o.parentOnly && !includeParent) continue;
+    try {
+      if (o.parentOnly) {
+        chmodSync(dir, 0o700);
+        rmSync(dir, { recursive: true, force: true });
+      } else rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best effort on the way out
+    }
+    sensitive.delete(dir);
+  }
+}
+
+function onSignal(sig: NodeJS.Signals): void {
+  // Decrypted material goes at once; the attempts' folders stay for a graceful stop and go on exit.
+  sweep(false);
+  // When nobody else handles the signal, keep its default meaning: end the process.
+  if (process.listenerCount(sig) <= 1) {
+    process.removeListener(sig, onSignal);
+    process.kill(process.pid, sig);
+  }
+}
+
+function hook(): void {
+  if (hooked) return;
+  hooked = true;
+  process.on('exit', () => sweep(true));
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  process.on('SIGHUP', onSignal);
+}
+
+export function registerSensitive(dir: string, o: { parentOnly?: boolean } = {}): void {
+  hook();
+  sensitive.set(dir, { parentOnly: o.parentOnly ?? false });
+}
+
+export async function removeSensitive(dir: string): Promise<void> {
+  sensitive.delete(dir);
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** Remove the run's parent and everything below (the end of a run). */
+export async function removeRunParent(): Promise<void> {
+  if (!parent) return;
+  const dir = parent;
+  parent = null;
+  sensitive.delete(dir);
+  await chmod(dir, 0o700).catch(() => undefined);
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** For tests: forget the current parent so the next call makes a new one. */
+export function resetRunParentForTests(): void {
+  parent = null;
+}
+
+/*
+ * Tool activity. A grader's folder holds the decrypted hidden tests while it
+ * grades; it must not exist while any tool process of the run is alive. The
+ * adapters mark their run; `whenNoTools` resolves once none is running.
+ */
+let active = 0;
+let waiters: (() => void)[] = [];
+
+export function toolStarted(): () => void {
+  active++;
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    active--;
+    if (active === 0) {
+      const w = waiters;
+      waiters = [];
+      for (const f of w) f();
+    }
+  };
+}
+
+export function toolsRunning(): number {
+  return active;
+}
+
+export function whenNoTools(): Promise<void> {
+  if (active === 0) return Promise.resolve();
+  return new Promise((resolve) => waiters.push(resolve));
+}

@@ -45,9 +45,24 @@ describe('question kinds', () => {
     expect(claimForQuestion('stage-agent-input').claim).toBe('asked');
   });
 
-  it("reads Lonca's own limits as gave-up and the environment as error", () => {
+  it("reads Lonca's own limits and every outside stop after the hand-off as gave-up", () => {
     for (const k of ['loop', 'retries', 'timeout', 'e2e-unverified']) expect(claimForQuestion(k).claim).toBe('gave-up');
-    for (const k of ['environment', 'base-sync', 'remote-branch']) expect(claimForQuestion(k).claim).toBe('error');
+    for (const k of ['environment', 'base-sync', 'remote-branch', 'pr-closed', 'dependency-ended', 'dependency-cycle', 'bases-conflict']) {
+      expect(claimForQuestion(k).claim).toBe('gave-up');
+    }
+  });
+
+  it('never reads a provider out of a question\'s text (abuse case)', () => {
+    // Act
+    const v = verdictOf(view({ status: 'awaiting', question: { kind: 'environment', text: 'API Error: 529 overloaded; 429 Too Many Requests; ECONNREFUSED; 500 Internal Server Error' } }));
+
+    // Assert
+    expect(v).toMatchObject({ kind: 'stopped', claim: 'gave-up', harnessIfGhGap: true });
+  });
+
+  it('marks only outside stops as Mihenk\'s when its stand-in gh had a gap', () => {
+    expect(verdictOf(view({ status: 'awaiting', question: { kind: 'pr-closed', text: 'closed' } }))).toMatchObject({ harnessIfGhGap: true });
+    expect(verdictOf(view({ status: 'awaiting', question: { kind: 'loop', text: 'again' } }))).not.toHaveProperty('harnessIfGhGap');
   });
 
   it('reads an unknown kind as an error that names it', () => {

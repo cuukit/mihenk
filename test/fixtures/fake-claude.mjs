@@ -23,11 +23,14 @@ if (log) appendFileSync(log, JSON.stringify({ args, prompt }) + '\n');
 
 const emit = (o) => process.stdout.write(JSON.stringify({ ...o, session_id: session }) + '\n');
 const configDir = process.env.CLAUDE_CONFIG_DIR;
-if (configDir) {
+const transcript = (o) => {
+  if (!configDir) return;
   const dir = path.join(configDir, 'projects', '-fake-project');
   mkdirSync(dir, { recursive: true });
-  appendFileSync(path.join(dir, `${session}.jsonl`), JSON.stringify({ prompt }) + '\n');
-}
+  appendFileSync(path.join(dir, `${session}.jsonl`), JSON.stringify(o) + '\n');
+};
+transcript({ type: 'user', prompt });
+if (log) appendFileSync(log.replace(/\.jsonl$/, '.env.jsonl'), JSON.stringify(process.env) + '\n');
 const git = (...a) => execFileSync('git', a, { stdio: 'pipe' }).toString();
 const usage = { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 };
 const result = (text, extra = {}) =>
@@ -42,15 +45,55 @@ const result = (text, extra = {}) =>
     ...extra,
   });
 
-emit({ type: 'system', subtype: 'init', model });
-emit({ type: 'assistant', message: { id: `m-${Date.now()}`, model, content: [{ type: 'tool_use', name: 'Edit' }], usage } });
+emit({
+  type: 'system',
+  subtype: 'init',
+  model,
+  tools: ['Bash', 'Edit'],
+  mcp_servers: [],
+  plugins: [{ name: 'cc-plugin-builtin', path: 'builtin' }],
+  skills: ['init'],
+  memory_paths: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1' ? null : { auto: '/x' },
+});
+const message = { id: `m-${session}-${args.includes('--resume') ? 'r' : 'f'}-${Date.now()}`, model, content: [{ type: 'tool_use', name: 'Edit' }], usage };
+emit({ type: 'assistant', message });
+transcript({ type: 'assistant', message });
 
 const review = args.includes('--resume');
+const commit = () => {
+  const branch = /`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake';
+  git('switch', '-q', '-c', branch);
+  writeFileSync('src/new.js', 'export const x = 1;\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'fake change');
+};
 if (mode === 'hang') {
   setInterval(() => {}, 1000);
 } else if (mode === 'overloaded') {
+  // free text only: no structured API-error signal
   result('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', { is_error: true, subtype: 'error_during_execution' });
   process.exit(1);
+} else if (mode === 'provider') {
+  emit({ type: 'assistant', is_api_error_message: true, error: 'server_error', message: { id: 'synthetic', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529' }] } });
+  result('API Error: 529 Overloaded', { is_error: true, subtype: 'success', terminal_reason: 'api_error', api_error_status: 529 });
+  process.exit(1);
+} else if (mode === 'tool-text') {
+  result('The test printed: 429 Too Many Requests, connect ECONNREFUSED 127.0.0.1:4310, HTTP/1.1 500 Internal Server Error.', { is_error: true, subtype: 'error_during_execution' });
+  process.exit(1);
+} else if (mode === 'review-fails') {
+  if (review) {
+    emit({ type: 'assistant', is_api_error_message: true, error: 'rate_limit', message: { id: 'synthetic', model: '<synthetic>', content: [] } });
+    result('API Error: 429', { is_error: true, terminal_reason: 'api_error', api_error_status: 429 });
+    process.exit(1);
+  }
+  commit();
+  result('Implemented and committed.');
+} else if (mode === 'never-clean') {
+  if (!review) commit();
+  result(review ? 'Fixed one more thing.' : 'Implemented and committed.');
+} else if (mode === 'dirty-question') {
+  writeFileSync('src/new.js', 'export const x = 1;\n');
+  result('I started on it.\n\nShould the discount also apply to gift cards?');
 } else if (mode === 'question') {
   result('I read the code.\n\nWhich currencies should be supported, and where do the rates come from?');
 } else if (mode === 'dirty') {
@@ -59,10 +102,6 @@ if (mode === 'hang') {
 } else if (review) {
   result('Checked every criterion.\nREVIEW: CLEAN');
 } else {
-  const branch = /`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake';
-  git('switch', '-q', '-c', branch);
-  writeFileSync('src/new.js', 'export const x = 1;\n');
-  git('add', '-A');
-  git('commit', '-q', '-m', 'fake change');
+  commit();
   result('Implemented and committed.');
 }

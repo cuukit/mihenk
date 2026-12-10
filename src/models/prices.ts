@@ -24,9 +24,10 @@ function lookup(table: PriceTable, model: string): Price | undefined {
 }
 
 /**
- * Cache writes with a one-hour lifetime, per model: the part of `cacheCreate`
- * priced at the one-hour rate. An adapter reports it in
- * `details.cacheCreate1h` (ModelUsage has a single cache-write count).
+ * Cache writes with a one-hour lifetime, per model, as older attempts
+ * recorded them in `details.cacheCreate1h`. New attempts carry it typed, in
+ * `ModelUsage.cacheCreate1h`, which wins; adapters still write the details
+ * key for one release, for readers that have not moved.
  */
 export type OneHourWrites = Record<string, number>;
 
@@ -44,7 +45,7 @@ export function costOf(usage: ModelUsage[], table: PriceTable, oneHour: OneHourW
   let usd = 0;
   for (const u of usage) {
     const p = lookup(table, u.model);
-    const long = Math.min(u.cacheCreate, oneHour[u.model] ?? 0);
+    const long = Math.min(u.cacheCreate, u.cacheCreate1h ?? oneHour[u.model] ?? 0);
     const parts: [number, number | undefined][] = [
       [u.input, p?.input],
       [u.output, p?.output],
@@ -64,12 +65,18 @@ export function costOf(usage: ModelUsage[], table: PriceTable, oneHour: OneHourW
 export function addUsage(into: ModelUsage[], more: ModelUsage[]): ModelUsage[] {
   const by = new Map(into.map((u) => [u.model, { ...u }]));
   for (const u of more) {
-    const cur = by.get(u.model) ?? { model: u.model, input: 0, output: 0, cacheCreate: 0, cacheRead: 0 };
+    const cur: ModelUsage = by.get(u.model) ?? { model: u.model, input: 0, output: 0, cacheCreate: 0, cacheRead: 0 };
     cur.input += u.input;
     cur.output += u.output;
     cur.cacheCreate += u.cacheCreate;
     cur.cacheRead += u.cacheRead;
+    if (u.cacheCreate1h !== undefined) cur.cacheCreate1h = (cur.cacheCreate1h ?? 0) + u.cacheCreate1h;
     by.set(u.model, cur);
   }
   return [...by.values()];
+}
+
+/** Per model, the one-hour cache writes of a usage list (the typed field), for the `details.cacheCreate1h` compatibility key. */
+export function oneHourOf(usage: ModelUsage[]): OneHourWrites {
+  return Object.fromEntries(usage.filter((u) => u.cacheCreate1h).map((u) => [u.model, u.cacheCreate1h!]));
 }

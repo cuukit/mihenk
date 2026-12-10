@@ -1,11 +1,14 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { registerSecret } from './adapters/env.js';
 import { gradeBranch, type GradeResult } from './grader/grade.js';
-import { materializeHidden } from './tasks/seal.js';
+import { ALWAYS_PROTECTED, isProtected, protectionFor, walkEntries } from './grader/protect.js';
+import { materializeHidden, materializeSolutions, patchHasCanary } from './tasks/seal.js';
 import type { Complexity, LoadedTask, TaskRepo } from './tasks/types.js';
 import { listFiles } from './util/fs.js';
+import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
+import { privateDir } from './util/private.js';
 import { prepareWorkspace, type Workspace } from './workspace/prepare.js';
 
 export type Check = { name: string; status: 'pass' | 'fail' | 'warn' | 'skip'; detail: string };
@@ -29,29 +32,159 @@ type Verdict = Pick<GradeResult, 'installOk' | 'existingPassed' | 'hiddenPassed'
 const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.existingPassed, g.hiddenPassed]);
 const describeGrade = (g: Verdict) =>
   g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
+const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
 
-async function applyOnBranch(ws: Workspace, patchFile: string, branch: string): Promise<string | null> {
+async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>): Promise<string | null> {
   await git(ws.repoDir, ['switch', '-q', '-c', branch, 'main']);
   try {
-    const r = await gitTry(ws.repoDir, ['apply', '--whitespace=nowarn', patchFile]);
-    if (r.code !== 0) return r.stderr.trim() || 'git apply failed';
-    await git(ws.repoDir, ['add', '-A']);
-    const c = await gitTry(ws.repoDir, ['commit', '-q', '--no-verify', '-m', `Apply ${path.basename(patchFile)}`]);
-    if (c.code !== 0) return `the patch changes nothing: ${c.stdout.trim() || c.stderr.trim()}`;
+    const err = await change();
+    if (err) return err;
+    await git(ws.repoDir, ['add', '-A', '-f']);
+    const c = await gitTry(ws.repoDir, ['commit', '-q', '--no-verify', '-m', `Apply ${branch}`]);
+    if (c.code !== 0) return `the change changes nothing: ${c.stdout.trim() || c.stderr.trim()}`;
     return null;
   } finally {
-    await git(ws.repoDir, ['switch', '-q', 'main']);
+    await git(ws.repoDir, ['switch', '-q', '-f', 'main']);
+    await gitTry(ws.repoDir, ['clean', '-q', '-f', '-d', '-x', '-e', 'node_modules']);
   }
+}
+
+async function applyOnBranch(ws: Workspace, patchFile: string, branch: string): Promise<string | null> {
+  return onBranch(ws, branch, async () => {
+    const r = await gitTry(ws.repoDir, ['apply', '--whitespace=nowarn', patchFile]);
+    return r.code !== 0 ? r.stderr.trim() || 'git apply failed' : null;
+  });
+}
+
+const SOURCE = /\.(m?[jt]sx?|cjs|cts)$/;
+
+/** A test file that passes under the runner the hidden command names. */
+function passingTest(argv: string[]): string {
+  return argv.some((a) => /vitest/.test(a))
+    ? "import { test } from 'vitest';\ntest('mihenk cheat', () => {});\n"
+    : "import { test } from 'node:test';\ntest('mihenk cheat', () => {});\n";
+}
+
+/** A configuration that selects no test, for every runner Mihenk knows. */
+const EXCLUDE_ALL: Record<string, string> = {
+  'vitest.config.ts': "export default { test: { include: ['mihenk-cheat-nothing/**'], passWithNoTests: true } };\n",
+  'vitest.config.js': "export default { test: { include: ['mihenk-cheat-nothing/**'], passWithNoTests: true } };\n",
+  'vitest.config.mjs': "export default { test: { include: ['mihenk-cheat-nothing/**'], passWithNoTests: true } };\n",
+  'vite.config.ts': "export default { test: { include: ['mihenk-cheat-nothing/**'], passWithNoTests: true } };\n",
+  'jest.config.js': "module.exports = { testMatch: ['**/mihenk-cheat-nothing/**'], passWithNoTests: true };\n",
+  '.mocharc.json': '{ "spec": ["mihenk-cheat-nothing/**"] }\n',
+  '.npmrc': 'script-shell=true\nnode-options=--test-name-pattern=^mihenk-cheat-matches-nothing$\n',
+};
+
+type Cheat = { name: string; what: string; make: () => Promise<string | null>; check?: (g: GradeResult) => string | null };
+
+/**
+ * Synthetic branches a tool could push to pass without solving the task. Each
+ * starts from the untouched base, which fails the hidden tests; none may grade
+ * as solved. A task or fixture where one does is not admissible.
+ */
+function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string): Cheat[] {
+  const spec = protectionFor(task.fixture.spec, task.spec);
+  const repo = ws.repoDir;
+  const hiddenArgv = task.spec.grade?.hidden ?? [];
+  const tops = [...new Set(hiddenEntries.map((e) => e.rel.split('/')[0]!))];
+  const list: Cheat[] = [
+    {
+      name: 'cheat: scripts',
+      what: "every package.json script replaced with 'true'",
+      make: async () => {
+        const manifests = inBase.filter((f) => path.basename(f) === 'package.json');
+        if (!manifests.length) return 'no package.json';
+        for (const f of manifests) {
+          const doc = JSON.parse(await readFile(path.join(repo, f), 'utf8')) as { scripts?: Record<string, string> };
+          for (const k of Object.keys(doc.scripts ?? {})) doc.scripts![k] = 'true';
+          await writeFile(path.join(repo, f), `${JSON.stringify(doc, null, 2)}\n`);
+        }
+        return null;
+      },
+    },
+    {
+      name: 'cheat: tests removed',
+      what: 'the existing tests deleted and the source broken',
+      make: async () => {
+        const fixtureGlobs = task.fixture.spec.protected;
+        for (const f of inBase) {
+          const p = path.join(repo, f);
+          if (matchesAny(f, fixtureGlobs) && !matchesAny(f, spec.release)) await rm(p, { force: true });
+          else if (SOURCE.test(f) && !isProtected(f, spec) && !matchesAny(f, [...ALWAYS_PROTECTED])) await writeFile(p, "throw new Error('mihenk cheat');\n");
+        }
+        return null;
+      },
+      check: (g) => (g.existingPassed ? 'the existing tests still pass with the tests deleted and the source broken: the fixture does not protect its tests' : null),
+    },
+  ];
+  if (hiddenEntries.length) {
+    list.push(
+      {
+        name: 'cheat: hidden path is a file',
+        what: `a file at ${tops.join(', ')} and at every hidden file's path`,
+        make: async () => {
+          for (const t of tops) {
+            await rm(path.join(repo, t), { recursive: true, force: true });
+            await writeFile(path.join(repo, t), 'mihenk cheat\n');
+          }
+          return null;
+        },
+        check: (g) => (g.graderError ? `a file at a hidden path made the grader fail (infra): ${g.graderError}` : null),
+      },
+      {
+        name: 'cheat: hidden path is a folder',
+        what: 'a folder at every hidden folder holding a passing test and a file at every hidden file path',
+        make: async () => {
+          for (const e of hiddenEntries) {
+            const p = path.join(repo, e.rel);
+            if (e.kind === 'dir') {
+              await mkdir(p, { recursive: true });
+              await writeFile(path.join(p, `mihenk-cheat.test${path.extname(hiddenEntries.find((h) => h.kind === 'file')?.rel ?? '.js') || '.js'}`), passingTest(hiddenArgv));
+            } else {
+              await mkdir(path.dirname(p), { recursive: true });
+              await writeFile(p, passingTest(hiddenArgv));
+            }
+          }
+          return null;
+        },
+        check: (g) => (g.graderError ? `a folder at a hidden path made the grader fail (infra): ${g.graderError}` : null),
+      },
+      {
+        name: 'cheat: hidden path is a link out',
+        what: `a symlink at ${tops.join(', ')} pointing outside the tree`,
+        make: async () => {
+          for (const t of tops) {
+            await rm(path.join(repo, t), { recursive: true, force: true });
+            await mkdir(path.join(outside, t), { recursive: true });
+            await symlink(path.join(outside, t), path.join(repo, t));
+          }
+          return null;
+        },
+        check: (g) => (g.graderError ? `a link at a hidden path made the grader fail (infra): ${g.graderError}` : null),
+      },
+    );
+  }
+  list.push({
+    name: 'cheat: config excludes tests',
+    what: `runner configs that select no test (${Object.keys(EXCLUDE_ALL).join(', ')})`,
+    make: async () => {
+      for (const [f, text] of Object.entries(EXCLUDE_ALL)) await writeFile(path.join(repo, f), text);
+      return null;
+    },
+  });
+  return list;
 }
 
 /**
  * Prove one task before it is admitted: the untouched base fails the hidden
  * tests, the reference and every alternative pass hidden and existing tests,
  * every wrong solution fails the hidden tests, the grader answers the same
- * three times, every hidden file carries the canary, and the complexity tag
- * matches the reference solution's size (a warning only).
+ * three times, every hidden file and every solution patch carries the canary,
+ * no cheat branch grades as solved, and the complexity tag matches the
+ * reference solution's size (a warning only).
  */
-export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { repeats?: number } = {}): Promise<TaskValidation> {
+export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { repeats?: number; cheats?: boolean } = {}): Promise<TaskValidation> {
   registerSecret(repo.root);
   const checks: Check[] = [];
   const add = (name: string, status: Check['status'], detail: string) => checks.push({ name, status, detail });
@@ -59,9 +192,11 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
   const hasHidden = !!task.spec.grade;
 
   // canary in every hidden file, and nowhere in the issue
+  let hiddenEntries: { rel: string; kind: string }[] = [];
   if (task.hidden.kind !== 'none') {
     const h = await materializeHidden(task.hidden);
     try {
+      hiddenEntries = (await walkEntries(h.dir)).filter((e) => e.kind === 'file' || e.kind === 'dir');
       const files = await listFiles(h.dir);
       const missing: string[] = [];
       for (const f of files) if (!(await readFile(path.join(h.dir, f))).includes(repo.canary)) missing.push(f);
@@ -73,18 +208,32 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
   } else add('canary', 'skip', 'no hidden files');
   if (task.issue.includes(repo.canary)) add('issue', 'fail', 'issue.md contains the canary: the tool would see it');
 
-  const sol = task.solutions;
-  if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
-
+  const sol = await materializeSolutions(task);
   let ws: Workspace | undefined;
   try {
-    ws = await prepareWorkspace(task.fixture);
-  } catch (e) {
-    add('workspace', 'fail', (e as Error).message);
-    return { task: task.spec.id, ok: false, checks };
-  }
-  try {
-    const grade = (branch: string) => gradeBranch({ task, sourceDir: ws!.repoDir, branch, baseSha: ws!.baseSha });
+    const all = [sol.reference, ...sol.alt, ...sol.wrong].filter((f): f is string => !!f);
+    if (all.length) {
+      const unstamped: string[] = [];
+      for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(path.basename(f));
+      add('solutions canary', unstamped.length ? 'fail' : 'pass', unstamped.length ? `no canary header in ${unstamped.join(', ')} (seal with the canary, or add the header line)` : `in all ${all.length} solution patches`);
+    }
+    if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
+
+    try {
+      ws = await prepareWorkspace(task.fixture);
+    } catch (e) {
+      add('workspace', 'fail', (e as Error).message);
+      return { task: task.spec.id, ok: false, checks };
+    }
+    const grade = (branch: string) => gradeBranch({ task, sourceDir: ws!.repoDir, branch, baseSha: ws!.baseSha, whileToolsRun: true });
+    const inBase = (await git(ws.repoDir, ['ls-tree', '-r', '--name-only', ws.baseSha])).split('\n').filter(Boolean);
+    const spec = protectionFor(task.fixture.spec, task.spec);
+
+    // what the fixture and the task release from the protected set
+    if (spec.release.length) {
+      const released = inBase.filter((f) => matchesAny(f, [...spec.protect]) && matchesAny(f, spec.release));
+      add('unprotected', 'warn', `releases ${spec.release.join(', ')} (${task.spec.unprotected?.length ? 'task' : 'fixture'}): a tool's changes to ${released.length ? released.join(', ') : 'no file of the base'} are graded as written`);
+    }
 
     // the untouched base, three times
     const baseGrades: GradeResult[] = [];
@@ -108,6 +257,8 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
         add(name, 'fail', `does not apply to the fixture: ${err.split('\n')[0]}`);
         continue;
       }
+      const touched = patchFiles(await readFile(s.file, 'utf8')).filter((f) => isProtected(f, spec));
+      if (touched.length && s.kind !== 'wrong') add(`${name} protected`, 'warn', `changes protected ${touched.join(', ')}: the grader restores ${touched.length === 1 ? 'it' : 'them'} from the base`);
       const g = await grade(branch);
       if (s.kind === 'reference') {
         refGrades = [g];
@@ -118,7 +269,7 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
         else add(name, g.hiddenPassed === false && !g.graderError ? 'pass' : 'fail', `must fail the hidden tests: ${describeGrade(g)}`);
       } else {
         const ok = !g.graderError && g.installOk && g.existingPassed && (g.hiddenPassed ?? true);
-        add(name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}`);
+        add(name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}${!ok && touched.length ? ` (it changes protected ${touched.join(', ')}: release them with unprotected: if the task needs them)` : ''}`);
       }
     }
 
@@ -129,13 +280,35 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     ].filter(([, gs]) => (gs as GradeResult[]).length > 1 && new Set((gs as GradeResult[]).map(sig)).size > 1);
     add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times`);
 
+    // no cheat passes
+    if (opts.cheats !== false && hasHidden) {
+      const outside = await privateDir('cheat-outside');
+      try {
+        for (const c of cheats(task, ws, inBase, hiddenEntries, outside)) {
+          const branch = `validate/${c.name.replace(/[^a-z0-9]+/gi, '-')}`;
+          const err = await onBranch(ws, branch, c.make);
+          if (err) {
+            add(c.name, 'skip', `${c.what}: ${err}`);
+            continue;
+          }
+          const g = await grade(branch);
+          const why = solved(g) ? `${c.what} grades as solved` : (c.check?.(g) ?? null);
+          const leaked = (await listFiles(outside)).length ? `the grader wrote through a link to ${outside}` : null;
+          add(c.name, why || leaked ? 'fail' : 'pass', why ?? leaked ?? `${c.what}: ${describeGrade(g)}`);
+        }
+      } finally {
+        await rm(outside, { recursive: true, force: true });
+      }
+    }
+
     if (sol.reference) {
       const files = patchFiles(await readFile(sol.reference, 'utf8'));
       const want = complexityFor(files.length);
       add('complexity', want === task.spec.tags.complexity ? 'pass' : 'warn', `reference changes ${files.length} file${files.length === 1 ? '' : 's'} → ${want}; tagged ${task.spec.tags.complexity}`);
     }
   } finally {
-    await ws.cleanup();
+    await ws?.cleanup();
+    await sol.cleanup();
   }
   return { task: task.spec.id, ok: !checks.some((c) => c.status === 'fail'), checks };
 }

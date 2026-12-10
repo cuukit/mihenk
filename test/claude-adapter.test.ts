@@ -34,10 +34,10 @@ afterAll(async () => {
 });
 
 async function attempt(variant: 'naive' | 'strong', mode: string, over: Partial<AttemptInput> = {}) {
-  process.env.FAKE_CLAUDE_MODE = mode;
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
-  const adapter = new ClaudeCodeAdapter({ variant, bin: FAKE, prices: await loadPrices() });
+  // The adapter passes only allow-listed variables: the fake's own come through the option.
+  const adapter = new ClaudeCodeAdapter({ variant, bin: FAKE, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: process.env.FAKE_CLAUDE_LOG! } });
   const events: unknown[] = [];
   const result = await adapter.run({
     attemptDir: ws.attemptDir,
@@ -68,13 +68,38 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(mine).toHaveLength(1);
     const args = mine[0]!.args;
     expect(args).toEqual(expect.arrayContaining(['-p', '--output-format', 'stream-json', '--verbose', '--model', 'claude-haiku-5-5', '--effort', 'low', '--permission-mode', 'bypassPermissions', '--session-id']));
+    expect(args.join(' ')).toContain('--setting-sources project,local --strict-mcp-config');
     expect(mine[0]!.prompt).toContain('Bulk discount on large carts');
     expect(mine[0]!.prompt).not.toContain('node --test');
     expect(result).toMatchObject({ claim: 'done', branch: 'feature/fake', where: 'clone', turns: 2, toolVersion: '9.9.9 (Fake Claude)' });
     expect(result.usage).toEqual([{ model: 'claude-haiku-5-5', input: 100, output: 50, cacheCreate: 200, cacheRead: 1000 }]);
     const files = await readdir(path.join(ws.attemptDir, 'transcripts'));
     expect(files).toContain('round-1.stream.jsonl');
-    expect(files.some((f) => /^session-.+\.jsonl$/.test(f))).toBe(true);
+    expect(await readdir(path.join(ws.attemptDir, 'transcripts', 'session'))).toEqual(expect.arrayContaining([expect.stringMatching(/^session-.+\.jsonl$/)]));
+    expect(result.details).toMatchObject({ mayAsk: false, claimBasis: 'work on a branch: graded', usageSource: expect.stringMatching(/^transcripts/) });
+    expect(result.details?.profile).toMatchObject({ kind: 'personal', source: 'init', loaded: { plugins: 0, builtinPlugins: 1, mcpServers: [], hooks: 0, userMemory: false, autoMemory: false } });
+  });
+
+  it('runs with an allow-listed environment: no NODE_OPTIONS, CI or stray secrets, fixed TZ and locale (abuse case)', async () => {
+    // Arrange
+    process.env.NODE_OPTIONS = '--require /tmp/evil.js';
+    process.env.CI = '1';
+    process.env.SOME_TOKEN = 'leak-me';
+    try {
+      // Act
+      await attempt('naive', 'commit');
+      // Assert
+      const envs = (await readFile(process.env.FAKE_CLAUDE_LOG!.replace(/\.jsonl$/, '.env.jsonl'), 'utf8')).trim().split('\n');
+      const env = JSON.parse(envs[envs.length - 1]!) as Record<string, string>;
+      expect(env.NODE_OPTIONS).toBeUndefined();
+      expect(env.CI).toBeUndefined();
+      expect(env.SOME_TOKEN).toBeUndefined();
+      expect(env).toMatchObject({ TZ: 'UTC', LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    } finally {
+      delete process.env.NODE_OPTIONS;
+      delete process.env.CI;
+      delete process.env.SOME_TOKEN;
+    }
   });
 
   it('strong: names the test and gate commands and the branch, then resumes the same session to review', async () => {
@@ -88,16 +113,40 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     const session = mine[0]!.args[mine[0]!.args.indexOf('--session-id') + 1];
     expect(mine[1]!.args).toEqual(expect.arrayContaining(['--resume', session]));
     expect(mine[1]!.prompt).toContain('git diff main...mihenk/ex-bulk-discount');
-    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/ex-bulk-discount', details: { rounds: 2, reviewClean: true } });
+    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/ex-bulk-discount', details: { rounds: 2, reviewClean: true, reviewStop: 'REVIEW: CLEAN', mayAsk: true } });
     expect(result.usage[0]!.input).toBe(200);
+  });
+
+  it('keeps "done" when a review round fails after a good first round (abuse case)', async () => {
+    const { result } = await attempt('strong', 'review-fails');
+    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/ex-bulk-discount' });
+    expect(result.details?.reviewInterrupted).toMatchObject({ round: 2, claim: 'provider-error' });
+    expect(String(result.details?.claimBasis)).toMatch(/interrupted/);
+  });
+
+  it('without a money cap, stops after two review rounds', async () => {
+    const { result } = await attempt('strong', 'never-clean');
+    expect(result.details).toMatchObject({ rounds: 3, reviewClean: false, reviewStop: '2 review rounds done' });
+  });
+
+  it('with a money cap, reviews until the next round would pass it', async () => {
+    const { result } = await attempt('strong', 'never-clean', { budget: { minutes: 1, usd: 0.0003 } });
+    const rounds = result.details?.rounds as number;
+    expect(rounds).toBeGreaterThan(3);
+    expect(rounds).toBeLessThanOrEqual(12);
+    expect(String(result.details?.reviewStop)).toMatch(/cap/);
+    expect(result.details?.spentUsd as number).toBeLessThanOrEqual(0.0003);
+    const mine = (await calls()).slice(-rounds);
+    expect(mine[0]!.args).toEqual(expect.arrayContaining(['--max-budget-usd']));
   });
 
   it('a question with nothing committed is a claim of "asked"', async () => {
     const { result } = await attempt('strong', 'question');
     expect(result.claim).toBe('asked');
     expect(result.branch).toBeNull();
-    expect(result.question).toMatch(/Which currencies/);
+    expect(result.question).toMatch(/I read the code\.[\s\S]*Which currencies/);
     expect(result.details?.rounds).toBe(1);
+    expect(result.details?.claimBasis).toMatch(/equals the base commit/);
   });
 
   it('work left uncommitted is committed for the tool and marked', async () => {
@@ -107,10 +156,25 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect((await gitTry(ws.repoDir, ['show', '--stat', 'mihenk/uncommitted'])).stdout).toContain('src/new.js');
   });
 
-  it('a provider error becomes an error claim carrying its text', async () => {
-    const { result } = await attempt('naive', 'overloaded');
-    expect(result.claim).toBe('error');
-    expect(result.error).toMatch(/overloaded/i);
+  it('a provider error the stream marks as one is a provider-error claim', async () => {
+    const { result } = await attempt('naive', 'provider');
+    expect(result.claim).toBe('provider-error');
+    expect(result.error).toMatch(/server_error \(HTTP 529\)/);
+  });
+
+  it('provider words in free text alone are the tool\'s error (abuse case)', async () => {
+    for (const mode of ['overloaded', 'tool-text']) {
+      const { result } = await attempt('naive', mode);
+      expect(result.claim).toBe('error');
+      await ws?.cleanup();
+      ws = undefined;
+    }
+  });
+
+  it('uncommitted work that ends with a question is graded, not "asked" (abuse case)', async () => {
+    const { result } = await attempt('strong', 'dirty-question');
+    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/uncommitted' });
+    expect(result.details?.finalQuestion).toMatch(/gift cards\?/);
   });
 
   it('the budget stops a hanging tool and kills its process tree', async () => {

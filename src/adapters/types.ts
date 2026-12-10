@@ -4,8 +4,23 @@ import type { Fixture } from '../tasks/types.js';
 export type { Fixture } from '../tasks/types.js';
 export type { ModelSetting } from '../models/settings.js';
 
-export type Claim = 'done' | 'asked' | 'gave-up' | 'timeout' | 'error';
-export type ModelUsage = { model: string; input: number; output: number; cacheCreate: number; cacheRead: number };
+/**
+ * What the tool says happened. `provider-error`: the adapter saw, in a
+ * structured signal of the tool (never in text a model, a tool or a test
+ * wrote), that the model provider failed; it is `infra`. `error` is the
+ * tool's own failure.
+ */
+export type Claim = 'done' | 'asked' | 'gave-up' | 'timeout' | 'error' | 'provider-error';
+export type ModelUsage = {
+  model: string;
+  input: number;
+  output: number;
+  /** Every cache write, both lifetimes. */
+  cacheCreate: number;
+  cacheRead: number;
+  /** The part of `cacheCreate` written with a one-hour lifetime (priced higher); absent: unknown, priced as five-minute writes. */
+  cacheCreate1h?: number;
+};
 export type AttemptInput = {
   attemptDir: string;        // where the adapter may keep its own files and must put transcripts/
   repoDir: string;           // the fresh clone, on main at the base commit, origin = the bare remote
@@ -14,7 +29,15 @@ export type AttemptInput = {
   issue: { key: string; title: string; markdown: string };
   fixture: Fixture;          // install/test/gate/run commands
   models: ModelSetting;      // see models/<name>.yaml
+  /**
+   * `usd`: a money cap for this attempt. The strong baseline keeps reviewing
+   * until it is clean or the next round would pass it (see
+   * docs/fairness.md); the runner derives it from Lonca's median cost per
+   * complexity tier.
+   */
   budget: { minutes: number; usd?: number };
+  /** The port the fixture's app should listen on for this attempt (fixture.run), chosen free by the runner; absent: the fixture's own. */
+  port?: number;
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -24,7 +47,7 @@ export type AttemptResult = {
   where: 'remote' | 'clone';
   usage: ModelUsage[];
   turns: number | null;
-  question?: string;         // when claim is 'asked'
+  question?: string;         // when claim is 'asked': the full text, for a person to judge
   toolVersion: string;       // e.g. `claude --version`
   details?: Record<string, unknown>;   // tool-specific figures (rounds, stage costs…)
   error?: string;

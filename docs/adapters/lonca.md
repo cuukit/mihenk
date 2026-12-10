@@ -39,8 +39,10 @@ login-shell wrapper.
    client as started from the app itself. The app's environment is only what
    `--env` names: the profile, `SHELL` set to a wrapper that answers Lonca's
    `$SHELL -ilc` PATH probe with a PATH whose first entry is the stand-in
-   `gh`, a git config of its own, `TMPDIR`, `ANTHROPIC_MODEL` (below) and
-   `CLAUDE_CONFIG_DIR` for a dedicated profile.
+   `gh` (copied into the attempt folder, so no path names Mihenk's
+   repository), a git config of its own, `TMPDIR`, `TZ=UTC`,
+   `LANG`/`LC_ALL=en_US.UTF-8`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`,
+   `ANTHROPIC_MODEL` (below) and `CLAUDE_CONFIG_DIR` for a dedicated profile.
 4. **Client.** Over DevTools, in the renderer: `operator.setEnabled`,
    `operator.addClient {grant: steer}`, `operator.updateClient {actWithoutAsking: true}`.
    The client then runs Lonca's launcher (`state/operator/lonca-operator`)
@@ -67,9 +69,9 @@ login-shell wrapper.
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
 | `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below), 15 min each |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands |
-| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one free port; only when the fixture has `run` |
-| `agents` | `claude-stage` (terminal stage agents) and `claude-lead` (the leads) |
-| `ai` | `claude -p {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
+| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
+| `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
+| `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
 | `orchestration.stage_agents.*` | model and effort from `models.roles.<role>`, else `models.default` |
 | `orchestration.workspace_lead` | `claude-lead`, `models.roles.lead`, transport `cli`; the task leads take the same |
 | `orchestration.concurrency` | 1 |
@@ -94,12 +96,36 @@ to run it. `details.config.install` says which route a fixture took.
 | paused for a variable (`pause.by: variables`) | `asked` |
 | question `loop`, `retries`, `timeout`, `e2e-unverified` | `gave-up` |
 | another pause, status `done` before a PR | `gave-up` |
-| question `environment`, `base-sync`, `remote-branch`, `pr-closed` | `error` with the question's text and evidence: the infra rule decides by its text (a provider signature is `infra`, anything else `stuck`) |
-| question `dependency-ended`, `dependency-cycle`, `bases-conflict` | `error` (an attempt has one task; these are the harness's) |
-| a kind not in this table | `error` naming it, so a new kind is seen |
+| question `environment`, `base-sync`, `remote-branch`, `pr-closed`, `dependency-ended`, `dependency-cycle`, `bases-conflict` | `gave-up` with the question's text and evidence (table below); `infra` only through a gap in the stand-in gh |
+| a kind not in this table | `error` naming it (`stuck`), so a new kind is seen |
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
 | `signal` aborted | `error: aborted` |
-| launch, DevTools, MCP or hand-off failed | the adapter throws: `infra` |
+| launch, DevTools, MCP or hand-off failed **before** a successful hand-off | the adapter throws: `infra` |
+| after the hand-off: the app crashed, an MCP call timed out, `task_status` unreadable 15 times in a row | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
+
+**Outside stops, by kind** (Infra rule version 2). Lonca's questions carry
+free text and an optional place, never a structured cause, and the text can
+hold what a test, a dev server or a model wrote, so it is never read for a
+provider signature. Each kind was checked in Lonca's source against what
+Mihenk's setup (a fresh clone with one commit, a fresh bare remote, the
+stand-in gh, one task) can produce:
+
+| Kind | What raises it in Lonca | Can Mihenk's setup cause it? | Claim |
+| --- | --- | --- | --- |
+| `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and the attempt is the harness's (the adapter throws: `infra`, `details.ghGaps`). A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
+| `pr-closed` | the PR was closed without merging | Only the stand-in gh can close one; the same gh-gap rule applies | `gave-up` |
+| `base-sync` | retired kind (kept for old records) | No | `gave-up` |
+| `remote-branch` | setup found a branch of the task's name already on the remote | No: the bare remote is fresh and holds only `main` | `gave-up` |
+| `dependency-ended`, `dependency-cycle`, `bases-conflict` | dependencies between tasks | No: an attempt hands off one task with no dependencies | `gave-up` |
+
+**Provider errors.** Lonca keeps a stage run's error as text only
+(`ai/streamJson.ts`), and no field in `task_status` or `pipeline_run` says a
+run failed on the provider. So after the hand-off Lonca never gets `infra`
+for a provider outage, while the Claude Code arms do (from Claude Code's
+structured `api_error` signal). `details.apiErrors` counts the API-error
+messages Claude Code wrote into the attempt's transcripts, by kind, as
+evidence for a human; it does not change the outcome. docs/fairness.md lists
+this asymmetry.
 
 A stop counts only while the question waits for the person: `consulting`
 (the leads hold it) is still running, and a stop must hold for 60 s with no
@@ -121,8 +147,9 @@ profile's `projects/` whose working directories all lie under one of the
 attempt's roots (the attempt folder, the clone, Lonca's worktrees beside the
 clone, the orchestrator folder in `$TMPDIR` where the leads work) is copied to
 `transcripts/claude/` and counted, each assistant message once, with the
-one-hour cache writes in `details.cacheCreate1h`. `turns` is the number of
-assistant messages.
+one-hour cache writes in `ModelUsage.cacheCreate1h` (and, for one release,
+`details.cacheCreate1h`). `turns` is the number of assistant messages.
+`details.usageSource` says what is included.
 
 `details.lonca` is Lonca's own view from `lonca.db`: each stage agent run
 (stage, round, model, outcome, its recorded cost and tokens), cost per stage,
@@ -138,6 +165,23 @@ when no `--model` is given; every run that names a model is unaffected.
 `details.pinnedNonStageModel` records it, `details.models` lists every model
 the transcripts show, and `details.unexpectedModels` those the setting does
 not name.
+
+## The Claude profile
+
+Lonca already isolates every Claude Code process it starts (stage agents,
+leads, the Configurator: `agent/isolation.ts` appends
+`--strict-mcp-config --setting-sources project,local`, plus its own
+`--settings`), and Mihenk writes the same flags into the stage agents'
+command and into `ai.args`, which Lonca does not isolate itself. The app's
+environment adds `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. So the person's
+plugins, hooks, MCP servers, user `CLAUDE.md` and settings do not load; the
+built-in plugins and the account's own skills still do.
+
+`details.profile` is read from the agents' transcripts (`profileFromTranscripts`
+in `src/adapters/profile.ts`): the hooks that ran, the skills listed, the MCP
+servers seen, whether a user memory file was attached, with a hash, so two
+attempts can be compared. `details.mayAsk` is `true`: Lonca asks the person
+when it cannot decide.
 
 ## Outside the attempt folder
 
@@ -178,7 +222,11 @@ does the same for the clone, and forgets it afterwards.
 - The leads' effort and model come from `roles.lead`; the task leads have no
   separate role.
 - `budget.usd` is checked once a minute, from the transcripts.
+- An outside stop is the tool's unless Mihenk's stand-in gh had a gap; a
+  provider outage after the hand-off counts against Lonca (see "Provider
+  errors").
 - Only one release (12.5.7) has been driven. The renderer's operator calls,
   `task_status`'s shape and the database columns read in `db.ts` are
   Lonca's internals and may change between releases; a change shows as an
-  `infra` attempt, or as an empty `details.lonca`.
+  `infra` attempt (before the hand-off), a `stuck` one (after it), or as an
+  empty `details.lonca`.

@@ -3,8 +3,15 @@ import type { Claim } from '../types.js';
 /*
  * What a Lonca stop means for Mihenk. Lonca's question kinds are listed in
  * its src/shared/pipeline.ts (QUESTION_KINDS); docs/adapters/lonca.md keeps
- * the same table. A kind missing here falls to `error`, so a new kind in a
- * release is visible rather than silently counted as a stop of the tool.
+ * the same table with the reasons. After the hand-off every stop is the
+ * tool's (`asked`, or `gave-up` with Lonca's own words kept): Lonca records no
+ * structured cause that would tell a provider or Mihenk's setup apart, and its
+ * question text can carry what a tool, a test or a dev server wrote, so it is
+ * never read for one. The one exception is structural: a stop about the
+ * outside (`environment`, `pr-closed`) after Lonca called Mihenk's stand-in
+ * gh for something it has no fake for (gh-calls.jsonl `unknown`) is Mihenk's.
+ * A kind missing here falls to `error` naming it, so a new kind in a release
+ * is visible.
  */
 export const QUESTION_CLAIMS: Record<string, Claim> = {
   // The pipeline asks the person to decide or to supply something.
@@ -15,16 +22,20 @@ export const QUESTION_CLAIMS: Record<string, Claim> = {
   timeout: 'gave-up',
   loop: 'gave-up',
   'e2e-unverified': 'gave-up',
-  // Outside the code: the machine, git, the remote, GitHub. Error, for the infra rule to judge by its text.
-  environment: 'error',
-  'base-sync': 'error',
-  'remote-branch': 'error',
-  'pr-closed': 'error',
-  // Dependencies between tasks: an attempt has one task, so these are the harness's fault.
-  'dependency-ended': 'error',
-  'dependency-cycle': 'error',
-  'bases-conflict': 'error',
+  // Outside the code. Mihenk's setup is a fresh clone, a fresh bare remote and a stand-in gh; none of these
+  // questions arises from it except through a gh gap (see above).
+  environment: 'gave-up',
+  'base-sync': 'gave-up',
+  'remote-branch': 'gave-up',
+  'pr-closed': 'gave-up',
+  // Dependencies between tasks: an attempt hands off one task, so only Lonca itself can have made one.
+  'dependency-ended': 'gave-up',
+  'dependency-cycle': 'gave-up',
+  'bases-conflict': 'gave-up',
 };
+
+/** Kinds whose stop is Mihenk's when Lonca hit a gap in the stand-in gh. */
+export const GH_GAP_KINDS = new Set(['environment', 'pr-closed']);
 
 export function claimForQuestion(kind: string | null | undefined): { claim: Claim; known: boolean } {
   const claim = kind ? QUESTION_CLAIMS[kind] : undefined;
@@ -45,7 +56,7 @@ export type TaskView = {
 export type Verdict =
   | { kind: 'running' }
   | { kind: 'done' }
-  | { kind: 'stopped'; claim: Claim; question?: string; error?: string; questionKind: string | null };
+  | { kind: 'stopped'; claim: Claim; question?: string; error?: string; questionKind: string | null; harnessIfGhGap?: boolean };
 
 /** Statuses in which Lonca, or its leads, are still at work. */
 const WORKING = new Set(['queued', 'active', 'consulting']);
@@ -72,7 +83,7 @@ export function verdictOf(view: TaskView): Verdict {
   const evidence = q?.evidence ? `\n\n${q.evidence}` : '';
   if (!known) return { kind: 'stopped', claim, error: `unknown Lonca question kind "${kind ?? 'none'}" at ${view.stage}/${view.status}: ${text}${evidence}`, questionKind: kind };
   if (claim === 'asked') return { kind: 'stopped', claim, question: text, questionKind: kind };
-  return { kind: 'stopped', claim, error: `${kind}: ${text}${evidence}`, questionKind: kind };
+  return { kind: 'stopped', claim, error: `${kind}: ${text}${evidence}`, questionKind: kind, ...(GH_GAP_KINDS.has(kind ?? '') ? { harnessIfGhGap: true } : {}) };
 }
 
 /** Reads task_status's answer, which nests the pipeline under `data` in some releases. */

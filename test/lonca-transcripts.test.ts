@@ -27,8 +27,8 @@ describe('transcript usage', () => {
 
     // Assert
     expect(s.usage).toEqual([
-      { model: 'claude-haiku-5-5', input: 10, output: 5, cacheCreate: 1000, cacheRead: 200 },
-      { model: 'claude-opus-5-5', input: 3, output: 7, cacheCreate: 50, cacheRead: 0 },
+      { model: 'claude-haiku-5-5', input: 10, output: 5, cacheCreate: 1000, cacheRead: 200, cacheCreate1h: 600 },
+      { model: 'claude-opus-5-5', input: 3, output: 7, cacheCreate: 50, cacheRead: 0, cacheCreate1h: 50 },
     ]);
     expect(s.cacheCreate1h).toEqual({ 'claude-haiku-5-5': 600, 'claude-opus-5-5': 50 });
     expect(s.messages).toEqual({ 'claude-haiku-5-5': 1, 'claude-opus-5-5': 1 });

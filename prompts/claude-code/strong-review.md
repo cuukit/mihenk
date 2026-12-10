@@ -14,6 +14,8 @@ Review the work you just committed on `{{branch}}`, as a strict reviewer would.
 {{gate}}
    ```
 
+   {{run}}
+
 4. Fix every problem you find and commit the fixes on `{{branch}}`.
 
 When nothing needed fixing, reply with exactly `REVIEW: CLEAN` on the last

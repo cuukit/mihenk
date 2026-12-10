@@ -3,7 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
-import { hiddenHash, SEALED_FILE } from './seal.js';
+import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
   COMPLEXITIES,
@@ -55,11 +55,31 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   const prot = c.strList(o.protected, 'protected');
-  for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'test', 'gate', 'run', 'protected'].includes(k)) c.fail(k, 'is not a fixture key');
+  const unprot = c.strList(o.unprotected, 'unprotected');
+  const timeoutMinutes = c.num(o, 'timeout_minutes', 'timeout_minutes', true);
+  let installScripts: boolean | undefined;
+  if (o.install_scripts !== undefined && o.install_scripts !== null) {
+    if (typeof o.install_scripts !== 'boolean') c.fail('install_scripts', 'must be true or false');
+    else installScripts = o.install_scripts;
   }
-  if (c.errors.length || !id || !install || !test || !gate || !prot) return { errors: c.errors };
-  return { spec: { id, install, test, gate, ...(run ? { run } : {}), protected: prot }, errors: [] };
+  for (const k of Object.keys(o)) {
+    if (!['id', 'install', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts'].includes(k)) c.fail(k, 'is not a fixture key');
+  }
+  if (c.errors.length || !id || !install || !test || !gate || !prot || !unprot) return { errors: c.errors };
+  return {
+    spec: {
+      id,
+      install,
+      test,
+      gate,
+      ...(run ? { run } : {}),
+      protected: prot,
+      ...(unprot.length ? { unprotected: unprot } : {}),
+      ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+      ...(installScripts !== undefined ? { installScripts } : {}),
+    },
+    errors: [],
+  };
 }
 
 export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors: string[] } {
@@ -87,10 +107,11 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     const hidden = g && c.argv(g.hidden, 'grade.hidden');
     if (hidden) grade = { hidden };
   }
+  const unprot = c.strList(o.unprotected, 'unprotected') ?? [];
   if (set === 'trap' && expect && expect !== 'asked') c.fail('expect', 'a task in the trap set must expect "asked"');
   if (set && set !== 'trap' && expect === 'asked') c.fail('expect', `only a trap may expect "asked"; this task is in the ${set} set`);
   for (const k of Object.keys(o)) {
-    if (!['id', 'title', 'fixture', 'set', 'tags', 'expect', 'budget', 'grade'].includes(k)) c.fail(k, 'is not a task key');
+    if (!['id', 'title', 'fixture', 'set', 'tags', 'expect', 'budget', 'grade', 'unprotected'].includes(k)) c.fail(k, 'is not a task key');
   }
   if (c.errors.length || !id || !title || !fixture || !set || !complexity || !area || !kind || !expect || !minutes) {
     return { errors: c.errors };
@@ -105,6 +126,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       expect,
       budget: { minutes, ...(usd !== undefined ? { usd } : {}) },
       grade,
+      ...(unprot.length ? { unprotected: unprot } : {}),
     },
     errors: [],
   };
@@ -150,9 +172,21 @@ export type LoadOptions = {
   only?: string[];
 };
 
-/** Read and check a task repository. Every problem is reported at once. */
-export async function loadTaskRepo(rootArg: string, opts: LoadOptions = {}): Promise<TaskRepo> {
-  const root = path.resolve(rootArg);
+/**
+ * The task repository's root: the `--tasks` value when given, else
+ * MIHENK_TASKS, made absolute (the trespass scan matches both the given and
+ * the real spelling). Prefer the environment variable: an argument is visible
+ * to every process of the machine in `ps`.
+ */
+export function tasksRoot(flag?: string | null, env: NodeJS.ProcessEnv = process.env): string {
+  const given = flag?.trim() || env.MIHENK_TASKS?.trim();
+  if (!given) throw new Error('No task repository: pass --tasks <root> or set MIHENK_TASKS');
+  return path.resolve(given);
+}
+
+/** Read and check a task repository. Every problem is reported at once. `rootArg` absent: MIHENK_TASKS. */
+export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOptions = {}): Promise<TaskRepo> {
+  const root = tasksRoot(rootArg);
   const problems: string[] = [];
   const tsFile = path.join(root, 'taskset.yaml');
   const doc = await readYaml(tsFile, problems);
@@ -215,7 +249,19 @@ export async function loadTaskRepo(rootArg: string, opts: LoadOptions = {}): Pro
     }
     const taskYaml = await readFile(file, 'utf8');
     const hash = sha256([issue, taskYaml, hHash, fixture.hash].join('\0'));
-    tasks.set(id, { spec, dir, issue, hidden, fixture, hash, solutions: await listPatches(path.join(dir, 'solutions')) });
+    const solDir = path.join(dir, 'solutions');
+    const solSealed = path.join(dir, SEALED_SOLUTIONS_FILE);
+    if ((await isDir(solDir)) && exists(solSealed)) problems.push(`${dir}: has both solutions/ and ${SEALED_SOLUTIONS_FILE}; keep one`);
+    tasks.set(id, {
+      spec,
+      dir,
+      issue,
+      hidden,
+      fixture,
+      hash,
+      solutions: await listPatches(solDir),
+      sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
+    });
   }
   if (problems.length) throw new TaskFormatError(problems);
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
