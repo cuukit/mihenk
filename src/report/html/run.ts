@@ -118,13 +118,55 @@ function verdict(fig: RunFigures): Raw {
   const { domain, ticks } = scoreDomain();
   const title = s && s.value !== null ? `Mihenk score ${score(s.value)}, 95% interval ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
   return html`<div class="stone" data-figure="score">
-<p class="label">Mihenk score of <span class="id">${f.arm}</span>, 0 to 100, with its 95% interval</p>
+<p class="label">Mihenk score of <span class="id">${f.arm}</span> on the <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
 <p class="big">${score(s?.value)}<span class="ci">${interval(s?.interval ?? null)}</span></p>
 ${s?.label ? html`<p class="flag" data-flag="incomplete">${badge('warn', '!', s.label)}: infra attempts stay out of p, so the score is shown but no verdict rests on it. <code>mihenk run --resume ${fig.run} --retry-infra</code> completes it.</p>` : ''}
 <div class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, axis: true, title, size: 'hero' })}</div>
-<p class="facts">${s?.tasks ?? 0} scoring tasks × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
+<p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
+${otherTrackLine(f)}
 ${fig.tier === 'pilot' ? html`<p><span class="pilot">pilot — not a public figure</span></p>` : ''}
 </div>`;
+}
+
+/** The other track's score, apart: synthetic tasks beside a real headline are the integrity pool and traps, at ceiling for current models. */
+function otherTrackLine(f: ArmFigures): Raw {
+  const o = f.otherTrack;
+  if (!o) return html``;
+  const why =
+    o.track === 'synthetic'
+      ? ' Synthetic fixtures are at ceiling for current models; they serve as the integrity pool and as traps, so they stay out of the headline.'
+      : '';
+  return html`<p class="facts" data-figure="other-track">The ${o.track} tasks apart: ${score(o.value)} ${interval(o.interval)} on ${o.tasks} tasks, ${o.attempts} counted attempts.${why}</p>`;
+}
+
+const httpUrl = (s: string | undefined) => (s && /^https?:\/\/[^\s"'<>]+$/.test(s) ? s : null);
+const link = (s: string | undefined, text?: string): Raw => {
+  const u = httpUrl(s);
+  return u ? html`<a href="${u}">${text ?? u}</a>` : html`${s ?? '—'}`;
+};
+
+/** Where the real tasks come from. Held-out tasks: only their repository, licence and count, never a PR. */
+function sourcesSection(fig: RunFigures): Raw {
+  const src = fig.sources;
+  if (!src.tasks.length && !src.heldOut.length) return html``;
+  return html`<section id="sources"><h2>Sources and licences</h2>
+<p>The real tasks are changes merged into these open-source repositories after the models' training cutoff, each at the commit before its fix, under the repository's own licence. The issue text and the tests come from the repository's contributors.</p>
+${
+  src.tasks.length
+    ? html`<div class="scroll"><table data-figure="sources"><thead><tr><th scope="col">Task</th><th scope="col">Repository</th><th scope="col">Licence</th><th scope="col">Base</th><th scope="col">Pull request</th><th scope="col">Issue</th><th scope="col">Merged</th></tr></thead><tbody>${src.tasks.map(
+        (t) =>
+          html`<tr><th scope="row"><span class="id">${t.task}</span>${t.title ? html`<br><span class="small">${t.title}</span>` : ''}</th><td>${link(t.repo)}</td><td>${t.license}</td><td><code>${t.base ? t.base.slice(0, 12) : '—'}</code></td><td>${link(t.pr)}</td><td>${link(t.issue)}</td><td class="nw">${t.merged ?? '—'}</td></tr>`,
+      )}</tbody></table></div>`
+    : ''
+}
+${
+  src.heldOut.length
+    ? html`<h3>Held-out tasks</h3><p>Only the repository and the licence: the change a held-out task comes from is never named.</p><div class="scroll"><table data-figure="sources-heldout"><thead><tr><th scope="col">Repository</th><th scope="col">Licence</th><th scope="col" class="num">Tasks</th></tr></thead><tbody>${src.heldOut.map(
+        (h) => html`<tr><td>${link(h.repo)}</td><td>${h.license}</td><td class="num">${h.tasks}</td></tr>`,
+      )}</tbody></table></div>`
+    : ''
+}
+</section>`;
 }
 
 function integrityBadge(f: ArmFigures): Raw {
@@ -228,6 +270,7 @@ function slices(fig: RunFigures): Raw {
     ['complexity', 'By complexity'],
     ['area', 'By area'],
     ['kind', 'By kind'],
+    ['source', 'By source (real or synthetic)'],
   ] as const;
   return html`<section id="slices"><h2>Slices</h2>
 <p>Each dimension on its own, never crossed, and descriptive only: no verdicts. A slice with fewer than ${MIN_SLICE_TASKS} tasks shows its raw counts.</p>
@@ -351,7 +394,7 @@ export function reasonsOf(p: { reasons: string[]; descriptive: boolean }): Raw |
 }
 
 function tagsOf(r: AttemptRow): string {
-  return [r.set ? `set:${r.set}` : '', ...(r.tags ? Object.entries(r.tags).map(([k, v]) => `${k}:${v}`) : [])].filter(Boolean).join(' ');
+  return [r.set ? `set:${r.set}` : '', `source:${r.track}`, ...(r.tags ? Object.entries(r.tags).map(([k, v]) => `${k}:${v}`) : [])].filter(Boolean).join(' ');
 }
 
 function detailRow(r: AttemptRow, id: string): Raw {
@@ -373,7 +416,7 @@ function taskTable(fig: RunFigures): Raw {
   const groups = visible.map((r, i) => {
     const id = `att-${i}`;
     return html`<tbody class="r" data-task="${r.task}" data-arm="${r.arm}" data-n="${r.n}" data-outcome="${r.outcome ?? 'aborted'}" data-cost="${r.costUsd ?? ''}" data-wall="${r.wallMs}" data-tags="${tagsOf(r)}" data-search="${`${r.task} ${r.title ?? ''}`.toLowerCase()}">
-<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}</th><td><span class="id">${r.arm}</span></td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.wallMs)}</td><td class="num">${r.turns ?? '—'}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
+<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}${r.source ? html`<br><span class="small quiet" data-figure="task-source">${link(r.source.repo)} · ${r.source.license}${r.source.pr ? html` · ${link(r.source.pr, 'PR')}` : ''}</span>` : ''}${r.gateRedAtBase ? html`<span class="two">${badge('warn', '!', 'gate red at base')}</span>` : ''}</th><td><span class="id">${r.arm}</span></td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.wallMs)}</td><td class="num">${r.turns ?? '—'}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
 ${detailRow(r, id)}
 </tbody>`;
   });
@@ -459,6 +502,7 @@ ${consistencySection(fig)}
 ${traps(fig)}
 ${costTime(fig)}
 ${taskTable(fig)}
+${sourcesSection(fig)}
 ${history(fig)}
 ${limits(
   fig.arms.map((f) => ({ arm: f.arm, reasons: f.infra.reasons })),

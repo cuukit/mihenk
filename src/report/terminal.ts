@@ -43,7 +43,12 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   } else if (f.score) {
     const s = f.score;
     const ci = s.interval ? `[${s.interval.lo.toFixed(1)}, ${s.interval.hi.toFixed(1)}]` : '';
-    L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${s.tasks} tasks · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`)}`);
+    L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${s.track} tasks: ${s.tasks} · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`)}`);
+    const o = f.otherTrack;
+    if (o) {
+      const oci = o.interval ? ` [${o.interval.lo.toFixed(1)}, ${o.interval.hi.toFixed(1)}]` : '';
+      L.push(`  ${p('quiet', `${o.track} tasks apart: ${o.value === null ? '—' : o.value.toFixed(1)}${oci} · ${o.tasks} tasks · ${o.attempts} attempts${o.track === 'synthetic' ? ' · the integrity pool and traps, at ceiling for current models: not in the headline' : ''}`)}`);
+    }
     if (s.label) L.push(`  ${p('warning', `! ${s.label}`)}  ${p('quiet', 'infra attempts stay out of p; complete the run with --resume <id> --retry-infra')}`);
     if (s.interval) L.push(`  ${p('quiet', `interval: ${s.interval.method}`)}`);
   }

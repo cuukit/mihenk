@@ -27,7 +27,7 @@ import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepa
 import { capsOf, matchBudget } from './budget.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
-import type { AttemptRecord, MihenkBuild, PlannedAttempt, Provenance, RunMeta, TaskMeta, Tier } from './types.js';
+import type { AttemptRecord, MihenkBuild, PlannedAttempt, Provenance, RunMeta, TaskMeta, TaskSource, Tier } from './types.js';
 
 export const DEFAULT_MARGIN = 10;
 
@@ -184,7 +184,38 @@ export function resumeDifferences(meta: RunMeta, now: { fingerprint: string; set
 }
 
 export function taskMeta(t: LoadedTask): TaskMeta {
-  return { hash: t.hash, title: t.spec.title, set: t.spec.set, expect: t.spec.expect, fixture: t.spec.fixture, tags: t.spec.tags, budget: t.spec.budget };
+  return {
+    hash: t.hash,
+    title: t.spec.title,
+    set: t.spec.set,
+    expect: t.spec.expect,
+    fixture: t.spec.fixture,
+    tags: t.spec.tags,
+    budget: t.spec.budget,
+    track: t.track,
+    ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
+    ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+  };
+}
+
+/**
+ * Where a real task comes from, as run.json records it: the repository and
+ * its licence always; the base, the fix, the PR, the issue and the merge date
+ * only outside the held-out set, whose tasks are never named in a report.
+ */
+export function taskSource(t: LoadedTask): TaskSource {
+  const src = t.fixture.spec.source!;
+  const fm = t.source ?? {};
+  const out: TaskSource = { repo: fm.repo ?? src.git.replace(/\.git$/, ''), license: src.license };
+  if (t.spec.set === 'heldout') return out;
+  return {
+    ...out,
+    base: t.fixture.base!,
+    ...(fm.fix ? { fix: fm.fix } : {}),
+    ...(fm.pr ? { pr: fm.pr } : {}),
+    ...(fm.issue ? { issue: fm.issue } : {}),
+    ...(fm.merged ? { merged: fm.merged } : {}),
+  };
 }
 
 async function branchExists(dir: string, branch: string): Promise<boolean> {

@@ -316,3 +316,15 @@ describe('validate on a real task', () => {
     }
   });
 });
+
+describe('run.json for a real task', () => {
+  it('records the track and the source; a held-out task only its repository and licence (abuse case)', async () => {
+    const { taskMeta } = await import('../src/runner/run.js');
+    const a = await makeRealTaskRepo(fresh(), up);
+    const dev = (await loadTaskRepo(a.root)).tasks.get(a.id)!;
+    expect(taskMeta(dev)).toMatchObject({ track: 'real', source: { repo: 'https://github.com/acme/calc', license: 'MIT', base: up.base, fix: up.fix, pr: 'https://github.com/acme/calc/pull/42', issue: 'https://github.com/acme/calc/issues/41', merged: '2026-08-01' } });
+    const b = await makeRealTaskRepo(fresh(), up, { set: 'heldout' });
+    const held = (await loadTaskRepo(b.root)).tasks.get(b.id)!;
+    expect(taskMeta(held).source).toEqual({ repo: 'https://github.com/acme/calc', license: 'MIT' });
+  });
+});

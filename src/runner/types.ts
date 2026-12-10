@@ -1,7 +1,7 @@
 import type { Claim, ModelUsage } from '../adapters/types.js';
 import type { Outcome } from '../grader/outcome.js';
 import type { ModelSetting } from '../models/settings.js';
-import type { Area, Complexity, Kind, TaskSet } from '../tasks/types.js';
+import type { Area, Complexity, Kind, TaskSet, Track } from '../tasks/types.js';
 
 export const TIERS = ['integrity', 'pilot', 'full'] as const;
 export type Tier = (typeof TIERS)[number];
@@ -15,7 +15,15 @@ export type TaskMeta = {
   fixture: string;
   tags: { complexity: Complexity; area: Area; kind: Kind };
   budget: { minutes: number; usd?: number };
+  /** real: from a real repository (a git-sourced fixture); synthetic: a fixture written for Mihenk. Absent in runs stored before it was recorded: synthetic. */
+  track?: Track;
+  /** A real task's provenance. A held-out task records only the repository and the licence. */
+  source?: TaskSource;
+  /** A gate command already fails on the untouched base (task.yaml gate_red_at_base). */
+  gateRedAtBase?: boolean;
 };
+
+export type TaskSource = { repo: string; license: string; base?: string; fix?: string; pr?: string; issue?: string; merged?: string };
 
 export type PlannedAttempt = { task: string; arm: string; n: number; retryOf?: number };
 

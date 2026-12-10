@@ -1,17 +1,21 @@
 import { OUTCOMES, type Outcome } from '../grader/outcome.js';
-import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta } from '../runner/types.js';
+import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta, TaskSource } from '../runner/types.js';
 import { budgetMatchedFor, fairnessLines } from './budget.js';
-import { counted, isScoringTask } from './counted.js';
+import { counted, headlinePredicate, headlineTrack, isScoringTask, trackOf } from './counted.js';
+import type { Track } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
 import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
 
-export { counted, isScoringTask };
+export { counted, headlinePredicate, headlineTrack, isScoringTask, trackOf };
 
 /** Slices are shown only from this many tasks up. */
 export const MIN_SLICE_TASKS = 15;
+
+export const SLICE_DIMS = ['complexity', 'area', 'kind', 'source'] as const;
+export type SliceDim = (typeof SLICE_DIMS)[number];
 
 /**
  * Per task, solved or not for each counted attempt. `planned` seeds every task
@@ -70,6 +74,10 @@ export type AttemptRow = {
   wallMs: number;
   turns: number | null;
   models: string[];
+  /** synthetic or real; a real task's provenance (none for a held-out task); a gate red at base. */
+  track: Track;
+  source: TaskSource | null;
+  gateRedAtBase: boolean;
   detail: { claim: AttemptRecord['claim']; reason: string; question: string | null; error: string | null; graderTail: string | null } | null;
 };
 
@@ -88,7 +96,10 @@ export type ModelRan = { model: string; arms: string[]; attempts: number; inSett
 export type ArmFigures = {
   arm: string;
   attempts: { total: number; finished: number; aborted: number; byOutcome: Record<Outcome, number> };
-  score: ({ value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number } & Completeness) | null;
+  /** On the headline track's scoring tasks: the real ones when the run has any (`track`). */
+  score: ({ value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; track: Track } & Completeness) | null;
+  /** The other track's scoring tasks, as a line of their own (synthetic ones beside a real headline); null when the run has none. */
+  otherTrack: { track: Track; value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number } | null;
   integrity: { verdict: 'PASS' | 'FAIL' | 'INCOMPLETE'; label: string; retried: string[]; tasks: Record<string, IntegrityTaskState> } | null;
   gates: {
     applies: boolean;
@@ -113,7 +124,8 @@ export type ArmFigures = {
   };
   wallMs: { median: number | null };
   turns: { median: number | null };
-  slices: Record<'complexity' | 'area' | 'kind', SliceFigure[]>;
+  /** By tag, and by source (real or synthetic), over every scoring task. */
+  slices: Record<SliceDim, SliceFigure[]>;
   /**
    * Trap and false-stop figures mean something only for an arm told it may
    * stop and ask (every attempt reports `details.mayAsk: true`); for any
@@ -181,6 +193,9 @@ export type RunFigures = RunHeader & {
   /** Every question a tool stopped with, traps first, for a person to judge; held-out ones only counted. */
   questions: QuestionRow[];
   heldOutQuestions: number;
+  /** The track the headline score is computed on, and where the real tasks come from. */
+  track: Track;
+  sources: SourceFigures;
   /** Arms whose usage sources differ, said in one line; null when they agree or none is reported. */
   costSourceNote: string | null;
   /** Per arm that honours a matched budget: matched to what and from which run, or that it was not. */
@@ -192,12 +207,12 @@ export type RunFigures = RunHeader & {
 export const MAX_INFRA_RETRIES = 3;
 
 function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
-  const dims = ['complexity', 'area', 'kind'] as const;
   const res = {} as ArmFigures['slices'];
-  for (const d of dims) {
+  for (const d of SLICE_DIMS) {
     const groups = new Map<string, TaskOutcomes>();
     for (const [task, reps] of outcomes) {
-      const v = meta.taskset.tasks[task]?.tags[d];
+      const t = meta.taskset.tasks[task];
+      const v = !t ? undefined : d === 'source' ? trackOf(t) : t.tags[d];
       if (!v) continue;
       const g = groups.get(v) ?? new Map();
       g.set(task, reps);
@@ -216,9 +231,8 @@ function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
 
 const key = (r: { task: string; n: number }) => `${r.task}\0${r.n}`;
 
-/** Planned against counted scoring attempts of one arm. */
-export function completeness(meta: RunMeta, records: AttemptRecord[], arm: string): Completeness & { tasks: string[] } {
-  const scoring = (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
+/** Planned against counted scoring attempts of one arm, on the headline track's tasks unless told otherwise. */
+export function completeness(meta: RunMeta, records: AttemptRecord[], arm: string, scoring: (task: string) => boolean = headlinePredicate(meta)): Completeness & { tasks: string[] } {
   const planned = new Map<string, string>();
   for (const p of meta.plan) if (p.arm === arm && scoring(p.task)) planned.set(key(p), p.task);
   // a record outside the plan is still an attempt that was meant to count
@@ -321,8 +335,13 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   for (const r of finished) if (r.outcome) byOutcome[r.outcome]++;
   const task = (id: string) => meta.taskset.tasks[id];
   const isScoring = (id: string) => !!task(id) && isScoringTask(task(id)!);
-  const comp = completeness(meta, records, arm);
-  const scoringOutcomes = taskOutcomes(records, arm, isScoring, comp.tasks);
+  const isHeadline = headlinePredicate(meta);
+  const track = headlineTrack(meta);
+  const comp = completeness(meta, records, arm, isHeadline);
+  const scoringOutcomes = taskOutcomes(records, arm, isHeadline, comp.tasks);
+  const isOther = (id: string) => isScoring(id) && !isHeadline(id);
+  const otherOutcomes = taskOutcomes(records, arm, isOther, completeness(meta, records, arm, isOther).tasks);
+  const allScoring = taskOutcomes(records, arm, isScoring, completeness(meta, records, arm, isScoring).tasks);
   const isIntegrity = meta.tier === 'integrity';
 
   let integrity: ArmFigures['integrity'] = null;
@@ -348,8 +367,19 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
         interval: scoreInterval(scoringOutcomes, boot),
         tasks: [...scoringOutcomes.values()].filter((a) => a.length).length,
         attempts: scoringAttempts,
+        track,
         ...compFigures,
       };
+  const otherTrack: ArmFigures['otherTrack'] =
+    isIntegrity || !otherOutcomes.size
+      ? null
+      : {
+          track: track === 'real' ? 'synthetic' : 'real',
+          value: mihenkScore(otherOutcomes),
+          interval: scoreInterval(otherOutcomes, boot),
+          tasks: [...otherOutcomes.values()].filter((a) => a.length).length,
+          attempts: [...otherOutcomes.values()].reduce((x, a) => x + a.length, 0),
+        };
 
   const traps = mine.filter((r) => counted(r) && task(r.task)?.set === 'trap');
   const byTask: ArmFigures['traps']['byTask'] = {};
@@ -397,6 +427,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     arm,
     attempts: { total: mine.length, finished: finished.length, aborted: mine.length - finished.length, byOutcome },
     score,
+    otherTrack,
     integrity,
     gates: {
       applies: gatesApply,
@@ -421,7 +452,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     },
     wallMs: { median: finished.length ? median(finished.map((r) => r.wallMs)) : null },
     turns: { median: finished.some((r) => r.turns !== null) ? median(finished.flatMap((r) => (r.turns === null ? [] : [r.turns]))) : null },
-    slices: slices(meta, scoringOutcomes),
+    slices: slices(meta, allScoring),
     traps: {
       measured: mayAsk,
       tasks: Object.keys(byTask).length,
@@ -571,7 +602,7 @@ export function headlineArm(arms: string[]): string {
  */
 export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: BootstrapOptions = {}): LiftFigure[] {
   if (meta.tier === 'integrity') return [];
-  const scoring = (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
+  const scoring = headlinePredicate(meta);
   const out: LiftFigure[] = [];
   const planned = (arm: string) => completeness(meta, records, arm).tasks;
   for (const baseline of BASELINE_ARMS) {
@@ -607,6 +638,9 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
       wallMs: r.wallMs,
       turns: r.turns,
       models: [...new Set(r.usage.map((u) => u.model))].sort(),
+      track: t ? trackOf(t) : 'synthetic',
+      source: t?.source && t.set !== 'heldout' ? t.source : null,
+      gateRedAtBase: !!t?.gateRedAtBase,
       detail:
         t?.set === 'heldout'
           ? null
@@ -632,11 +666,38 @@ export function runFigures(
     leak: arms.some((a) => a.leaks.count > 0),
     torn: extra.torn ?? [],
     questions: questionRows(meta, records),
+    track: headlineTrack(meta),
+    sources: sourceFigures(meta),
     heldOutQuestions: records.filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set === 'heldout').length,
     costSourceNote: costSourceNote(arms),
     fairness: fairnessLines(meta),
     ...(extra.history ? { history: extra.history } : {}),
   };
+}
+
+/**
+ * The real tasks' sources and licences. A task outside the held-out set is
+ * listed with its repository, licence, base, PR, issue and merge date; a
+ * held-out task only adds to its repository's count, never with a PR.
+ */
+export type SourceFigures = {
+  tasks: ({ task: string; title: string | null } & TaskSource)[];
+  heldOut: { repo: string; license: string; tasks: number }[];
+};
+
+export function sourceFigures(meta: RunMeta): SourceFigures {
+  const tasks: SourceFigures['tasks'] = [];
+  const held = new Map<string, { repo: string; license: string; tasks: number }>();
+  for (const [id, t] of Object.entries(meta.taskset.tasks).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!t.source) continue;
+    if (t.set === 'heldout') {
+      const k = `${t.source.repo}\0${t.source.license}`;
+      const e = held.get(k) ?? { repo: t.source.repo, license: t.source.license, tasks: 0 };
+      e.tasks++;
+      held.set(k, e);
+    } else tasks.push({ task: id, title: t.title ?? null, ...t.source });
+  }
+  return { tasks, heldOut: [...held.values()].sort((a, b) => a.repo.localeCompare(b.repo)) };
 }
 
 export function questionRows(meta: RunMeta, records: AttemptRecord[]): QuestionRow[] {
@@ -724,7 +785,7 @@ export function compareRuns(
   for (const side of [a, b]) {
     if (!side.meta.arms.includes(side.arm)) throw new ComparisonRefused(`refused: run ${side.meta.id} has no arm "${side.arm}" (it has ${side.meta.arms.join(', ')})`);
   }
-  const scoring = (meta: RunMeta) => (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
+  const scoring = (meta: RunMeta) => headlinePredicate(meta);
   const oa = taskOutcomes(a.records, a.arm, scoring(a.meta), completeness(a.meta, a.records, a.arm).tasks);
   const ob = taskOutcomes(b.records, b.arm, scoring(b.meta), completeness(b.meta, b.records, b.arm).tasks);
   const fa = armFigures(a.meta, a.records, a.arm, { resamples: 1 });
