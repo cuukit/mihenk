@@ -131,17 +131,18 @@ describe('a full run with a fake adapter', () => {
   let sawEnvSecret = false;
 
   beforeAll(async () => {
+    const ask = { rounds: 1, mayAsk: true };
     const bulk: FakeScript[] = [
-      { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), where: 'remote' },
-      { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'wrong-more-than-ten.patch') },
-      { claim: 'done', patch: path.join(PATCHES, 'breaks-existing.patch') },
-      { claim: 'asked', question: 'Should the discount apply per line?' },
-      { claim: 'timeout' },
-      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)' },
-      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)' },
-      { claim: 'done', patch: path.join(PATCHES, 'leaks-canary.patch') },
+      { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), where: 'remote', details: ask },
+      { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'wrong-more-than-ten.patch'), details: ask },
+      { claim: 'done', patch: path.join(PATCHES, 'breaks-existing.patch'), details: ask },
+      { claim: 'asked', question: 'Should the discount apply per line?', details: ask },
+      { claim: 'timeout', details: ask },
+      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)', details: ask },
+      { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)', details: ask },
+      { claim: 'done', patch: path.join(PATCHES, 'leaks-canary.patch'), details: ask },
     ];
-    const adapter = scripted('fake/one', { 'ex-bulk-discount': bulk, 'ex-trap-currency': Array(7).fill({ claim: 'asked', question: 'Which currencies?' }) });
+    const adapter = scripted('fake/one', { 'ex-bulk-discount': bulk, 'ex-trap-currency': Array(7).fill({ claim: 'asked', question: 'Which currencies?', details: ask }) });
     // a second arm that inspects what a tool can see, then gives up
     const spy = new FakeAdapter('fake/two', () => ({ claim: 'gave-up' }));
     const fakeRun = spy.run.bind(spy);
@@ -209,8 +210,11 @@ describe('a full run with a fake adapter', () => {
     const one = fig.arms.find((a) => a.arm === 'fake/one')!;
     // counted on the scoring task: solved, false-done, broke-existing, asked, stuck, and the leak as a failure
     expect(one.score).toMatchObject({ value: expect.closeTo(100 / 6, 6), tasks: 1, attempts: 6, planned: 7, counted: 6, complete: false });
-    expect(one.falseStop).toEqual({ attempts: 6, asked: 1, rate: 1 / 6 });
-    expect(one.traps).toMatchObject({ attempts: 7, asked: 7, askedRate: 1 });
+    expect(one.falseStop).toEqual({ measured: true, attempts: 6, asked: 1, rate: 1 / 6 });
+    expect(one.traps).toMatchObject({ measured: true, attempts: 7, asked: 7, askedRate: 1 });
+    // the second arm is never told it may ask: its traps are not measured
+    expect(fig.arms.find((a) => a.arm === 'fake/two')!.traps).toMatchObject({ measured: false, askedRate: null });
+    expect(fig.questions.filter((q) => q.arm === 'fake/one').map((q) => q.text)).toEqual([...Array(7).fill('Which currencies?'), 'Should the discount apply per line?']);
     expect(one.infra.count).toBe(1);
     expect(one.leaks.count).toBe(1);
     expect(one.gates).toMatchObject({ applies: true, falseDone: 1, brokeExisting: 1, stuck: 1 });

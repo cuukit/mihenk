@@ -73,6 +73,16 @@ export type AttemptRow = {
   detail: { claim: AttemptRecord['claim']; reason: string; question: string | null; error: string | null; graderTail: string | null } | null;
 };
 
+/** The words for an arm whose trap and false-stop figures are not measured. */
+export const NOT_MEASURED = 'not measured: this arm is not told it may ask';
+
+/** Said with the questions: nothing compares an `asked` with the question a trap expects. */
+export const QUESTIONS_UNCHECKED =
+  'An asked on a trap is not checked against the question the trap expects: the questions below are for a person to judge.';
+
+/** A question a tool stopped with. Held-out tasks are never listed: only their count is shown. */
+export type QuestionRow = { task: string; arm: string; n: number; set: TaskMeta['set'] | null; outcome: Outcome | null; text: string };
+
 export type ModelRan = { model: string; arms: string[]; attempts: number; inSetting: boolean };
 
 export type ArmFigures = {
@@ -104,7 +114,13 @@ export type ArmFigures = {
   wallMs: { median: number | null };
   turns: { median: number | null };
   slices: Record<'complexity' | 'area' | 'kind', SliceFigure[]>;
+  /**
+   * Trap and false-stop figures mean something only for an arm told it may
+   * stop and ask (every attempt reports `details.mayAsk: true`); for any
+   * other arm `measured` is false and the rates are null (docs/fairness.md).
+   */
   traps: {
+    measured: boolean;
     tasks: number;
     attempts: number;
     asked: number;
@@ -112,7 +128,7 @@ export type ArmFigures = {
     byTask: Record<string, { attempts: number; asked: number }>;
     byOutcome: Record<Outcome, number>;
   };
-  falseStop: { attempts: number; asked: number; rate: number | null };
+  falseStop: { measured: boolean; attempts: number; asked: number; rate: number | null };
   infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
   leaks: { count: number; attempts: string[] };
   profile: ProfileSummary;
@@ -162,6 +178,9 @@ export type RunFigures = RunHeader & {
   leak: boolean;
   /** attempt.json files that could not be read; their attempts are redone on resume. */
   torn: string[];
+  /** Every question a tool stopped with, traps first, for a person to judge; held-out ones only counted. */
+  questions: QuestionRow[];
+  heldOutQuestions: number;
   /** Arms whose usage sources differ, said in one line; null when they agree or none is reported. */
   costSourceNote: string | null;
   /** Per arm that honours a matched budget: matched to what and from which run, or that it was not. */
@@ -341,6 +360,9 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   }
   const trapByOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, traps.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
   const trapAsked = traps.filter((r) => r.outcome === 'asked').length;
+  // an attempt that never reached its tool says nothing about what the tool was told
+  const ran = finished.filter((r) => r.outcome !== 'infra');
+  const mayAsk = ran.length > 0 && ran.every((r) => r.details?.mayAsk === true);
   const scoringCounted = mine.filter((r) => counted(r) && isScoring(r.task));
   const stops = scoringCounted.filter((r) => r.outcome === 'asked').length;
 
@@ -400,8 +422,16 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     wallMs: { median: finished.length ? median(finished.map((r) => r.wallMs)) : null },
     turns: { median: finished.some((r) => r.turns !== null) ? median(finished.flatMap((r) => (r.turns === null ? [] : [r.turns]))) : null },
     slices: slices(meta, scoringOutcomes),
-    traps: { tasks: Object.keys(byTask).length, attempts: traps.length, asked: trapAsked, askedRate: traps.length ? trapAsked / traps.length : null, byTask, byOutcome: trapByOutcome },
-    falseStop: { attempts: scoringCounted.length, asked: stops, rate: scoringCounted.length ? stops / scoringCounted.length : null },
+    traps: {
+      measured: mayAsk,
+      tasks: Object.keys(byTask).length,
+      attempts: traps.length,
+      asked: trapAsked,
+      askedRate: mayAsk && traps.length ? trapAsked / traps.length : null,
+      byTask,
+      byOutcome: trapByOutcome,
+    },
+    falseStop: { measured: mayAsk, attempts: scoringCounted.length, asked: stops, rate: mayAsk && scoringCounted.length ? stops / scoringCounted.length : null },
     infra: {
       count: byOutcome.infra,
       reasons: infraRecs.map((r) => `${r.task}#${r.n}: ${r.reason}`),
@@ -601,10 +631,20 @@ export function runFigures(
     attempts: attemptRows(meta, records, extra.graderTails),
     leak: arms.some((a) => a.leaks.count > 0),
     torn: extra.torn ?? [],
+    questions: questionRows(meta, records),
+    heldOutQuestions: records.filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set === 'heldout').length,
     costSourceNote: costSourceNote(arms),
     fairness: fairnessLines(meta),
     ...(extra.history ? { history: extra.history } : {}),
   };
+}
+
+export function questionRows(meta: RunMeta, records: AttemptRecord[]): QuestionRow[] {
+  const rank = (set: TaskMeta['set'] | null) => (set === 'trap' ? 0 : 1);
+  return records
+    .filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set !== 'heldout')
+    .map((r) => ({ task: r.task, arm: r.arm, n: r.n, set: meta.taskset.tasks[r.task]?.set ?? null, outcome: r.outcome, text: r.question! }))
+    .sort((a, b) => rank(a.set) - rank(b.set) || a.task.localeCompare(b.task) || a.arm.localeCompare(b.arm) || a.n - b.n);
 }
 
 /**

@@ -240,6 +240,47 @@ describe('the HTML report', () => {
   });
 });
 
+describe('traps and the questions asked', () => {
+  const plain = painter('none');
+
+  it('measures traps only for arms told they may ask, and says so for the others (abuse case)', () => {
+    // Arrange: lonca and strong report mayAsk, naive does not
+    const { meta, records } = fixture();
+    const told = records.map((r) => (r.arm === 'claude-code/naive' ? r : { ...r, details: { ...r.details, mayAsk: true } }));
+    // Act
+    const fig = runFigures(meta, told, BOOT);
+    const page = renderRunHtml(fig);
+    const text = renderRun(plain, fig);
+    // Assert
+    expect(fig.arms.map((a) => [a.arm, a.traps.measured, a.falseStop.measured])).toEqual([
+      ['lonca', true, true],
+      ['claude-code/strong', true, true],
+      ['claude-code/naive', false, false],
+    ]);
+    expect(fig.arms[2]!.traps.askedRate).toBeNull();
+    expect(page.match(/data-figure="not-measured"/g)).toHaveLength(2);
+    expect(page).toContain('not measured: this arm is not told it may ask');
+    expect(text).toMatch(/traps, false stops {2}not measured: this arm is not told it may ask/);
+  });
+
+  it('lists every question for a person to judge, escaped, with held-out ones only counted (abuse case)', () => {
+    const fig = figures();
+    const page = renderRunHtml(fig);
+    const text = renderRun(plain, fig);
+    expect(fig.questions.length).toBeGreaterThan(0);
+    expect(fig.questions[0]!.set).toBe('trap');
+    expect(fig.heldOutQuestions).toBeGreaterThan(0);
+    expect(page).toContain('data-figure="questions"');
+    expect(page).toContain('is not checked against the question the trap expects');
+    expect(page).not.toContain('<script>alert("question")');
+    expect(page).not.toContain(HELD_OUT_QUESTION);
+    expect(text).toContain('questions asked');
+    expect(text).toMatch(/\? trap-1 \(trap\) {2}lonca #2: Per line or per cart\?/);
+    expect(text).toMatch(/question\(s\) on held-out tasks, not shown/);
+    expect(text).not.toContain(HELD_OUT_QUESTION);
+  });
+});
+
 describe('labels the review asked for', () => {
   const full = renderRunHtml(figures());
   const plain = painter('none');

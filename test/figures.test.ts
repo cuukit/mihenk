@@ -219,7 +219,7 @@ describe('arm figures', () => {
       fakeRecord({ task: 'i', n: 1, outcome: 'solved' }),
     ];
     // Act
-    const f = armFigures(meta, recs, 'x', { resamples: 200 });
+    const f = armFigures(meta, recs.map((r) => ({ ...r, details: { mayAsk: true } })), 'x', { resamples: 200 });
     // Assert
     // a: solved (infra out); b: false-done and leak, both failures
     expect(f.score).toMatchObject({ value: 50, tasks: 2, attempts: 3, planned: 4, counted: 3, complete: false, label: 'incomplete: 3 of 4 attempts counted' });
@@ -231,8 +231,26 @@ describe('arm figures', () => {
 
   it('the false-stop rate counts asking on well-specified tasks', () => {
     const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), b: tm('dev') } } });
-    const recs = [fakeRecord({ task: 'a', n: 1, outcome: 'asked' }), fakeRecord({ task: 'b', n: 1, outcome: 'solved' })];
-    expect(armFigures(meta, recs, 'x', { resamples: 10 }).falseStop).toEqual({ attempts: 2, asked: 1, rate: 0.5 });
+    const recs = [fakeRecord({ task: 'a', n: 1, outcome: 'asked', details: { mayAsk: true } }), fakeRecord({ task: 'b', n: 1, outcome: 'solved', details: { mayAsk: true } })];
+    expect(armFigures(meta, recs, 'x', { resamples: 10 }).falseStop).toEqual({ measured: true, attempts: 2, asked: 1, rate: 0.5 });
+  });
+
+  it('measures traps and false stops only for an arm told it may ask (abuse case)', () => {
+    // Arrange: the same outcomes, once from an arm never told it may ask and once from an arm only partly told
+    const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), t: tm('trap') } } });
+    const recs = (mayAsk: (n: number) => unknown) => [
+      fakeRecord({ task: 'a', n: 1, outcome: 'asked', details: { mayAsk: mayAsk(1) } }),
+      fakeRecord({ task: 't', n: 1, outcome: 'asked', details: { mayAsk: mayAsk(2) } }),
+    ];
+    // Act
+    const naive = armFigures(meta, recs(() => false), 'x', { resamples: 10 });
+    const mixed = armFigures(meta, recs((n) => n === 1), 'x', { resamples: 10 });
+    const missing = armFigures(meta, [fakeRecord({ task: 't', n: 1, outcome: 'asked' })], 'x', { resamples: 10 });
+    // Assert
+    for (const f of [naive, mixed, missing]) {
+      expect(f.traps).toMatchObject({ measured: false, askedRate: null });
+      expect(f.falseStop).toMatchObject({ measured: false, rate: null });
+    }
   });
 
   it('cost per solved task needs every price; an unknown price is counted, not guessed', () => {

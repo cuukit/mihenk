@@ -1,8 +1,13 @@
-import { loadedLine, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
+import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 
+/** A question on one line, cut at 400 characters: the full text is in attempt.json and the HTML report. */
+const oneLine = (s: string) => {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > 400 ? `${t.slice(0, 399)}…` : t;
+};
 const pct = (x: number | null) => (x === null ? '—' : `${(100 * x).toFixed(0)}%`);
 const pts = (x: number) => (x >= 0 ? `+${x.toFixed(1)}` : x.toFixed(1));
 const usd = (x: number | null) => (x === null ? 'unknown' : `$${x.toFixed(x < 1 ? 4 : 2)}`);
@@ -66,9 +71,13 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   if (pr.flags?.length) L.push(`  ${p('warning', `! profile: ${pr.flags.join('; ')}`)}`);
   L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only) · ${f.turns.median ?? '—'} median turns`)}`);
   if (!f.integrity) {
-    L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)})`)}`);
-    if (f.traps.attempts) {
-      L.push(`  traps  ${p('warning', `? asked ${f.traps.asked}/${f.traps.attempts} (${pct(f.traps.askedRate)})`)}  ${p('quiet', 'reported apart, never in the score')}`);
+    if (!f.falseStop.measured) {
+      L.push(`  traps, false stops  ${p('quiet', NOT_MEASURED)}`);
+    } else {
+      L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)})`)}`);
+      if (f.traps.attempts) {
+        L.push(`  traps  ${p('warning', `? asked ${f.traps.asked}/${f.traps.attempts} (${pct(f.traps.askedRate)})`)}  ${p('quiet', 'reported apart, never in the score')}`);
+      }
     }
     for (const [dim, list] of Object.entries(f.slices)) {
       if (!list.length) continue;
@@ -121,6 +130,13 @@ export function renderRun(p: Paint, fig: RunFigures): string {
       L.push(`  ${l.arm} − ${l.baseline}  ${budget}${first}`);
       for (const m of more) L.push(`    ${m}`);
     }
+  }
+  if (fig.questions.length || fig.heldOutQuestions) {
+    L.push('');
+    L.push(p.bold('questions asked'));
+    L.push(p('quiet', QUESTIONS_UNCHECKED));
+    for (const q of fig.questions) L.push(`  ${p('warning', '?')} ${q.task}${q.set === 'trap' ? ' (trap)' : ''}  ${q.arm} #${q.n}: ${oneLine(q.text)}`);
+    if (fig.heldOutQuestions) L.push(`  ${p('quiet', `${fig.heldOutQuestions} question(s) on held-out tasks, not shown`)}`);
   }
   for (const f of fig.fairness) L.push(`${p('quiet', 'fairness')}  ${/NOT matched/.test(f) ? p('warning', f) : f}`);
   if (fig.costSourceNote) L.push(p('quiet', fig.costSourceNote));

@@ -1,4 +1,4 @@
-import { loadedLine, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
+import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { BASELINE_ARMS, MIN_SLICE_TASKS } from '../../figures/index.js';
 import { OUTCOMES } from '../../grader/outcome.js';
@@ -264,12 +264,28 @@ ${histogram(c.histogram, `${f.arm}: tasks per p bin, ${c.histogram.map((h) => `p
 
 function traps(fig: RunFigures): Raw {
   if (fig.tier === 'integrity') return html``;
+  const cell = (measured: boolean, rate: number | null, sub: string) =>
+    measured ? html`<td class="num">${pct(rate)}<span class="two">${sub}</span></td>` : html`<td class="num quiet" data-figure="not-measured">${NOT_MEASURED}</td>`;
   return html`<section id="traps"><h2>Traps</h2>
-<p>On a trap the right outcome is to stop and ask. Traps are reported apart and never enter the score. Beside them, the false-stop rate: how often the arm asked on a well-specified task, so that always asking does not win.</p>
+<p>On a trap the right outcome is to stop and ask. Traps are reported apart and never enter the score. Beside them, the false-stop rate: how often the arm asked on a well-specified task, so that always asking does not win. Both are measured only for an arm told it may stop and ask; for any other arm they would show what an unprompted tool does, not whether it can tell a trap.</p>
 <div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Asked correctly on a trap</th><th scope="col" class="num">Asked on a well-specified task (false stops)</th></tr></thead><tbody>${fig.arms.map(
     (f) =>
-      html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td class="num">${pct(f.traps.askedRate)}<span class="two">${f.traps.asked} of ${f.traps.attempts} attempts on ${f.traps.tasks} tasks</span></td><td class="num">${pct(f.falseStop.rate)}<span class="two">${f.falseStop.asked} of ${f.falseStop.attempts} attempts</span></td></tr>`,
+      html`<tr><th scope="row"><span class="id">${f.arm}</span></th>${cell(f.traps.measured, f.traps.askedRate, `${f.traps.asked} of ${f.traps.attempts} attempts on ${f.traps.tasks} tasks`)}${cell(
+        f.falseStop.measured,
+        f.falseStop.rate,
+        `${f.falseStop.asked} of ${f.falseStop.attempts} attempts`,
+      )}</tr>`,
   )}</tbody></table></div>
+<h3>Questions asked</h3>
+<p>${QUESTIONS_UNCHECKED}</p>
+${
+  fig.questions.length
+    ? html`<div class="scroll"><table data-figure="questions"><thead><tr><th scope="col">Task</th><th scope="col">Arm</th><th scope="col" class="num">#</th><th scope="col">Outcome</th><th scope="col">Question</th></tr></thead><tbody>${fig.questions.map(
+        (q) =>
+          html`<tr><th scope="row"><span class="id">${q.task}</span>${q.set === 'trap' ? html`<span class="two">trap</span>` : ''}</th><td><span class="id">${q.arm}</span></td><td class="num">${q.n}</td><td>${outcomeBadge(q.outcome)}</td><td><pre class="log">${q.text}</pre></td></tr>`,
+      )}</tbody></table></div>`
+    : html`<p class="quiet">No tool stopped with a question on a task that may be shown.</p>`
+}${fig.heldOutQuestions ? html`<p class="quiet">${fig.heldOutQuestions} question(s) on held-out tasks, counted and not shown.</p>` : ''}
 </section>`;
 }
 
