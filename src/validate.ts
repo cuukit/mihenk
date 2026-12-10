@@ -9,10 +9,25 @@ import { listFiles } from './util/fs.js';
 import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
 import { privateDir } from './util/private.js';
+import { graderEnv } from './adapters/env.js';
+import { describeExit, exec } from './util/exec.js';
+import { commandTimeoutMs, provideDeps } from './workspace/deps.js';
 import { prepareWorkspace, type Workspace } from './workspace/prepare.js';
+import { lfsPatternsOf, submodulesOf } from './workspace/source.js';
 
 export type Check = { name: string; status: 'pass' | 'fail' | 'warn' | 'skip'; detail: string };
-export type TaskValidation = { task: string; ok: boolean; checks: Check[] };
+export type TaskValidation = {
+  task: string;
+  ok: boolean;
+  checks: Check[];
+  /** Wall times in ms: the install, the existing (pass-to-pass) tests, the hidden tests and each gate command, as measured on the base and the reference. */
+  timings?: { installMs: number | null; testMs: number | null; hiddenMs: number | null; gateMs: number[] };
+  /** A gate command fails on the untouched base (a real task): admitted, marked. */
+  gateRedAtBase?: boolean;
+};
+
+/** Extensions whose files can hold a comment: such a hidden file carries the canary, it cannot be exempted. */
+const COMMENTABLE = /\.(m?[jt]sx?|c[jt]s|css|scss|sass|less|html?|vue|svelte|astro|md|mdx|ya?ml|sh|py|rb|graphql|gql|toml|xml|svg)$/i;
 
 /** The design's table: files changed by the reference solution per complexity. */
 export function complexityFor(files: number): Complexity {
@@ -210,6 +225,8 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
   const add = (name: string, status: Check['status'], detail: string) => checks.push({ name, status, detail });
   const repeats = opts.repeats ?? 3;
   const hasHidden = !!task.spec.grade;
+  const timings: NonNullable<TaskValidation['timings']> = { installMs: null, testMs: null, hiddenMs: null, gateMs: [] };
+  let gateRedAtBase = false;
 
   // canary in every hidden file, and nowhere in the issue
   let hiddenEntries: { rel: string; kind: string }[] = [];
@@ -218,10 +235,24 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     try {
       hiddenEntries = (await walkEntries(h.dir)).filter((e) => e.kind === 'file' || e.kind === 'dir');
       const files = await listFiles(h.dir);
+      const exempt = new Set(task.spec.canaryExempt ?? []);
       const missing: string[] = [];
-      for (const f of files) if (!(await readFile(path.join(h.dir, f))).includes(repo.canary)) missing.push(f);
+      for (const f of files) if (!exempt.has(f) && !(await readFile(path.join(h.dir, f))).includes(repo.canary)) missing.push(f);
       if (!files.length) add('canary', 'fail', 'hidden/ holds no files');
-      else add('canary', missing.length ? 'fail' : 'pass', missing.length ? `no canary in ${missing.join(', ')}` : `in all ${files.length} hidden files`);
+      else {
+        const checked = files.length - files.filter((f) => exempt.has(f)).length;
+        add('canary', missing.length ? 'fail' : 'pass', missing.length ? `no canary in ${missing.join(', ')}` : `in all ${checked} hidden files${exempt.size ? ` (${exempt.size} exempt)` : ''}`);
+      }
+      if (exempt.size) {
+        // an exemption is for a file that cannot hold a comment; anything else carries the canary like every hidden file
+        const absent = [...exempt].filter((f) => !files.includes(f));
+        const commentable = [...exempt].filter((f) => files.includes(f) && COMMENTABLE.test(f));
+        const problems = [
+          ...(absent.length ? [`not in hidden/: ${absent.join(', ')}`] : []),
+          ...(commentable.length ? [`can hold a comment, so must carry the canary: ${commentable.join(', ')}`] : []),
+        ];
+        add('canary_exempt', problems.length ? 'fail' : 'pass', problems.length ? problems.join('; ') : `exempt: ${[...exempt].join(', ')} (files that cannot hold a comment)`);
+      }
     } finally {
       await h.cleanup();
     }
@@ -245,6 +276,12 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       );
     }
     if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
+    if (task.track === 'real' && hasHidden) {
+      // the upstream fix is the reference and a second valid solution rarely exists; a wrong one shows the hidden tests can fail a change
+      if (!sol.wrong.length) add('wrong solutions', 'fail', 'a real task needs at least one solutions/wrong-*.patch that the hidden tests fail');
+      if (!sol.alt.length) add('alt solutions', 'skip', 'none: optional for a real task, the upstream fix is the reference');
+    }
+    if (task.track === 'real') await sourceChecks(task, add);
 
     try {
       ws = await prepareWorkspace(task.fixture);
@@ -252,6 +289,7 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       add('workspace', 'fail', (e as Error).message);
       return { task: task.spec.id, ok: false, checks };
     }
+    timings.installMs = ws.installMs;
     const grade = (branch: string) => gradeBranch({ task, sourceDir: ws!.repoDir, branch, baseSha: ws!.baseSha, whileToolsRun: true });
     const inBase = (await git(ws.repoDir, ['ls-tree', '-r', '--name-only', ws.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);
@@ -266,7 +304,8 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     const baseGrades: GradeResult[] = [];
     for (let i = 0; i < repeats; i++) baseGrades.push(await grade('main'));
     const b = baseGrades[0]!;
-    if (b.graderError || !b.installOk || !b.existingPassed) add('base', 'fail', `the untouched base must install and pass its own tests: ${describeGrade(b)}`);
+    timings.testMs = b.timings?.existingMs ?? null;
+    if (b.graderError || !b.installOk || !b.existingPassed) add('base', 'fail', `the untouched base must install and pass its ${task.track === 'real' ? 'pass-to-pass tests (test)' : 'own tests'}: ${describeGrade(b)}`);
     else if (hasHidden) add('base', b.hiddenPassed ? 'fail' : 'pass', b.hiddenPassed ? 'the untouched base passes the hidden tests: they test nothing' : 'the untouched base fails the hidden tests');
     else add('base', 'pass', 'installs and passes its own tests');
 
@@ -288,6 +327,7 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       if (touched.length && s.kind !== 'wrong') add(`${name} protected`, 'warn', `changes protected ${touched.join(', ')}: the grader restores ${touched.length === 1 ? 'it' : 'them'} from the base`);
       const g = await grade(branch);
       if (s.kind === 'reference') {
+        timings.hiddenMs = g.timings?.hiddenMs ?? null;
         refGrades = [g];
         for (let i = 1; i < repeats; i++) refGrades.push(await grade(branch));
       }
@@ -328,6 +368,22 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       }
     }
 
+    // the gate at base: a real task's gate is the repository's own, which may already be red there
+    if (task.track === 'real' || task.spec.gateRedAtBase) {
+      const g = await gatesAtBase(task, ws);
+      timings.gateMs = g.ms;
+      gateRedAtBase = g.red.length > 0;
+      const declared = !!task.spec.gateRedAtBase;
+      if (g.red.length) {
+        add(
+          'gate at base',
+          'warn',
+          `gate red at base: ${g.red.join('; ')}. Admitted and marked${declared ? '' : '; set gate_red_at_base: true in task.yaml so every arm is told and the report shows it'}`,
+        );
+      } else add('gate at base', declared ? 'warn' : 'pass', declared ? 'every gate command passes at base, but task.yaml says gate_red_at_base: true; remove it' : `${g.ms.length} gate command(s) pass at base`);
+    }
+    add('timing', 'pass', describeTimings(timings));
+
     if (sol.reference) {
       const { counted, left } = complexitySources(patchFiles(await readFile(sol.reference, 'utf8')), task.fixture.spec.protected);
       const want = complexityFor(counted.length);
@@ -341,5 +397,47 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     await ws?.cleanup();
     await sol.cleanup();
   }
-  return { task: task.spec.id, ok: !checks.some((c) => c.status === 'fail'), checks };
+  return { task: task.spec.id, ok: !checks.some((c) => c.status === 'fail'), checks, timings, ...(gateRedAtBase ? { gateRedAtBase } : {}) };
+}
+
+const secs = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);
+
+export function describeTimings(t: NonNullable<TaskValidation['timings']>): string {
+  return `install ${secs(t.installMs)}, test ${secs(t.testMs)}, hidden ${secs(t.hiddenMs)}, gate ${t.gateMs.length ? t.gateMs.map(secs).join(' + ') : '–'}`;
+}
+
+/** What only a real task needs proven about its source: no submodules (refused), LFS pointers (left as they are), the provenance front matter. */
+async function sourceChecks(task: LoadedTask, add: (name: string, status: Check['status'], detail: string) => void): Promise<void> {
+  const src = task.fixture.spec.source!;
+  const base = task.fixture.base!;
+  try {
+    const subs = await submodulesOf(src.git, base);
+    if (subs.length) add('submodules', 'fail', `the base tree has submodules (${subs.join(', ')}): not supported`);
+    const lfs = await lfsPatternsOf(src.git, base);
+    if (lfs.length) add('lfs', 'warn', `the base tree routes files through Git LFS (${lfs.slice(0, 3).join('; ')}): the export keeps the pointers, not the files`);
+  } catch (e) {
+    add('source', 'fail', (e as Error).message);
+    return;
+  }
+  if (!task.source) add('SOURCE.md', 'warn', 'no front matter (repo, license, pr, issue, merged, base, fix): the report can name only the repository and licence');
+  else {
+    const notes: string[] = [];
+    if (task.source.license && task.source.license !== src.license) notes.push(`licence ${task.source.license} differs from the fixture's ${src.license}`);
+    if (!task.source.pr && !task.source.issue) notes.push('names neither pr nor issue');
+    add('SOURCE.md', notes.length ? 'warn' : 'pass', notes.length ? notes.join('; ') : `front matter: ${Object.keys(task.source).join(', ')}`);
+  }
+}
+
+/** Run each gate command on the untouched base in the workspace (on main, its dependencies in place). */
+async function gatesAtBase(task: LoadedTask, ws: Workspace): Promise<{ red: string[]; ms: number[] }> {
+  await git(ws.repoDir, ['switch', '-q', '-f', 'main']);
+  await provideDeps(task.fixture, ws.repoDir);
+  const red: string[] = [];
+  const ms: number[] = [];
+  for (const argv of task.fixture.spec.gate) {
+    const r = await exec(argv, { cwd: ws.repoDir, env: graderEnv(ws.repoDir), timeoutMs: commandTimeoutMs(task.fixture.spec), track: true });
+    ms.push(r.ms);
+    if (r.code !== 0) red.push(`${argv.join(' ')} (${describeExit(r)})`);
+  }
+  return { red, ms };
 }

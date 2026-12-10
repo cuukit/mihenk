@@ -182,7 +182,7 @@ export function renderComparison(p: Paint, c: Comparison): string {
 export function renderValidation(p: Paint, results: TaskValidation[]): string {
   const L: string[] = [];
   for (const r of results) {
-    L.push(`${r.ok ? p('solved', '✓') : p('failed', '✗')} ${p.bold(r.task)}`);
+    L.push(`${r.ok ? p('solved', '✓') : p('failed', '✗')} ${p.bold(r.task)}${r.gateRedAtBase ? ` ${p('warning', '(gate red at base)')}` : ''}`);
     for (const c of r.checks) {
       const mark = c.status === 'pass' ? p('solved', '✓') : c.status === 'fail' ? p('failed', '✗') : c.status === 'warn' ? p('warning', '!') : p('quiet', '·');
       L.push(`    ${mark} ${c.name.padEnd(22)} ${c.status === 'pass' ? p('quiet', c.detail) : c.detail}`);

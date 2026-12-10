@@ -18,17 +18,21 @@ import { TIERS, type Tier } from './runner/types.js';
 import { TaskFormatError } from './tasks/check.js';
 import { loadTaskRepo } from './tasks/loader.js';
 import { sealTask, stampSolutionCanary, unsealTask } from './tasks/seal.js';
-import { SETS, type TaskSet } from './tasks/types.js';
+import { SETS, type TaskRepo, type TaskSet } from './tasks/types.js';
+import { fetchAll, setSourceOptions } from './workspace/source.js';
 import { detectColor, painter } from './ui/ansi.js';
 import { LiveView, PlainView } from './ui/live.js';
 import { validateTask } from './validate.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
-  mihenk validate [task...] [--tasks <root>]        prove tasks before they are admitted
+  mihenk validate [task...] [--tasks <root>] [--offline] [--json]
+                                                    prove tasks before they are admitted
+  mihenk fetch [task...] [--tasks <root>]           mirror every upstream commit the real tasks need,
+                                                    so that runs and validate need no network
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
-             [--match-budget <run>[:<arm>]]
+             [--match-budget <run>[:<arm>]] [--offline]
              --match-budget caps the arms that honour a matched budget (claude-code/strong) at the
              median cost per complexity tier of <arm> (default lonca) in an earlier run
   mihenk run --resume <id> [--tasks <root>] [--runs <dir>] [--retry-infra] [--force-resume]
@@ -45,6 +49,7 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     (and remove the sealed files unless --keep)
 
   --tasks      the task repository; prefer MIHENK_TASKS (an argument is visible in ps)
+  --offline    never fetch: an upstream commit missing from the mirror is a setup error (infra)
   the key      MIHENK_KEY_FILE (a file of mode 0600), else MIHENK_KEY
 
   mihenk --help | -h | help                         this text; also mihenk <command> --help
@@ -131,6 +136,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       'arm-a': { type: 'string' },
       'arm-b': { type: 'string' },
       keep: { type: 'boolean' },
+      offline: { type: 'boolean' },
       'no-color': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -152,16 +158,30 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
   if ((v['retry-infra'] || v['force-resume']) && !v.resume) throw new UsageError('--retry-infra and --force-resume go with --resume <id>');
   if (v['match-budget'] !== undefined && v.resume) throw new UsageError('--match-budget goes with a new run: a resumed run keeps the caps it started with');
 
+  if (v.offline && !['run', 'validate'].includes(cmd)) throw new UsageError('--offline goes with run or validate');
+  setSourceOptions({ offline: !!v.offline, log: (line) => process.stderr.write(paint('quiet', `${line}\n`)) });
+
   switch (cmd) {
     case 'validate': {
       const repo = await loadTaskRepo(v.tasks, { only: pos });
+      await prefetch(repo, !!v.offline, paint);
       const results = [];
       for (const id of repo.taskIds) {
         process.stderr.write(paint('quiet', `validating ${id}…\n`));
         results.push(await validateTask(repo, repo.tasks.get(id)!));
       }
-      out(renderValidation(paint, results));
+      out(v.json ? JSON.stringify(results, null, 2) + '\n' : renderValidation(paint, results));
       return results.every((r) => r.ok) ? 0 : 1;
+    }
+    case 'fetch': {
+      const repo = await loadTaskRepo(v.tasks, { only: pos });
+      const fixtures = repo.taskIds.map((id) => repo.tasks.get(id)!.fixture);
+      const lines = await fetchAll(fixtures);
+      if (!lines.length) out('no task of this selection is fetched from git: nothing to do\n');
+      for (const l of lines) {
+        out(`${l.state === 'missing' ? paint('failed', '✗') : paint('solved', '✓')} ${l.url} ${l.sha.slice(0, 12)}: ${l.state === 'missing' ? l.error : l.state}\n`);
+      }
+      return lines.some((l) => l.state === 'missing') ? 1 : 0;
     }
     case 'run': {
       const ac = new AbortController();
@@ -176,6 +196,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       if (v.resume) {
         const { dir, meta } = await loadRun(runsDir, v.resume);
         const repo = await loadTaskRepo(v.tasks, { only: Object.keys(meta.taskset.tasks) });
+        await prefetch(repo, !!v.offline, paint);
         const setting = await loadModelSetting(meta.models.name);
         const r = await runBenchmark({
           repo,
@@ -203,6 +224,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const sets = (v.set ?? []).flatMap((s) => s.split(',')) as TaskSet[];
       for (const s of sets) if (!SETS.includes(s)) throw new UsageError(`--set must be one of ${SETS.join(', ')}`);
       const repo = await loadTaskRepo(v.tasks, v.task?.length ? { only: v.task } : {});
+      await prefetch(repo, !!v.offline, paint);
       const setting = await loadModelSetting(modelsName);
       let matchBudget: Parameters<typeof runBenchmark>[0]['matchBudget'];
       if (v['match-budget'] !== undefined) {
@@ -285,6 +307,16 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
     default:
       throw new UsageError(`unknown command "${cmd}"`);
   }
+}
+
+/**
+ * Before a run or validate: fetch what the real tasks need now (said on
+ * stderr), so no attempt waits on the network; with --offline only say what
+ * is missing: those attempts end as infra, those tasks fail validate.
+ */
+async function prefetch(repo: TaskRepo, offline: boolean, paint: ReturnType<typeof painter>): Promise<void> {
+  const lines = await fetchAll(repo.taskIds.map((id) => repo.tasks.get(id)!.fixture), { offline });
+  for (const l of lines.filter((x) => x.state === 'missing')) process.stderr.write(paint('failed', `✗ ${l.error}\n`));
 }
 
 /** Run only as the program, not when a test imports main(). */

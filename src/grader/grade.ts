@@ -15,6 +15,8 @@ export type GradeResult = GradeFacts & {
   log: string;
   existingExit: string | null;
   hiddenExit: string | null;
+  /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
+  timings?: { installMs: number[]; existingMs: number | null; hiddenMs: number | null };
   /** What the grader took away from the branch before grading, for the record. */
   cleaned?: { escapingLinks: string[]; protectedRestored: number; protectedRemoved: string[]; hiddenCollisions: string[] };
 };
@@ -179,6 +181,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
   let log = `grading ${i.task.spec.id} branch ${i.branch} against base ${i.baseSha}\n`;
   const base: GradeResult = { installOk: false, existingPassed: false, hiddenPassed: false, diff: '', log, existingExit: null, hiddenExit: null };
   const cleaned = { escapingLinks: [] as string[], protectedRestored: 0, protectedRemoved: [] as string[], hiddenCollisions: [] as string[] };
+  const timings: NonNullable<GradeResult['timings']> = { installMs: [], existingMs: null, hiddenMs: null };
   try {
     let work: string;
     try {
@@ -197,6 +200,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
       cleaned.protectedRemoved.push(...p.removed);
       log += `== protected: ${p.restored} restored, ${p.removed.length} added removed${p.removed.length ? ` (${p.removed.join(', ')})` : ''}${p.links.length ? `; links leaving the tree removed: ${p.links.join(', ')}` : ''}\n`;
       const inst = await provideDeps(fixture, dir, i.signal);
+      timings.installMs.push(inst.ms);
       log += `== install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`;
       return inst;
     };
@@ -208,6 +212,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
     }
     const env = graderEnv(work);
     const existing = await exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true });
+    timings.existingMs = existing.ms;
     log += section('existing tests', existing, fixture.spec.test);
     if (existing.spawnError) return { ...base, graderError: `the test command could not start: ${existing.spawnError}`, log, cleaned };
     const existingPassed = existing.code === 0;
@@ -248,6 +253,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
         hiddenPassed = false;
       } else {
         hiddenR = await exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true });
+        timings.hiddenMs = hiddenR.ms;
         log += section('hidden tests', hiddenR, gradeCmd);
         if (hiddenR.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hiddenR.spawnError}`, log, cleaned };
         hiddenPassed = hiddenR.code === 0;
@@ -264,6 +270,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
       log,
       existingExit: describeExit(existing),
       hiddenExit: hiddenR ? describeExit(hiddenR) : null,
+      timings,
       cleaned,
     };
   } catch (e) {

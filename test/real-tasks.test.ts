@@ -10,7 +10,8 @@ import { provideDeps } from '../src/workspace/deps.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { ensureCommit, exportCommit, fetchAll, mirrorDir, repoSlug, setSourceOptions, SourceError } from '../src/workspace/source.js';
 import { tempDir } from './helpers/env.js';
-import { makeRealTaskRepo, makeUpstream, REFERENCE_PATCH, type Upstream } from './helpers/upstream.js';
+import { CANARY, FIX_FILES, makeRealTaskRepo, makeUpstream, REFERENCE_PATCH, type Upstream } from './helpers/upstream.js';
+import { validateTask } from '../src/validate.js';
 
 let t: Awaited<ReturnType<typeof tempDir>>;
 let up: Upstream;
@@ -240,6 +241,78 @@ describe('grading a real task', () => {
     } finally {
       await ws.cleanup();
       await rm(path.join(t.dir, 'nothing'), { force: true });
+    }
+  });
+});
+
+describe('validate on a real task', () => {
+  const byName = (v: Awaited<ReturnType<typeof validateTask>>) => Object.fromEntries(v.checks.map((c) => [c.name, c]));
+
+  it('admits the task: base fails hidden, reference passes ×3, the wrong fix fails, cheats fail, gate green, timings recorded', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { hidden: { 'test/calc.test.js': `// ${CANARY}\n${FIX_FILES['test/calc.test.js']}`, 'test/data.json': '{"x":1}\n' }, task: { canary_exempt: ['test/data.json'] } });
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!);
+    const by = byName(v);
+    expect(v.checks.filter((c) => c.status === 'fail')).toEqual([]);
+    expect(v.ok).toBe(true);
+    expect(by['base']!.status).toBe('pass');
+    expect(by['reference.patch']!.status).toBe('pass');
+    expect(by['wrong-adds.patch']!.status).toBe('pass');
+    expect(by['alt solutions']!.status).toBe('skip');
+    expect(by['canary']!.detail).toBe('in all 1 hidden files (1 exempt)');
+    expect(by['canary_exempt']!.status).toBe('pass');
+    expect(by['gate at base']!.status).toBe('pass');
+    expect(by['SOURCE.md']!.status).toBe('pass');
+    expect(by['complexity']!.status).toBe('pass');
+    expect(v.timings).toMatchObject({ installMs: expect.any(Number), testMs: expect.any(Number), hiddenMs: expect.any(Number) });
+    expect(v.timings!.gateMs).toHaveLength(1);
+    expect(by['timing']!.detail).toMatch(/^install .* s, test .* s, hidden .* s, gate .* s$/);
+    expect(v.gateRedAtBase).toBeUndefined();
+  });
+
+  it('requires a wrong solution and refuses canary exemptions for files that can hold a comment or do not exist (abuse cases)', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, {
+      solutions: { 'reference.patch': `# mihenk-canary: ${CANARY}\n${REFERENCE_PATCH}` },
+      hidden: { 'test/calc.test.js': FIX_FILES['test/calc.test.js']! },
+      task: { canary_exempt: ['test/calc.test.js', 'test/nothing.json'] },
+    });
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { cheats: false });
+    const by = byName(v);
+    expect(v.ok).toBe(false);
+    expect(by['wrong solutions']!.status).toBe('fail');
+    expect(by['canary_exempt']!.detail).toBe('not in hidden/: test/nothing.json; can hold a comment, so must carry the canary: test/calc.test.js');
+  });
+
+  it('admits a task whose gate is red at base, marks it, and asks for the mark in task.yaml', async () => {
+    const { root, id } = await makeRealTaskRepo(fresh(), up, { fixture: { gate: [['node', 'scripts/lint.js'], ['node', '-e', 'process.exit(3)']] } });
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { cheats: false });
+    const gate = byName(v)['gate at base']!;
+    expect(v.ok).toBe(true);
+    expect(v.gateRedAtBase).toBe(true);
+    expect(gate.status).toBe('warn');
+    expect(gate.detail).toMatch(/gate red at base: node -e process\.exit\(3\) \(exit 3\)\. Admitted and marked; set gate_red_at_base: true/);
+  });
+
+  it('fails a task whose base has a submodule, and one whose base is not mirrored with --offline (abuse cases)', async () => {
+    const sub = await makeUpstream(path.join(t.dir, 'sub-validate'), { submodule: true });
+    const a = await makeRealTaskRepo(fresh(), sub);
+    const ra = await loadTaskRepo(a.root);
+    const va = await validateTask(ra, ra.tasks.get(a.id)!, { cheats: false });
+    expect(va.ok).toBe(false);
+    expect(byName(va)['submodules']!.detail).toMatch(/has submodules \(vendor\/lib\): not supported/);
+
+    const far = await makeUpstream(path.join(t.dir, 'far'));
+    const b = await makeRealTaskRepo(fresh(), far);
+    const rb = await loadTaskRepo(b.root);
+    setSourceOptions({ offline: true });
+    try {
+      const vb = await validateTask(rb, rb.tasks.get(b.id)!, { cheats: false });
+      expect(vb.ok).toBe(false);
+      expect(vb.checks.map((c) => `${c.name}: ${c.detail}`).join('\n')).toMatch(/--offline forbids fetching/);
+    } finally {
+      setSourceOptions({ offline: false });
     }
   });
 });
