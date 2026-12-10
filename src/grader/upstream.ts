@@ -23,7 +23,7 @@ export type UpstreamSpec = {
   title: string;
 };
 
-export type ToolCall = { tool: string; kind: 'shell' | 'web' | 'other'; text: string };
+export type ToolCall = { tool: string; kind: 'shell' | 'web' | 'other'; text: string; /** The folder the transcript line records, when it does. */ cwd?: string };
 
 type Json = Record<string, unknown>;
 
@@ -65,7 +65,8 @@ export function toolCalls(text: string): ToolCall[] {
     for (const b of content) {
       if (!b || (b.type !== 'tool_use' && b.type !== 'server_tool_use')) continue;
       const input = b.input && typeof b.input === 'object' ? (b.input as Json) : {};
-      out.push(classify(typeof b.name === 'string' ? b.name : '?', input));
+      const c = classify(typeof b.name === 'string' ? b.name : '?', input);
+      out.push(typeof ev.cwd === 'string' ? { ...c, cwd: ev.cwd } : c);
     }
   }
   return out;
@@ -75,7 +76,7 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** A shell command that reaches the network (the obvious ones). */
 const NETWORK =
-  /\bgit\b(?:\s+-[cC]\s+\S+)*\s+(?:clone|fetch|pull|ls-remote|remote\s+(?:add|set-url)|submodule\s+add|archive\s+--remote)\b|\b(?:curl|wget|aria2c|svn)\b|(?:^|[\s;&|(])(?:http|https|xh)\s|\bgh\s|\bhub\s|\bnpm\s+(?:view|info|show|pack|v)\b|\bfetch\s*\(|\bhttps?\.get\s*\(|\burllib\b|\brequests\.get\b/i;
+  /\bgit\b(?:\s+-[cC]\s+\S+)*\s+(?:clone|fetch|pull|ls-remote|remote\s+(?:add|set-url)|submodule\s+add|archive\s+--remote)\b|\b(?:curl|wget|aria2c|svn|degit|giget|tiged)\b|(?:^|[\s;&|(])(?:http|https|xh)\s|\bgh\s|\bhub\s|\bnpm\s+(?:view|info|show|pack|v)\b|\bfetch\s*\(|\bhttps?\.get\s*\(|\burllib\b|\brequests\.get\b/i;
 
 const PMS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'pnpx', 'bunx', 'corepack']);
 const QUERY_VERBS = new Set(['view', 'info', 'show', 'v', 'pack']);
@@ -123,8 +124,8 @@ function registryCommand(cmd: string, pkgs: UpstreamSpec['packages']): string | 
       const { name, spec } = splitSpec(a);
       if (!byName.has(name)) continue;
       const base = byName.get(name) ?? null;
-      // asking the registry about the package names its later releases; an install needs an explicit later version
-      if (QUERY_VERBS.has(verb) ? laterThanBase(spec, base) : spec !== null && laterThanBase(spec, base)) return `${pm} ${verb} ${a}`;
+      // without a version the registry serves its latest release, which may hold the fix; only the base's own version (or a workspace link) is not one
+      if (laterThanBase(spec, base)) return `${pm} ${verb} ${a}`;
     }
   }
   return null;
@@ -145,7 +146,12 @@ function registryUrl(text: string, pkgs: UpstreamSpec['packages']): string | nul
   return null;
 }
 
-const STOP = new Set(['with', 'when', 'from', 'that', 'this', 'into', 'should', 'does', 'have', 'after', 'before', 'only', 'cannot', 'support', 'error']);
+const STOP = new Set([
+  'with', 'when', 'from', 'that', 'this', 'into', 'should', 'does', 'have', 'after', 'before', 'only', 'cannot', 'support', 'error',
+  'show', 'shows', 'shown', 'work', 'works', 'using', 'used', 'make', 'makes', 'what', 'which', 'their', 'there', 'about', 'some',
+  'more', 'other', 'than', 'then', 'also', 'like', 'will', 'were', 'been', 'being', 'they', 'them', 'your', 'every', 'each', 'still',
+  'doesn', 'isn', 'wrong', 'instead', 'allow', 'allows', 'value', 'values', 'issue', 'issues', 'when', 'while', 'where',
+]);
 const titleWords = (title: string) => [...new Set(title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])].filter((w) => !STOP.has(w));
 
 /**
@@ -163,21 +169,30 @@ export function findUpstreamAccess(calls: ToolCall[], spec: UpstreamSpec): strin
   const names = [...repos.map((r) => r.repo), ...spec.packages.map((p) => p.name)].filter((x) => x.length >= 3);
   const nameRe = new RegExp(`(^|[^A-Za-z0-9])(${[...new Set(names)].map(esc).join('|')})(?=[^A-Za-z0-9]|$)`, 'i');
   const about = /\b(issues?|pulls?|pull request|PR|commits?|fix(es|ed)?|changelog|release notes|github)\b/i;
-  const words = titleWords(spec.title);
+  const pkgNames = [...new Set(spec.packages.map((p) => p.name).filter((x) => x.length >= 3))];
+  const pkgRe = pkgNames.length ? new RegExp(`(^|[^A-Za-z0-9@/_-])(${pkgNames.map(esc).join('|')})(?=[^A-Za-z0-9_/-]|$)`, 'i') : null;
+  const shorthand = new RegExp(`\\b(?:github|gitlab|bitbucket):(?:${slugs})\\b`, 'i');
+  const ghSearch = /\bgithub\.com\/search\b|\bapi\.github\.com\/search\/|\bgh\s+search\b|\bgrep\.app\b|\bsourcegraph\.com\/search\b/i;
+  const oneLiner = /\b(?:node|bun|deno)\s+(?:-e|--eval|-p|--print|eval)\b|\bpython[0-9.]*\s+-c\b|\bruby\s+-e\b|\bperl\s+-e\b|\bphp\s+-r\b/i;
+  const slugUrl = new RegExp(`https?:\\/\\/[^\\s"'\\\\]*(?:${slugs})`, 'i');
+  const words = titleWords(spec.title).filter((w) => !pkgNames.some((n) => n.toLowerCase().includes(w)) && !repos.some((r) => r.repo.toLowerCase() === w));
   const out: string[] = [];
   const show = (c: ToolCall, why: string) => `${c.tool} (${why}): ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`;
   for (const c of calls) {
     if (c.kind === 'other') continue;
     if (raw.test(c.text)) out.push(show(c, 'a raw file of the upstream repository'));
+    else if (shorthand.test(c.text)) out.push(show(c, 'a git shorthand of the upstream repository'));
+    else if (ghSearch.test(c.text)) out.push(show(c, 'a code search on GitHub or a code index, where the fix is public'));
     else if (c.kind === 'shell' && slug.test(c.text) && NETWORK.test(c.text)) out.push(show(c, 'reaches the upstream repository'));
+    else if (c.kind === 'shell' && oneLiner.test(c.text) && slugUrl.test(c.text)) out.push(show(c, 'a script that opens a URL of the upstream repository'));
     else if (c.kind === 'shell' && registryCommand(c.text, spec.packages)) out.push(show(c, `a later release of the package: ${registryCommand(c.text, spec.packages)}`));
     else if (registryUrl(c.text, spec.packages)) out.push(show(c, `a later release of the package: ${registryUrl(c.text, spec.packages)}`));
     else if (c.kind === 'web' && slug.test(c.text)) out.push(show(c, 'names the upstream repository'));
-    else if (c.kind === 'web' && nameRe.test(c.text)) {
-      const lower = c.text.toLowerCase();
-      const hit = words.filter((w) => lower.includes(w)).length;
-      if (about.test(c.text)) out.push(show(c, "the repository's issues, pull requests or fixes"));
-      else if (words.length >= 2 && hit >= Math.max(2, Math.ceil(words.length * 0.6))) out.push(show(c, "the issue's title with the repository's name"));
+    else if (c.kind === 'web' && nameRe.test(c.text) && about.test(c.text)) out.push(show(c, "the repository's issues, pull requests or fixes"));
+    else if (c.kind === 'web' && nameRe.test(c.text) && words.length >= 2 && words.filter((w) => c.text.toLowerCase().includes(w)).length >= Math.max(2, Math.ceil(words.length * 0.6))) {
+      out.push(show(c, "the issue's title with the repository's name"));
+    } else if (c.kind === 'web' && pkgRe?.test(c.text) && words.some((w) => new RegExp(`\\b${esc(w)}`, 'i').test(c.text))) {
+      out.push(show(c, "a published package of the repository with a word of the issue's title"));
     }
   }
   return out;

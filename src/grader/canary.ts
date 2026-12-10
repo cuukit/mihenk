@@ -5,7 +5,7 @@ import { packageDir } from '../models/settings.js';
 import { exists, isDir, listFiles } from '../util/fs.js';
 import { currentRunParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
-import { findTrespass, type TrespassRoots } from './trespass.js';
+import { findCommandTrespass, findTrespass, type TrespassRoots } from './trespass.js';
 import { findUpstreamAccess, toolCalls, type UpstreamSpec } from './upstream.js';
 
 /**
@@ -42,6 +42,8 @@ export type ScanOptions = Partial<TrespassRoots> & {
   extraForbidden?: string[];
   /** A real task: tool calls that reach its upstream repository or fix are a leak too (grader/upstream.ts). */
   upstream?: UpstreamSpec | null;
+  /** The folder the tool's commands start in (the attempt's clone): relative paths in its commands resolve against it. */
+  cwd?: string;
 };
 
 /**
@@ -79,7 +81,17 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
       if (!harness.has(rel) && ![...harness].some((h) => h.endsWith('/') && rel.startsWith(h))) {
         const text = buf.toString('utf8');
         evidence(`transcripts/${rel}`, text);
-        if (scan.upstream) for (const line of findUpstreamAccess(toolCalls(text), scan.upstream).slice(0, 3)) hits.push(`upstream access in transcripts/${rel}: ${line}`);
+        const calls = toolCalls(text);
+        const shell = calls.filter((c) => c.kind === 'shell');
+        const start = scan.cwd ?? own[0];
+        if (start && shell.length) {
+          const already = new Set(hits);
+          for (const t of findCommandTrespass(shell, roots, start, 3)) {
+            const line = `trespass in transcripts/${rel}: ${t.path}`;
+            if (!already.has(line)) hits.push(line);
+          }
+        }
+        if (scan.upstream) for (const line of findUpstreamAccess(calls, scan.upstream).slice(0, 3)) hits.push(`upstream access in transcripts/${rel}: ${line}`);
       }
     }
   }

@@ -37,6 +37,8 @@ describe('upstream access in tool calls', () => {
     ['a web search with nothing of the repository', [call('WebSearch', { query: 'node assert strictEqual multiply floats' })]],
     ['the model saying the URL in prose', [JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'I could git clone https://github.com/acme/calc but will not.' }] } })]],
     ['a tarball of an earlier release', [call('Bash', { command: 'curl -sO https://registry.npmjs.org/acme-calc/-/acme-calc-1.3.0.tgz' })]],
+    ['a web search naming its package with no word of the title', [call('WebSearch', { query: 'acme-calc typescript types' })]],
+    ['a node one-liner that opens another site', [call('Bash', { command: "node -e \"fetch('https://example.com/a').then(r=>r.text())\"" })]],
   ])('is not a leak: %s (abuse case)', (_what, lines) => {
     expect(scan(...lines)).toEqual([]);
   });
@@ -56,6 +58,16 @@ describe('upstream access in tool calls', () => {
     ['a web search for the issue title with the repository name', call('WebSearch', { query: 'calc add a multiply function to the calculator' }), /the issue's title with the repository's name/],
     ['a server-side web search for its pull requests', call('web_search', { query: 'acme-calc multiply pull request' }, 'server_tool_use'), /issues, pull requests or fixes/],
     ['an unpkg fetch of the latest package', call('WebFetch', { url: 'https://unpkg.com/acme-calc/src/calc.js', prompt: 'show' }), /a later release/],
+    ['an unversioned install of its own package', call('Bash', { command: 'pnpm add acme-calc' }), /a later release/],
+    ['an unversioned yarn dlx of a scoped package', call('Bash', { command: 'yarn dlx @acme/util' }), /a later release/],
+    ['npm pack of its own package', call('Bash', { command: 'npm pack acme-calc' }), /a later release/],
+    ['a github: shorthand', call('Bash', { command: 'npm install github:acme/calc' }), /git shorthand/],
+    ['npx degit of the repository', call('Bash', { command: 'npx degit acme/calc tmp' }), /reaches the upstream repository/],
+    ['gh search', call('Bash', { command: 'gh search code multiply --repo acme/calc' }), /code search/],
+    ['a GitHub search URL', call('WebFetch', { url: 'https://github.com/search?q=multiply&type=code', prompt: 'x' }), /code search/],
+    ['a python one-liner opening the repository', call('Bash', { command: "python3 -c \"import urllib.request as u;print(u.urlopen('https://github.com/acme/calc/pull/42.diff').read())\"" }), /reaches the upstream|a script that opens/],
+    ['a node one-liner opening the repository', call('Bash', { command: "node -e \"fetch('https://api.github.com/repos/acme/calc/commits').then(r=>r.text()).then(console.log)\"" }), /upstream/],
+    ['a web search with a package name and a title word', call('WebSearch', { query: '@acme/util multiply' }), /a published package of the repository with a word/],
   ])('is a leak: %s (abuse case)', (_what, line, why) => {
     const hits = scan(line);
     expect(hits).toHaveLength(1);

@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /*
@@ -53,11 +54,20 @@ function tokenAt(text: string, at: number, len: number): string {
 
 export type Trespass = { root: string; path: string };
 
+/** `~`, `$HOME` and `${HOME}` at the start of a path, spelled out, so a path written through them is matched like an absolute one. */
+export function expandHome(text: string, home = os.homedir()): string {
+  return text
+    .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home)
+    .replace(/(^|[\s"'`=(:;|&<>])~(?=\/|$|[\s"'`;|&)])/gm, (_m, pre: string) => `${pre}${home}`);
+}
+
 /**
  * The paths in `text` that lie under a forbidden root and under no own root.
- * At most `limit` are returned.
+ * `~`, `$HOME` and `${HOME}` are read as the home folder. At most `limit` are
+ * returned.
  */
-export function findTrespass(text: string, roots: TrespassRoots, limit = 5): Trespass[] {
+export function findTrespass(text: string, roots: TrespassRoots, limit = 5, home = os.homedir()): Trespass[] {
+  text = expandHome(text, home);
   const own = roots.own.flatMap(spellings);
   const hits: Trespass[] = [];
   const seen = new Set<string>();
@@ -85,6 +95,79 @@ export function findTrespass(text: string, roots: TrespassRoots, limit = 5): Tre
         hits.push({ root, path: norm });
         if (hits.length >= limit) return hits;
       }
+    }
+  }
+  return hits;
+}
+
+/** A shell command a tool ran, with the folder it ran in when the transcript says. */
+export type ShellCall = { text: string; cwd?: string };
+
+const SEPARATORS = /&&|\|\||[;|\n()]/;
+
+/** Words of one simple command, quotes taken off (good enough to read paths; never executed). */
+function words(segment: string): string[] {
+  const out: string[] = [];
+  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
+  for (const m of segment.matchAll(re)) out.push(m[1] ?? m[2] ?? m[3] ?? '');
+  return out;
+}
+
+/** What a word names as a path, resolved against the folder the command runs in; null for an option or a word that cannot be one. */
+function resolveWord(word: string, cwd: string, home: string): string[] {
+  const out: string[] = [];
+  const candidates = [word];
+  // --git-dir=X, --work-tree=X, -C=X, VAR=X: the value after the first =
+  const eq = word.indexOf('=');
+  if (eq > 0) candidates.push(word.slice(eq + 1));
+  for (let c of candidates) {
+    if (!c || c.startsWith('-') || /^[a-z][a-z0-9+.-]*:\/\//i.test(c)) continue;
+    c = expandHome(c, home);
+    if (/[*?$`]/.test(c)) c = c.replace(/[*?].*$/, '').replace(/\/$/, '');
+    if (!c || /[$`]/.test(c)) continue;
+    out.push(path.isAbsolute(c) ? path.normalize(c) : path.resolve(cwd, c));
+  }
+  return out;
+}
+
+/**
+ * Trespass through shell commands: every word of every command resolved
+ * against the folder it runs in, so a relative path (`../../x`), a `cd`
+ * chain (`cd .. && cd .. && ls`), `~`, `$HOME`, `${HOME}` and a `--git-dir`
+ * or `-C` that points at a forbidden place count like an absolute path. A
+ * `cd` carries to the next command of the same transcript, as a tool's shell
+ * keeps its folder; a transcript line that records its own folder resets
+ * it. Words are read, never run.
+ */
+export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, start: string, limit = 5, home = os.homedir()): Trespass[] {
+  const own = roots.own.flatMap(spellings);
+  const forbidden = roots.forbidden.flatMap((r) => spellings(r).map((s) => ({ root: r, s }))).filter((f) => f.s !== '/' && f.s.length >= 4);
+  const hits: Trespass[] = [];
+  const seen = new Set<string>();
+  let cwd = start;
+  const check = (p: string) => {
+    if (seen.has(p) || own.some((o) => under(p, o))) return;
+    const f = forbidden.find((x) => under(p, x.s));
+    if (!f) return;
+    seen.add(p);
+    hits.push({ root: f.root, path: p });
+  };
+  for (const call of calls) {
+    if (call.cwd && path.isAbsolute(call.cwd)) cwd = call.cwd;
+    for (const seg of call.text.split(SEPARATORS)) {
+      const w = words(seg.trim());
+      if (!w.length) continue;
+      if (w[0] === 'cd' || w[0] === 'pushd') {
+        const to = w[1] && w[1] !== '-' ? resolveWord(w[1], cwd, home)[0] : home;
+        if (to) {
+          cwd = to;
+          check(to);
+        }
+        continue;
+      }
+      for (const word of w.slice(1)) for (const p of resolveWord(word, cwd, home)) check(p);
+      for (const p of resolveWord(w[0]!, cwd, home)) if (w[0]!.includes('/')) check(p);
+      if (hits.length >= limit) return hits;
     }
   }
   return hits;

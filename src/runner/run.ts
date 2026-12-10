@@ -342,6 +342,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       own: [ws.root],
       extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
       upstream: await upstreamSpecFor(task),
+      cwd: ws.repoDir,
     });
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;

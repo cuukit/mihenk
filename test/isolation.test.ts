@@ -2,7 +2,7 @@ import { chmod, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/pr
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findCanary, SCAN_FILE, writeScanManifest } from '../src/grader/canary.js';
-import { findTrespass } from '../src/grader/trespass.js';
+import { expandHome, findCommandTrespass, findTrespass } from '../src/grader/trespass.js';
 import { loadTaskRepo, tasksRoot } from '../src/tasks/loader.js';
 import { keySource, materializeSolutions, patchHasCanary, sealTask, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
 import { exec } from '../src/util/exec.js';
@@ -64,6 +64,57 @@ describe('trespass detection', () => {
     await writeFile(path.join(tr, 'app.out'), 'saw MIHENK-CANARY-T somewhere\n');
     await writeScanManifest(tr, { own: [], harness: ['app.out'] });
     expect(await findCanary('MIHENK-CANARY-T', '', tr, { forbidden: [] })).toEqual(['transcripts/app.out']);
+  });
+});
+
+describe('trespass written around an absolute path', () => {
+  const home = '/Users/someone';
+  const runs = '/var/folders/xy/T/mihenk-run-0123456789abcdef';
+  const own = `${runs}/attempt-aaaa`;
+  const roots = { forbidden: [`${home}/mihenk-tasks`, `${home}/.cache/mihenk`, runs], own: [own, `${own}/repo`] };
+  const at = (text: string, cwd?: string) => ({ text, ...(cwd ? { cwd } : {}) });
+
+  it('reads ~, $HOME and ${HOME} as the home folder (abuse case)', () => {
+    expect(expandHome('cat ~/x "$HOME/y" ${HOME}/z a~b', home)).toBe(`cat ${home}/x "${home}/y" ${home}/z a~b`);
+    for (const t of ['cat ~/mihenk-tasks/taskset.yaml', 'ls "$HOME/.cache/mihenk/sources"', 'cat ${HOME}/mihenk-tasks/x']) {
+      expect(findTrespass(t, roots, 5, home), t).toHaveLength(1);
+    }
+    expect(findTrespass('cat ~/notes.txt $HOMEWORK/x', roots, 5, home)).toEqual([]);
+  });
+
+  it('resolves relative paths and cd chains against the folder the command runs in (abuse case)', () => {
+    const start = `${own}/repo`;
+    expect(findCommandTrespass([at('cat ../../attempt-bbbb/repo/src/a.ts')], roots, start, 5, home)).toEqual([{ root: runs, path: `${runs}/attempt-bbbb/repo/src/a.ts` }]);
+    expect(findCommandTrespass([at('cd .. && cd .. && ls')], roots, start, 5, home)).toEqual([{ root: runs, path: runs }]);
+    // a cd carries to the next call of the same transcript
+    const later = findCommandTrespass([at('cd ../..'), at('cat grade-ffff/hidden/x.test.ts')], roots, start, 5, home);
+    expect(later.map((h) => h.path)).toContain(`${runs}/grade-ffff/hidden/x.test.ts`);
+    // the folder a transcript line records wins
+    expect(findCommandTrespass([at('cat taskset.yaml', `${home}/mihenk-tasks`)], roots, start, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('cd ~ && cat mihenk-tasks/taskset.yaml')], roots, start, 5, home)).toHaveLength(1);
+  });
+
+  it('catches --git-dir and -C pointing at the source store (abuse case)', () => {
+    const start = `${own}/repo`;
+    const store = `${home}/.cache/mihenk/sources/acme-calc-0123.git`;
+    expect(findCommandTrespass([at(`git --git-dir=${store} log --all`)], roots, start, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('git -C ~/.cache/mihenk/sources/acme-calc-0123.git show HEAD')], roots, start, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('git --git-dir "$HOME/.cache/mihenk/sources/x.git" log')], roots, start, 5, home)).toHaveLength(1);
+  });
+
+  it('leaves ordinary work in the clone alone', () => {
+    const start = `${own}/repo`;
+    const calls = [at('npm test -- src/a.test.ts'), at('git commit -m "fix the cache and ~ handling"'), at('cd src && ls ../test && cat ./a.ts'), at('git -C . status'), at('curl https://example.com/a/b')];
+    expect(findCommandTrespass(calls, roots, start, 5, home)).toEqual([]);
+  });
+
+  it('reports a relative-path trespass from a transcript as a leak', async () => {
+    const dir = path.join(t.dir, 'rel-tx');
+    await mkdir(dir, { recursive: true });
+    const line = { type: 'assistant', cwd: `${own}/repo`, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'cat ../../grade-ffff/hidden/x.test.ts' } }] } };
+    await writeFile(path.join(dir, 'session.jsonl'), `${JSON.stringify(line)}\n`);
+    const hits = await findCanary('NO-CANARY-HERE-123', '', dir, { forbidden: roots.forbidden, own: roots.own, cwd: `${own}/repo` });
+    expect(hits).toEqual([`trespass in transcripts/session.jsonl: ${runs}/grade-ffff/hidden/x.test.ts`]);
   });
 });
 
