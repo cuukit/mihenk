@@ -10,6 +10,10 @@ export type StreamSummary = {
   sessionId: string | null;
   model: string | null;
   usage: ModelUsage[];
+  /** Where `usage` came from: the result's `modelUsage`, or this call's own assistant messages. */
+  usageFrom: 'result' | 'messages';
+  /** This call's own assistant messages: input, cache-write and cache-read tokens (output is not final in the stream). */
+  messagesInputTokens: number;
   /** Per model, the cache writes with a one-hour lifetime (Claude Code's default). */
   cacheCreate1h: Record<string, number>;
   turns: number | null;
@@ -96,7 +100,10 @@ export class StreamParser {
     let usage: ModelUsage[] = [];
     const cacheCreate1h: Record<string, number> = {};
     const mu = r?.modelUsage;
-    if (mu && typeof mu === 'object' && Object.keys(mu).length) {
+    let messagesInputTokens = 0;
+    for (const { usage: u } of this.byMessage.values()) messagesInputTokens += n(u.input_tokens) + n(u.cache_creation_input_tokens) + n(u.cache_read_input_tokens);
+    const fromResult = !!(mu && typeof mu === 'object' && Object.keys(mu).length);
+    if (fromResult) {
       usage = Object.entries(mu as Record<string, Json>).map(([model, u]) => ({
         model,
         input: n(u.inputTokens),
@@ -126,6 +133,8 @@ export class StreamParser {
       sessionId: this.sessionId,
       model: this.model,
       usage,
+      usageFrom: fromResult ? 'result' : 'messages',
+      messagesInputTokens,
       cacheCreate1h,
       turns: r && typeof r.num_turns === 'number' ? r.num_turns : null,
       result: r
@@ -146,6 +155,44 @@ export class StreamParser {
       tools: this.tools,
     };
   }
+}
+
+const inputSide = (us: readonly ModelUsage[]) => us.reduce((t, u) => t + u.input + u.cacheCreate + u.cacheRead, 0);
+
+/**
+ * One call's own usage and reported cost. On `--resume`, Claude Code's result
+ * (`modelUsage`, `total_cost_usd`) covers the whole session so far, not the
+ * call: seen with 2.1.333, where a fourth review round reported the four
+ * rounds' sum. The result is taken as cumulative when its input-side tokens
+ * reach the previous result's plus this call's own messages (a per-call
+ * figure holds only this call's, plus a few background calls), and the
+ * previous result is then subtracted, per model and never below zero.
+ */
+export function callUsage(
+  s: StreamSummary,
+  prev: { usage: ModelUsage[]; costUsd: number | null } | null,
+): { usage: ModelUsage[]; reportedCostUsd: number | null; cumulative: boolean } {
+  const reported = s.result?.reportedCostUsd ?? null;
+  if (!prev || s.usageFrom !== 'result' || inputSide(s.usage) < inputSide(prev.usage) + s.messagesInputTokens) {
+    return { usage: s.usage, reportedCostUsd: reported, cumulative: false };
+  }
+  const before = new Map(prev.usage.map((u) => [u.model, u]));
+  const minus = (a: number, b: number | undefined) => Math.max(0, a - (b ?? 0));
+  const usage = s.usage
+    .map((u) => {
+      const p = before.get(u.model);
+      const long = minus(u.cacheCreate1h ?? 0, p?.cacheCreate1h);
+      return {
+        model: u.model,
+        input: minus(u.input, p?.input),
+        output: minus(u.output, p?.output),
+        cacheCreate: minus(u.cacheCreate, p?.cacheCreate),
+        cacheRead: minus(u.cacheRead, p?.cacheRead),
+        ...(long ? { cacheCreate1h: long } : {}),
+      };
+    })
+    .filter((u) => u.input + u.output + u.cacheCreate + u.cacheRead > 0);
+  return { usage, reportedCostUsd: reported !== null && prev.costUsd !== null ? Math.max(0, reported - prev.costUsd) : reported, cumulative: true };
 }
 
 /** API error kinds Claude Code reports that are the tool's or the model's own doing, not the provider's. */

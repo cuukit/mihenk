@@ -34,11 +34,11 @@ afterAll(async () => {
   await t.cleanup();
 });
 
-async function attempt(variant: 'naive' | 'strong', mode: string, over: Partial<AttemptInput> = {}) {
+async function attempt(variant: 'naive' | 'strong', mode: string, over: Partial<AttemptInput> = {}, fakeEnv: Record<string, string> = {}) {
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
   // The adapter passes only allow-listed variables: the fake's own come through the option.
-  const adapter = new ClaudeCodeAdapter({ variant, bin: FAKE, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: process.env.FAKE_CLAUDE_LOG! } });
+  const adapter = new ClaudeCodeAdapter({ variant, bin: FAKE, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: mode, FAKE_CLAUDE_LOG: process.env.FAKE_CLAUDE_LOG!, ...fakeEnv } });
   const events: unknown[] = [];
   const result = await adapter.run({
     attemptDir: ws.attemptDir,
@@ -167,6 +167,29 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(prompt).toContain(`   sh -c 'tsc && node scripts/lint.js'`);
     await ws?.cleanup();
     ws = undefined;
+  });
+
+  it('strong: counts each resumed round once when Claude Code reports the whole session in every result', async () => {
+    // Arrange: the fake's results grow with the session, as Claude Code 2.1.333 reports them on --resume
+    const counter = path.join(t.dir, 'cumulative-counter');
+
+    // Act
+    const { result } = await attempt('strong', 'never-clean', {}, { FAKE_CLAUDE_CUMULATIVE: counter });
+
+    // Assert: three calls, each 100 input tokens and $0.001 of its own, not 100 + 200 + 300
+    const d = result.details as { rounds: number; cliUsage: { input: number }[]; reportedCostUsd: number; roundLog: { costUsd: number }[]; cliUsageNote?: string };
+    expect(d.rounds).toBe(3);
+    expect(d.cliUsage[0]!.input).toBe(300);
+    expect(d.reportedCostUsd).toBeCloseTo(0.003, 6);
+    expect(new Set(d.roundLog.map((r) => r.costUsd.toFixed(9))).size).toBe(1);
+    expect(d.cliUsageNote).toMatch(/whole session/);
+  });
+
+  it('strong: does not subtract when each result is the call\'s own (abuse case)', async () => {
+    const { result } = await attempt('strong', 'never-clean');
+    const d = result.details as { cliUsage: { input: number }[]; cliUsageNote?: string };
+    expect(d.cliUsage[0]!.input).toBe(300);
+    expect(d.cliUsageNote).toBeUndefined();
   });
 
   it('keeps "done" when a review round fails after a good first round (abuse case)', async () => {

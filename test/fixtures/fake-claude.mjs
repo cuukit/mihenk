@@ -46,6 +46,14 @@ transcript({ type: 'user', prompt });
 if (log) appendFileSync(log.replace(/\.jsonl$/, '.env.jsonl'), JSON.stringify(process.env) + '\n');
 const git = (...a) => execFileSync('git', a, { stdio: 'pipe' }).toString();
 const usage = { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 };
+// FAKE_CLAUDE_CUMULATIVE names a counter file: the result then reports the whole session so far, as Claude Code 2.1.333 does on --resume.
+let calls = 1;
+if (process.env.FAKE_CLAUDE_CUMULATIVE) {
+  try {
+    calls = Number(readFileSync(process.env.FAKE_CLAUDE_CUMULATIVE, 'utf8')) + 1;
+  } catch {}
+  writeFileSync(process.env.FAKE_CLAUDE_CUMULATIVE, String(calls));
+}
 const result = (text, extra = {}) =>
   emit({
     type: 'result',
@@ -53,8 +61,8 @@ const result = (text, extra = {}) =>
     is_error: false,
     num_turns: 2,
     result: text,
-    total_cost_usd: 0.001,
-    modelUsage: { [model]: { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 1000, cacheCreationInputTokens: 200 } },
+    total_cost_usd: 0.001 * calls,
+    modelUsage: { [model]: { inputTokens: 100 * calls, outputTokens: 50 * calls, cacheReadInputTokens: 1000 * calls, cacheCreationInputTokens: 200 * calls } },
     ...extra,
   });
 

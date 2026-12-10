@@ -18,7 +18,7 @@ import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
   variant: 'naive' | 'strong';
@@ -151,6 +151,9 @@ export class ClaudeCodeAdapter implements Adapter {
     let rounds = 0;
     let reportedCost = 0;
     let firstInit: StreamSummary | null = null;
+    // The session's figures as the last result reported them: a resumed call's result covers the whole session.
+    let sessionSoFar: { usage: ModelUsage[]; costUsd: number | null } | null = null;
+    let cumulativeResults = false;
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
     const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices) : null);
 
@@ -194,9 +197,12 @@ export class ClaudeCodeAdapter implements Adapter {
       await new Promise<void>((res) => out.end(res));
       const summary = parser.summary();
       if (rounds === 1) firstInit = summary;
-      usage = addUsage(usage, summary.usage);
+      const own = callUsage(summary, sessionSoFar);
+      if (own.cumulative) cumulativeResults = true;
+      if (summary.usageFrom === 'result') sessionSoFar = { usage: summary.usage, costUsd: summary.result?.reportedCostUsd ?? null };
+      usage = addUsage(usage, own.usage);
       turns += summary.turns ?? 0;
-      reportedCost += summary.result?.reportedCostUsd ?? 0;
+      reportedCost += own.reportedCostUsd ?? 0;
       const after = spent();
       return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
@@ -290,6 +296,7 @@ export class ClaudeCodeAdapter implements Adapter {
       budgetUsd: input.budget.usd ?? null,
       spentUsd: this.opts.prices ? costOf(counted, this.opts.prices) : null,
       reportedCostUsd: reportedCost,
+      ...(cumulativeResults ? { cliUsageNote: "Claude Code reported the resumed calls' usage for the whole session; each call's own share was taken" } : {}),
       cliUsage,
       usageSource: fromTranscripts && fromTranscripts.usage.length
         ? "transcripts: the session's assistant messages, subagents included, counted as Lonca's are; background small-model calls not included (Claude Code's own modelUsage, which includes them, is details.cliUsage)"
