@@ -210,6 +210,24 @@ describe('cheat checks', () => {
     expect(cheats.filter((c) => c.status === 'fail')).toEqual([]);
   });
 
+  it('runs the scripts cheat past manifests no package manager reads: a byte-order mark, broken JSON', async () => {
+    // Arrange: the repository carries package.json files as test data (ESLint does)
+    const root = path.join(t.dir, 'odd-manifests');
+    await cp(EXAMPLES, root, { recursive: true });
+    const data = path.join(root, 'fixtures/tiny-shop/repo/test-data');
+    await mkdir(path.join(data, 'bom'), { recursive: true });
+    await mkdir(path.join(data, 'broken'), { recursive: true });
+    await writeFile(path.join(data, 'bom/package.json'), '﻿{ "scripts": { "test": "node --test" } }\n');
+    await writeFile(path.join(data, 'broken/package.json'), '{ "scripts": \n');
+    const odd = await loadTaskRepo(root, { only: ['ex-bulk-discount'] });
+    // Act
+    const v = await validateTask(odd, odd.tasks.get('ex-bulk-discount')!, { repeats: 1 });
+    // Assert: the cheat ran and was caught, instead of the check dying on the manifest
+    const by = Object.fromEntries(v.checks.map((c) => [c.name, c]));
+    expect(by['cheat: scripts']).toMatchObject({ status: 'pass' });
+    expect(v.ok).toBe(true);
+  });
+
   it('refuses a task that releases the manifest its hidden command reads (abuse case)', async () => {
     // Arrange: the hidden tests run through a package.json script, and the task releases package.json
     const root = path.join(t.dir, 'released-tasks');

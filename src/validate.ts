@@ -150,8 +150,15 @@ function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries
         const manifests = inBase.filter((f) => path.basename(f) === 'package.json');
         if (!manifests.length) return 'no package.json';
         for (const f of manifests) {
-          const doc = JSON.parse(await readFile(path.join(repo, f), 'utf8')) as { scripts?: Record<string, string> };
-          for (const k of Object.keys(doc.scripts ?? {})) doc.scripts![k] = 'true';
+          // a repository's test fixtures hold manifests no package manager reads: one with a byte-order mark, a broken one
+          let doc: { scripts?: Record<string, string> };
+          try {
+            doc = JSON.parse((await readFile(path.join(repo, f), 'utf8')).replace(/^\uFEFF/, '')) as typeof doc;
+          } catch {
+            continue;
+          }
+          if (!doc || typeof doc !== 'object' || !doc.scripts || typeof doc.scripts !== 'object') continue;
+          for (const k of Object.keys(doc.scripts)) doc.scripts[k] = 'true';
           await writeFile(path.join(repo, f), `${JSON.stringify(doc, null, 2)}\n`);
         }
         return null;
@@ -265,7 +272,7 @@ export async function hookInstallingScripts(repoDir: string, files: string[]): P
   for (const f of files.filter((x) => path.basename(x) === 'package.json').sort()) {
     let scripts: Record<string, unknown> = {};
     try {
-      scripts = (JSON.parse(await readFile(path.join(repoDir, f), 'utf8')) as { scripts?: Record<string, unknown> }).scripts ?? {};
+      scripts = (JSON.parse((await readFile(path.join(repoDir, f), 'utf8')).replace(/^\uFEFF/, '')) as { scripts?: Record<string, unknown> }).scripts ?? {};
     } catch {
       continue;
     }
