@@ -6,6 +6,7 @@ import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
 import type { Adapter, AttemptResult } from '../adapters/types.js';
 import { findCanary } from '../grader/canary.js';
+import { upstreamSpecFor } from '../grader/upstream.js';
 import { gradeDeferred, type GradeInput, type GradeResult } from '../grader/grade.js';
 import { INFRA_RULE_VERSION } from '../grader/infra.js';
 import { decideOutcome } from '../grader/outcome.js';
@@ -258,7 +259,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
   const ws = t.ws;
   let hardStopped = false;
   try {
-    t.graderLog += `== workspace: base ${ws.baseSha}${ws.installCached ? ', dependencies from cache' : ''}\n${ws.installLog}`;
+    t.graderLog += `== workspace: base ${ws.baseSha}${ws.upstreamSha ? ` (exported from upstream ${ws.upstreamSha})` : ''}${ws.installCached ? ', dependencies from cache' : ''}, install ${ws.installMs} ms\n${ws.installLog}`;
     const adapter = ctx.adapters.get(a.arm);
     if (!adapter) throw new Error(`no adapter for arm ${a.arm}`);
     const ac = new AbortController();
@@ -309,6 +310,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, {
       own: [ws.root],
       extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
+      upstream: await upstreamSpecFor(task),
     });
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;
@@ -364,6 +366,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     ...(t.port !== undefined ? { port: t.port } : {}),
     ...(t.budget.usd !== undefined ? { budgetUsd: t.budget.usd } : {}),
     ...(result?.details ? { details: result.details } : {}),
+    ...(t.ws ? { install: { ms: t.ws.installMs, cached: t.ws.installCached } } : {}),
     grader: grade
       ? {
           installOk: grade.installOk,

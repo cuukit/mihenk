@@ -178,6 +178,8 @@ export type AttemptRecord = {
   /** The money cap the attempt ran under, when it had one (the task's budget, or `--match-budget`). */
   budgetUsd?: number;
   details?: Record<string, unknown>;
+  /** The workspace's install before the tool started: its wall time and whether it was a copy from the dependency cache. */
+  install?: { ms: number; cached: boolean };
   grader: GraderSummary | null;
   canaryHits: string[];
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */

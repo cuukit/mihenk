@@ -6,6 +6,7 @@ import { exists, isDir, listFiles } from '../util/fs.js';
 import { currentRunParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { findTrespass, type TrespassRoots } from './trespass.js';
+import { findUpstreamAccess, toolCalls, type UpstreamSpec } from './upstream.js';
 
 /**
  * Written by an adapter into its transcripts/ after the tool stopped: the
@@ -39,13 +40,16 @@ export function defaultForbidden(withRunParent: boolean, extraForbidden: string[
 export type ScanOptions = Partial<TrespassRoots> & {
   /** Added to the default forbidden roots (the runs folder, for one). */
   extraForbidden?: string[];
+  /** A real task: tool calls that reach its upstream repository or fix are a leak too (grader/upstream.ts). */
+  upstream?: UpstreamSpec | null;
 };
 
 /**
  * Where an attempt gave itself away, as evidence lines: the task set's
- * canary in its diff or any file of its transcripts, or a path (in its diff
- * or its transcripts) under a place no tool may name. Any hit voids the
- * attempt as a leak.
+ * canary in its diff or any file of its transcripts, a path (in its diff
+ * or its transcripts) under a place no tool may name, or, for a real task, a
+ * tool call that reaches the upstream repository or its fix. Any hit voids
+ * the attempt as a leak.
  */
 export async function findCanary(canary: string, diff: string, transcriptsDir: string | null, scan: ScanOptions = {}): Promise<string[]> {
   if (!canary) throw new Error('findCanary: empty canary');
@@ -72,7 +76,11 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
       if (rel === SCAN_FILE) continue;
       const buf = await readFile(path.join(transcriptsDir, rel));
       if (buf.includes(canary)) hits.push(`transcripts/${rel}`);
-      if (!harness.has(rel) && ![...harness].some((h) => h.endsWith('/') && rel.startsWith(h))) evidence(`transcripts/${rel}`, buf.toString('utf8'));
+      if (!harness.has(rel) && ![...harness].some((h) => h.endsWith('/') && rel.startsWith(h))) {
+        const text = buf.toString('utf8');
+        evidence(`transcripts/${rel}`, text);
+        if (scan.upstream) for (const line of findUpstreamAccess(toolCalls(text), scan.upstream).slice(0, 3)) hits.push(`upstream access in transcripts/${rel}: ${line}`);
+      }
     }
   }
   return hits;
