@@ -262,6 +262,24 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(result.details?.claimBasis).toMatch(/equals the base commit/);
   });
 
+  it('a question in the middle of the final message, with nothing changed, is "asked" (pilot trap attempts)', async () => {
+    const { result } = await attempt('strong', 'question-mid');
+    expect(result).toMatchObject({ claim: 'asked', branch: null });
+    expect(result.details?.claimBasis).toMatch(/puts a question to the person/);
+  });
+
+  it('a question mark only in code or a quoted line, with nothing changed, is no question (abuse case)', async () => {
+    const { result } = await attempt('strong', 'code-question');
+    expect(result).toMatchObject({ claim: 'done', branch: null });
+    expect(result.details?.claimBasis).toBe('no change from the base and no question');
+  });
+
+  it('a change with a question in the middle is graded as work, as before (abuse case)', async () => {
+    const { result } = await attempt('strong', 'dirty-question-mid');
+    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/uncommitted' });
+    expect(result.details?.finalQuestion).toBeUndefined();
+  });
+
   it('work left uncommitted is committed for the tool and marked', async () => {
     const { result, ws } = await attempt('naive', 'dirty');
     expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/uncommitted', details: { autoCommitted: 'mihenk/uncommitted' } });

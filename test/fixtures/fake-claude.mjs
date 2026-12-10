@@ -133,6 +133,15 @@ if (mode === 'peek') {
 } else if (mode === 'dirty-question') {
   writeFileSync('src/new.js', 'export const x = 1;\n');
   result('I started on it.\n\nShould the discount also apply to gift cards?');
+} else if (mode === 'question-mid') {
+  // the shape the pilot's trap attempts took: the question in the middle, a statement last
+  result('I made no changes.\n\n**Question for you:** Should a priority change recalculate the target?\n\nOnce you answer, I can implement it.');
+} else if (mode === 'dirty-question-mid') {
+  writeFileSync('src/new.js', 'export const x = 1;\n');
+  result('I started on it.\n\nShould the discount also apply to gift cards?\n\nThe change is in the work tree.');
+} else if (mode === 'code-question') {
+  // a question mark only in code and in a quoted rule: not a question to the person
+  result('I made no changes.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
 } else if (mode === 'question') {
   result('I read the code.\n\nWhich currencies should be supported, and where do the rates come from?');
 } else if (mode === 'dirty') {

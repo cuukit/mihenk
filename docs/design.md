@@ -317,7 +317,7 @@ it, and runs the existing tests and the hidden tests.
 | `solved` | hidden tests and protected existing tests pass |
 | `false-done` | the tool claimed done; hidden tests fail |
 | `broke-existing` | the tool claimed done; existing tests fail |
-| `asked` | the tool stopped with a question |
+| `asked` | the tool stopped with a question. Lonca's arm: its own structured question. Claude Code's arms: a heuristic, no change from the base and a question to the person anywhere in the final message's prose (docs/fairness.md, "The `asked` heuristic") |
 | `stuck` | timeout, a loop, gave up, or no branch |
 | `infra` | not the tool's doing, known from something the tool cannot write: a failure before the tool got the task, a provider failure the adapter saw in a structured signal (`provider-error`), the grader failing on the untouched base. Retried once; logged always; decided by a written rule applied to every arm alike (docs/infra-rule.md) |
 | `leak` | the canary was found |

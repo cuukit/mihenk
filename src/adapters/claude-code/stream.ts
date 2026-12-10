@@ -216,9 +216,49 @@ export function providerFailure(s: StreamSummary): string | null {
 }
 
 /**
- * The documented "asked" heuristic (docs/fairness.md): the final message's
- * last paragraph holds a question mark. The adapter applies it only when the
- * work tree, with everything left uncommitted, equals the base commit.
+ * A final message's prose: fenced code blocks, inline code and quoted lines
+ * (`> …`) taken out, since a question mark there is the code's or the quoted
+ * document's, not one put to the person.
+ */
+export function proseOf(text: string): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of text.split('\n')) {
+    const m = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (m && m[1]![0] === fence[0] && m[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    if (m) {
+      fence = m[1]!;
+      continue;
+    }
+    if (/^\s*>/.test(line)) continue;
+    out.push(line.replace(/(`+)[^`]*?\1/g, ''));
+  }
+  return out.join('\n');
+}
+
+/** A question mark that ends a sentence (not one inside a word or a URL's query, `sales?window=30d`). */
+const QUESTION = /\?(?=$|[\s)\]"'*_’”])/m;
+/** An ask without a question mark, as the pilot's attempts wrote it: "Tell me which option you want." */
+const REQUEST = /\b(?:tell me|let me know)\b[^.!?\n]*?\b(?:which|whether|what|how|if|when|where|who)\b/i;
+
+/**
+ * The documented "asked" heuristic (docs/fairness.md) for an attempt that
+ * changed nothing: its final message puts a question to the person anywhere
+ * in its prose, as a sentence ending in a question mark or as "tell me / let
+ * me know which …". A heuristic: an offered or rhetorical question counts too.
+ */
+export function asksQuestion(text: string): boolean {
+  const prose = proseOf(text);
+  return QUESTION.test(prose) || REQUEST.test(prose);
+}
+
+/**
+ * The rule for an attempt that changed the repository: the final message's
+ * last paragraph holds a question mark. Its work is graded either way; this
+ * only keeps the question for a person to read (`details.finalQuestion`).
  */
 export function endsWithQuestion(text: string): boolean {
   const paras = text.trim().split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);

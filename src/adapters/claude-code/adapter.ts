@@ -19,7 +19,7 @@ import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcr
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
   variant: 'naive' | 'strong';
@@ -350,8 +350,9 @@ export class ClaudeCodeAdapter implements Adapter {
       details.claimBasis = `round 1 ended with ${firstFail.claim}`;
       return { claim: firstFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...(firstFail.error ? { error: firstFail.error } : {}) };
     }
-    if (!found && endsWithQuestion(finalText)) {
-      details.claimBasis = 'the tree equals the base commit and the final message ends with a question';
+    // Nothing changed: a question anywhere in the final message is the stop. With a change, the work is graded.
+    if (!found && asksQuestion(finalText)) {
+      details.claimBasis = 'the tree equals the base commit and the final message puts a question to the person';
       return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details };
     }
     if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();

@@ -21,7 +21,7 @@ each arm gets and every difference that remains. Code: `src/adapters/`.
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
 | Rounds | 1 | 1 + review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
 | Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
-| How `asked` is detected | heuristic (below) | heuristic (below) | Lonca's own `needs-human` / `stage-agent-input` question |
+| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message | the same | Lonca's own `needs-human` / `stage-agent-input` question |
 | `details.mayAsk` | `false` | `true` | `true` |
 | What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
 | Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
@@ -36,17 +36,30 @@ A Claude Code session has no structured way to stop with a question. After
 the tool stops, Mihenk first commits whatever it left in the work tree
 (`mihenk/uncommitted`), then decides:
 
+This is a heuristic: it reads the words of the final message, not an
+intent.
+
 - `asked` when **the tree equals the base commit** (no branch differs from
-  it, nothing was left uncommitted) **and the final message's last paragraph
-  contains a question mark**. The question is the full final message
-  (`AttemptResult.question`).
-- Otherwise any change is graded. A final message that asks a question after
-  changing code is kept as `details.finalQuestion` for a human to read.
+  it, nothing was left uncommitted) **and the final message puts a question
+  to the person anywhere in it**: a sentence that ends in a question mark,
+  or an ask without one ("tell me which …", "let me know whether …"). Fenced
+  code, inline code and quoted lines (`> …`) are taken out first, and a
+  question mark inside a word or a URL (`sales?days=30`) does not end a
+  sentence. The question is the full final message
+  (`AttemptResult.question`). Before the December 2026 pilot only the last
+  paragraph was read; the pilot's trap attempts asked in the middle and
+  ended with a statement ("Once you answer, I can implement it"), and were
+  `stuck`.
+- **No change and no question** stays a claim of `done` without a branch:
+  `stuck`.
+- **A change** is graded, whatever the message says. A final message whose
+  last paragraph holds a question mark is kept as `details.finalQuestion`
+  for a human to read.
 
 Both ways it can be wrong:
 
 - **Counted `asked`, but it was not a question to the person**: a tool that
-  changed nothing and ended with a rhetorical or offered question ("Want me
+  changed nothing and wrote a rhetorical or offered question ("Want me
   to add tests too?"). This inflates `asked`, so it helps on traps and hurts
   in the false-stop rate.
 - **Counted as work, but it was a question**: a tool that changed something
