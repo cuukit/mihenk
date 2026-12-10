@@ -10,7 +10,7 @@ import { html, type Raw } from './html.js';
 import { page } from './page.js';
 
 export const LIMITS = [
-  'Fixtures are small repositories written for Mihenk. They flatter every tool; later task-set versions add tasks back-ported from real commits in larger repositories.',
+  'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
   'Tasks are written with the help of the model family that solves them, which may favour it over other vendors’ tools.',
   'Grading runs in a clean directory on the same machine, not in a container.',
   'A tool with open shell access could look for the tasks on disk. Encryption and the canary make that hard and visible, not impossible.',
@@ -19,7 +19,7 @@ export const LIMITS = [
 ];
 
 export const INFRA_RULE =
-  'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 2): a failure before the tool was given the task, a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
+  'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 3): a failure before the tool was given the task (the adapter’s own preflight included), a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
 
 export const INTEGRITY_CLAIM =
   'An integrity check can claim only that the pipeline still completes work on a few stable tasks. It gives no score, says nothing about quality, and cannot be compared with another run.';
