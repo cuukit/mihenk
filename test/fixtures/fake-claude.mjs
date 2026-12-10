@@ -23,12 +23,25 @@ if (log) appendFileSync(log, JSON.stringify({ args, prompt }) + '\n');
 
 const emit = (o) => process.stdout.write(JSON.stringify({ ...o, session_id: session }) + '\n');
 const configDir = process.env.CLAUDE_CONFIG_DIR;
+// As Claude Code does: the transcript under projects/<cwd with every non-alphanumeric as ->, each line with its cwd,
+// a project entry in .claude.json, a todo file named by the session.
 const transcript = (o) => {
   if (!configDir) return;
-  const dir = path.join(configDir, 'projects', '-fake-project');
+  const dir = path.join(configDir, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'));
   mkdirSync(dir, { recursive: true });
-  appendFileSync(path.join(dir, `${session}.jsonl`), JSON.stringify(o) + '\n');
+  appendFileSync(path.join(dir, `${session}.jsonl`), JSON.stringify({ ...o, cwd: process.cwd(), sessionId: session }) + '\n');
 };
+if (configDir) {
+  mkdirSync(path.join(configDir, 'todos'), { recursive: true });
+  writeFileSync(path.join(configDir, 'todos', `${session}-agent-${session}.json`), '[]');
+  const file = path.join(configDir, '.claude.json');
+  let doc = {};
+  try {
+    doc = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {}
+  doc.projects = { ...(doc.projects ?? {}), [process.cwd()]: { allowedTools: [] } };
+  writeFileSync(file, JSON.stringify(doc, null, 2));
+}
 transcript({ type: 'user', prompt });
 if (log) appendFileSync(log.replace(/\.jsonl$/, '.env.jsonl'), JSON.stringify(process.env) + '\n');
 const git = (...a) => execFileSync('git', a, { stdio: 'pipe' }).toString();

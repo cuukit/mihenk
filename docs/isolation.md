@@ -36,7 +36,13 @@ or visible afterwards. It is detection, not prevention.
 - **The Claude profile.** Both arms run Claude Code without the person's
   plugins, hooks, MCP servers, user memory or settings
   (`--setting-sources project,local --strict-mcp-config`,
-  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), and record what loaded.
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), and record what loaded. What a
+  session leaves in the profile is copied into the attempt and then removed:
+  the transcript folders of the attempt's folders under `projects/`, their
+  entries in `.claude.json`, their prompt history lines, and the files named
+  by the attempt's session ids (`todos/`, `file-history/`, `session-env/`);
+  `details.forget` records what went. Only what lies below the attempt's
+  folders or carries its session id is touched.
 
 ## Detected
 

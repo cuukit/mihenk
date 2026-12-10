@@ -1,4 +1,4 @@
-import { chmod, readFile, readdir } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ClaudeCodeAdapter } from '../src/adapters/claude-code/adapter.js';
@@ -61,6 +61,30 @@ async function calls(): Promise<{ args: string[]; prompt: string }[]> {
 }
 
 describe('Claude Code adapter (against a fake claude binary)', () => {
+  it('leaves nothing of the attempt in the Claude profile, and nothing of the person\'s is touched (abuse case)', async () => {
+    // Arrange: the person's own entries beside what the session will write
+    const profile = process.env.CLAUDE_CONFIG_DIR!;
+    await mkdir(path.join(profile, 'projects', '-Users-someone-own-repo'), { recursive: true });
+    await writeFile(path.join(profile, 'projects', '-Users-someone-own-repo', 'mine.jsonl'), '{"cwd":"/Users/someone/own-repo"}\n');
+    const doc = JSON.parse(await readFile(path.join(profile, '.claude.json'), 'utf8').catch(() => '{}')) as { projects?: Record<string, unknown> };
+    await writeFile(path.join(profile, '.claude.json'), JSON.stringify({ ...doc, projects: { ...(doc.projects ?? {}), '/Users/someone/own-repo': { hasTrustDialogAccepted: true } } }));
+    // Act
+    const { result, ws } = await attempt('naive', 'commit');
+    // Assert
+    const forget = result.details?.forget as { projectDirs: string[]; trustEntries: string[]; sessionFiles: string[]; errors: string[] };
+    expect(forget.errors).toEqual([]);
+    expect(forget.projectDirs).toHaveLength(1);
+    expect(forget.trustEntries.length).toBeGreaterThan(0);
+    expect(forget.sessionFiles).toEqual([expect.stringMatching(/^todos\//)]);
+    expect(await readdir(path.join(profile, 'projects'))).toEqual(['-Users-someone-own-repo']);
+    const after = JSON.parse(await readFile(path.join(profile, '.claude.json'), 'utf8')) as { projects: Record<string, unknown> };
+    expect(Object.keys(after.projects)).toEqual(['/Users/someone/own-repo']);
+    expect(await readdir(path.join(profile, 'todos'))).toEqual([]);
+    // the transcript was copied before it was forgotten
+    expect(await readdir(path.join(ws.attemptDir, 'transcripts', 'session'))).toEqual(expect.arrayContaining([expect.stringMatching(/^session-.+\.jsonl$/)]));
+    expect(result.usage).toHaveLength(1);
+  });
+
   it('naive: one call with the issue alone, real headless flags, usage and transcripts', async () => {
     const before = (await calls()).length;
     const { result, ws } = await attempt('naive', 'commit');

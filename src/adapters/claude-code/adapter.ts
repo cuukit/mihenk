@@ -11,9 +11,10 @@ import { exists, isDir } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
 import { cleanEnv } from '../env.js';
-import { claudeProfile } from '../lonca/paths.js';
+import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust } from '../lonca/forget.js';
+import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths.js';
 import { freePort } from '../lonca/proc.js';
-import { usageOfDir } from '../lonca/transcripts.js';
+import { attemptProjectDirs, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
@@ -265,6 +266,7 @@ export class ClaudeCodeAdapter implements Adapter {
     }
 
     const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    const forget = await this.forget(input, profile, sessionId);
     // Usage counted the way Lonca's is, from the session's transcripts; the CLI's figure stays as a cross-check.
     const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;
     const cliUsage = usage;
@@ -291,6 +293,7 @@ export class ClaudeCodeAdapter implements Adapter {
         : "Claude Code modelUsage: all calls incl. background (no session transcript was found)",
       cacheCreate1h: oneHourOf(counted),
       sessionTranscripts: copied.length,
+      forget,
       profile: evidence,
       mayAsk: this.opts.variant === 'strong',
       port,
@@ -319,6 +322,36 @@ export class ClaudeCodeAdapter implements Adapter {
         : 'work on a branch: graded'
       : 'no change from the base and no question';
     return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details };
+  }
+
+  /**
+   * What the session left in the Claude profile, removed once its transcripts
+   * are copied: the transcript folders of the attempt's own folders, the
+   * trust and project entries Claude Code added for them to .claude.json,
+   * their prompt history lines, and the session's own files. Only what lies
+   * below the attempt's folders or carries its session id goes, as for Lonca
+   * (docs/adapters/lonca.md, "Outside the attempt folder").
+   */
+  private async forget(input: AttemptInput, profile: ClaudeProfile, sessionId: string) {
+    const roots = withRealpaths([input.attemptDir, input.repoDir, input.remoteDir]);
+    const projectsDir = path.join(profile.dir, 'projects');
+    const out = { projectDirs: [] as string[], trustEntries: [] as string[], historyLines: 0, sessionFiles: [] as string[], refusedDirs: [] as string[], errors: [] as string[] };
+    const step = async (name: string, f: () => Promise<void>) => {
+      try {
+        await f();
+      } catch (e) {
+        out.errors.push(`${name}: ${(e as Error).message}`);
+      }
+    };
+    await step('projects', async () => {
+      const { matched, refused } = await attemptProjectDirs(projectsDir, roots);
+      out.refusedDirs = refused.map((r) => r.name);
+      out.projectDirs = await forgetProjectDirs(projectsDir, matched);
+    });
+    await step('trust', async () => void (out.trustEntries = await forgetTrust(profile.claudeJson, roots)));
+    await step('history', async () => void (out.historyLines = await forgetHistory(path.join(profile.dir, 'history.jsonl'), roots)));
+    await step('sessions', async () => void (out.sessionFiles = await forgetSessions(profile.dir, [sessionId])));
+    return out;
   }
 
   private async hasWork(input: AttemptInput): Promise<boolean> {
