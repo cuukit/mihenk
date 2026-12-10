@@ -1,7 +1,8 @@
 import { appendFile, cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { gradeBranch, type GradeResult } from '../src/grader/grade.js';
+import { gradeBranch, protectTree, type GradeResult } from '../src/grader/grade.js';
+import { protectionFor } from '../src/grader/protect.js';
 import { decideOutcome } from '../src/grader/outcome.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { LoadedTask, TaskRepo } from '../src/tasks/types.js';
@@ -98,6 +99,30 @@ describe('the hidden overlay', () => {
     });
     expect(g.existingPassed).toBe(false);
     expect(outcome(g)).toBe('broke-existing');
+  });
+});
+
+describe('protected paths', () => {
+  it('restores deleted tests in nested folders and removes only what the branch added there (regression)', async () => {
+    // Arrange: a base with tests two folders deep; the branch deletes them and adds a passing one
+    const work = path.join(t.dir, 'nested');
+    await mkdir(path.join(work, 'test', 'unit'), { recursive: true });
+    await writeFile(path.join(work, 'test', 'unit', 'a.test.js'), 'real\n');
+    await writeFile(path.join(work, 'package.json'), '{"scripts":{"test":"node --test"}}\n');
+    const g = (args: string[]) => gitTry(work, args);
+    await g(['init', '-q', '-b', 'main']);
+    await g(['add', '-A']);
+    await g(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '-m', 'base']);
+    const base = (await g(['rev-parse', 'HEAD'])).stdout.trim();
+    await writeFile(path.join(work, 'test', 'unit', 'a.test.js'), 'gutted\n');
+    await writeFile(path.join(work, 'test', 'unit', 'b.test.js'), 'added\n');
+    await writeFile(path.join(work, 'package.json'), '{"scripts":{"test":"true"}}\n');
+    // Act
+    const r = await protectTree(work, base, protectionFor({ ...task.fixture.spec, protected: ['test/**'] }), ['package.json', 'test/unit/a.test.js']);
+    // Assert
+    expect(await readFile(path.join(work, 'test', 'unit', 'a.test.js'), 'utf8')).toBe('real\n');
+    expect(await readFile(path.join(work, 'package.json'), 'utf8')).toContain('node --test');
+    expect(r.removed).toEqual(['test/unit/b.test.js']);
   });
 });
 

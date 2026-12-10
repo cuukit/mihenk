@@ -72,7 +72,7 @@ class GraderError extends Error {}
  * protected files restored (whatever is now at their place or above it),
  * protected paths the branch added removed.
  */
-async function protectTree(work: string, baseSha: string, spec: ProtectionSpec, inBase: string[]): Promise<{ links: string[]; restored: number; removed: string[] }> {
+export async function protectTree(work: string, baseSha: string, spec: ProtectionSpec, inBase: string[]): Promise<{ links: string[]; restored: number; removed: string[] }> {
   const links = await removeEscapingLinks(work);
   const restore = inBase.filter((f) => isProtected(f, spec));
   for (const f of restore) {
@@ -81,11 +81,13 @@ async function protectTree(work: string, baseSha: string, spec: ProtectionSpec, 
   }
   for (let k = 0; k < restore.length; k += 200) await git(work, ['checkout', baseSha, '--', ...restore.slice(k, k + 200)]);
   const baseSet = new Set(inBase);
+  const baseDirs = baseDirsOf(inBase);
   const removed: string[] = [];
   for (const e of await walkEntries(work)) {
     if (removed.some((r) => e.rel.startsWith(`${r}/`))) continue;
     if (baseSet.has(e.rel)) continue;
-    if (e.kind === 'dir' && !isProtected(e.rel, spec)) continue;
+    // a folder the base has stays: only what the branch added inside it goes
+    if (e.kind === 'dir' && (baseDirs.has(e.rel) || !isProtected(e.rel, spec))) continue;
     if (!isProtected(e.rel, spec)) continue;
     await rm(path.join(work, e.rel), { recursive: true, force: true });
     removed.push(e.rel);
