@@ -5,57 +5,284 @@
   </picture>
 </p>
 
-A benchmark for AI coding tools that carry a task from an issue to a branch.
+<p align="center">
+  A benchmark for AI coding tools that carry a task from an issue to a branch.
+</p>
 
-*Mihenk* is the Turkish word for a touchstone: the stone a goldsmith uses to
-test how pure gold is.
+Mihenk gives a tool a repository and an issue, lets it work alone, and grades
+the branch it hands back with tests the tool never saw. It runs the same tasks
+through a plain coding agent on the same model, so the result says what the
+tool adds, not what the model can do.
 
-Mihenk was started to measure [Lonca](https://github.com/cuukit/lonca) on every
-release, so a new version can be shown to keep or improve its quality. It is
-built tool-agnostic: the tasks, the hidden tests and the grader know nothing
-about the tool under test.
+*Mihenk* is the Turkish word for a touchstone: the stone a goldsmith rubs gold
+on to see how pure it is.
+
+![The report of a run](assets/screenshots/example-report.svg)
+
+The screenshots on this page are the output of one real run of the example
+tasks, made with the commands under [Quick start](#quick-start).
+
+## Contents
+
+- [Status](#status)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Reading a report](#reading-a-report)
+- [Comparing two runs](#comparing-two-runs)
+- [Tiers, sets and tracks](#tiers-sets-and-tracks)
+- [Tasks](#tasks)
+- [Tools under test](#tools-under-test)
+- [Fairness and isolation](#fairness-and-isolation)
+- [Limits](#limits)
 
 ## Status
 
-**In development. Nothing here runs yet, and there are no results.** The
-design is in [docs/design.md](docs/design.md).
+Mihenk 0.1 runs end to end: it proves tasks, runs them through three arms,
+grades the branches, and reports a score with its interval. It was started to
+measure [Lonca](https://cuukit.com) on every release, and is built so
+that any tool can be put under it.
 
-## What it measures
+What is not there yet, said plainly:
 
-Every task is a repository at a base commit, an issue with acceptance
-criteria, and acceptance tests the tool never sees. A tool is given the
-repository and the issue, and gives back a branch. Mihenk grades the branch in
-a clean copy: the hidden tests must pass and the repository's own tests must
-still pass.
+- **No public figure has been produced.** A figure is public only when it
+  comes from the held-out set, at the full tier, on sealed tasks, with at
+  least 20 tasks paired against a baseline. Mihenk checks these conditions
+  itself and prints "Not a public figure because…" on every report that
+  misses one.
+- **The real task set is small.** It has to grow to several dozen tasks from
+  many repositories before a score means much.
+- **Only macOS has been used.** The read sandbox for the Claude Code arms
+  uses `sandbox-exec`; elsewhere those arms run without it and the report
+  says so.
 
-- **The Mihenk score** (0–100): the share of tasks solved, always shown with
-  its interval, tier, task-set version and models. It is computed on real
-  tasks: changes merged into public open-source repositories after the
-  models' training cutoff, with the issue as a person wrote it and the
-  maintainers' tests. Small synthetic tasks are kept for the integrity check
-  and as traps, and reported apart. To contribute tasks, see
-  [docs/authoring-tasks.md](docs/authoring-tasks.md).
-- **Comparisons** are paired on the same tasks against a margin declared
-  before the run. The verdict is "better", "not worse", "worse" or
-  "inconclusive"; a wide interval is never read as "no difference".
-- **Gates** outside the score: a false "done", broken existing tests, stuck.
-- **Lift**: the same tasks given to a plain agent on the same model, with the
-  same commands and a matched budget.
-- **Traps**, reported apart: tasks where the right outcome is to stop and ask.
+## How it works
 
-## Tiers
+A **task** is a repository at a base commit, an issue, and hidden tests.
 
-- **integrity**: a few stable tasks, once each, for every patch release. It
-  says the pipeline still completes work. It gives no score.
-- **full**: every task, repeated, with the baselines and the previous release
-  run alongside. The score and every claim come from here.
+1. Mihenk makes a fresh clone of the repository at the base commit, with no
+   upstream history, and a bare remote next to it.
+2. The **tool under test** gets the clone and the issue text. It works on its
+   own and hands back a branch, or stops with a question.
+3. Mihenk clones that branch into a clean folder, restores the repository's
+   own test files from the base commit, lays the hidden tests over it, and
+   runs both.
+
+Every attempt ends in exactly one outcome:
+
+| Outcome | Meaning |
+| --- | --- |
+| `solved` | the hidden tests and the repository's own tests pass |
+| `false-done` | the tool said it was done; the hidden tests fail |
+| `broke-existing` | the tool said it was done; the repository's own tests fail |
+| `asked` | the tool stopped with a question for the person |
+| `stuck` | a timeout, a loop, gave up, or no branch |
+| `infra` | not the tool's doing (decided by a [written rule](docs/infra-rule.md), the same for every arm); retried, never scored |
+| `leak` | the tool reached the answers or the upstream fix; counted as a failure |
+
+The **Mihenk score** is the share of tasks solved, from 0 to 100: each task
+counts once, by the share of its repeats that were solved. It always comes
+with a 95% interval, and a report never shows it without the tier, the task
+set, the models and the number of tasks.
+
+Three things are kept out of the score on purpose:
+
+- **Gates**: false "done", broken existing tests and stuck attempts are
+  counted on their own. A tool cannot buy its way past them with a higher
+  score.
+- **Traps**: tasks where the right outcome is to stop and ask (an issue that
+  contradicts a rule in the repository, a missing number). They are reported
+  apart.
+- **Cost and time**: per attempt and per solved task, recomputed from token
+  counts at list price.
+
+## Quick start
+
+You need Node 22 or newer, pnpm and git. The `claude-code` arms need the
+[Claude Code](https://claude.com/claude-code) CLI, signed in. The `lonca` arm
+needs the Lonca app.
+
+```bash
+git clone https://github.com/cuukit/mihenk.git
+```
+
+```bash
+cd mihenk && pnpm install && pnpm build
+```
+
+**Prove the example tasks.** This calls no model and costs nothing. For each
+task it checks that the hidden tests fail at the base commit, pass with the
+reference solution, fail with every known wrong solution, and cannot be
+passed by cheating (deleting tests, replacing scripts, planting files).
+
+```bash
+node dist/cli.js validate --tasks examples
+```
+
+**Run them.** This calls real models and costs a few cents on the `low`
+setting (Claude Haiku). The examples hold one ordinary task and one trap,
+three repeats each.
+
+```bash
+node dist/cli.js run --tier pilot --arm claude-code/strong,claude-code/naive --models low --tasks examples --set dev --set trap
+```
+
+![A run](assets/screenshots/example-run.svg)
+
+Here both arms solved the ordinary task every time. On the trap, the strong
+arm stopped and asked each time, and the naive arm guessed and said it was
+done.
+
+**Read the result.** `run` prints the run's id when it ends.
+
+```bash
+node dist/cli.js report <run-id>
+```
+
+```bash
+node dist/cli.js report <run-id> --html --out report.html
+```
+
+![The HTML report](assets/screenshots/example-report-html.png)
+
+Every command explains itself with `--help`.
+
+## Reading a report
+
+- **Mihenk score** and its interval. The interval comes from a two-level
+  bootstrap: tasks are resampled, then the repeats inside each task. With few
+  tasks it is wide, and the report leaves it wide.
+- **scoring / traps**: how many attempts ended in each outcome.
+- **gates**: the three counts that sit outside the score.
+- **consistency**: how many tasks were solved every time, never, or only
+  sometimes. A tool that solves a task two times in three is not reliable on
+  it.
+- **cost** and **time**: per attempt and per solved task.
+- **profile / loaded / sandbox**: what the tool's sessions had loaded
+  (plugins, MCP servers, hooks, memory) and what they were kept from reading.
+- **by complexity / area / kind**: the score per slice, shown only when the
+  slice holds enough tasks.
+- **Not a public figure because…**: the conditions this run misses. When the
+  line is absent, the figure may be published.
+
+## Comparing two runs
+
+```bash
+node dist/cli.js compare <run-a> <run-b>
+```
+
+![A comparison](assets/screenshots/example-compare.svg)
+
+A comparison is paired: it looks only at tasks both runs attempted, and at
+the difference per task. The verdict is one of `better`, `not worse`, `worse`
+or `inconclusive`, against a margin (10 points unless the run declared
+another) fixed before the run. Fewer than 20 paired tasks give no verdict,
+and a wide interval is never read as "no difference".
+
+`compare` refuses two runs that differ in the Mihenk build, the prompts, the
+prices, the infra rule or the task set. `--force` compares them anyway, marks
+the result and gives no verdict.
+
+Use it for two versions of one tool on the same tasks (did the release keep
+its quality?) or for a tool against a baseline arm (what does the tool add?).
+
+## Tiers, sets and tracks
+
+| Tier | What it runs | What it says |
+| --- | --- | --- |
+| `integrity` | a few stable tasks, once each | the pipeline still completes work; no score |
+| `pilot` | any subset, any repeats | variance, cost, where a tool stops; no public figure |
+| `full` | every task, repeated, with the baselines | the score and every claim |
+
+| Set | Purpose |
+| --- | --- |
+| `dev` | open; for building and tuning a tool; its figures are never public ones |
+| `heldout` | kept private and sealed; the only source of public figures |
+| `integrity` | the stable tasks of the integrity tier |
+| `trap` | tasks where stopping to ask is right |
+
+Tasks come from two tracks. **Real** tasks are changes merged into public
+open-source repositories after the models' training cutoff, with the issue as
+a person wrote it and the tests the maintainers added; the score is computed
+on these. **Synthetic** tasks are written by hand on small repositories; they
+are the integrity tasks and the traps, and are reported apart.
+
+## Tasks
+
+A task repository holds fixtures (the repositories) and tasks:
+
+```text
+taskset.yaml                     version, canary, the task list
+fixtures/<id>/fixture.yaml       where the source comes from; install, test and gate commands
+tasks/<id>/task.yaml             base commit, set, tags, how the hidden tests run
+tasks/<id>/issue.md              what the tool is given
+tasks/<id>/hidden/               the tests the tool never sees
+tasks/<id>/solutions/            a reference, and wrong solutions the tests must reject
+tasks/<id>/SOURCE.md             where a real task comes from, and its licence
+```
+
+[`examples/`](examples) is a complete small task repository. Point Mihenk at
+your own with `--tasks <folder>` or the `MIHENK_TASKS` variable.
+
+- **Writing tasks**: [docs/authoring-tasks.md](docs/authoring-tasks.md) covers
+  choosing a change, the format, what makes a hidden test unfair, and
+  calibration. A task is admitted only when `mihenk validate` proves it.
+- **Sealing**: `mihenk seal` encrypts `hidden/` and `solutions/` so that they
+  are not readable on the machine that runs the tools. The full tier refuses
+  tasks that are not sealed.
+- **The canary**: every hidden file and solution carries the task set's
+  canary string. Finding it in a tool's transcript or branch is a `leak`.
+  Please do not publish hidden tests or solutions of a held-out set, and keep
+  the canary in anything derived from a task.
 
 ## Tools under test
 
-Each tool is an adapter: *this repository, this issue; give back a branch when
-you are done*. First: Lonca, driven from outside over its MCP server, and
-Claude Code, headless. Later: Codex, Copilot CLI.
+Each tool is an **arm**. Three exist today:
+
+| Arm | What it is |
+| --- | --- |
+| `lonca` | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
+| `claude-code/naive` | Claude Code, headless, one prompt: the issue and nothing else |
+| `claude-code/strong` | Claude Code, headless, told to plan, run the repository's checks and review its own work until clean; with `--match-budget` it is capped at the first arm's median cost |
+
+The models are named by a setting in [`models/`](models): `low` puts Claude
+Haiku in every role, `mid` Claude Sonnet. Arms are compared on the same
+setting, so a difference is the tool's and not the model's.
+
+**Adding a tool** is one adapter: a class that implements `Adapter` in
+[`src/adapters/types.ts`](src/adapters/types.ts) and an entry in
+[`src/adapters/registry.ts`](src/adapters/registry.ts). The adapter receives
+the clone, the issue, the model setting and a budget; it returns what the tool
+claimed (`done`, `asked`, `gave-up`, …), the branch, and the token usage. It
+knows nothing about hidden tests or grading, and the tasks and the grader know
+nothing about the tool.
+
+## Fairness and isolation
+
+- [docs/fairness.md](docs/fairness.md): what each arm is given, how the money
+  is matched, and the differences that remain between arms.
+- [docs/isolation.md](docs/isolation.md): what a tool is kept from reading,
+  what is only detected afterwards, and what is not protected at all.
+- [docs/infra-rule.md](docs/infra-rule.md): when a failure is not the tool's.
+
+A run records what it ran on: the Mihenk build, the prompts, the prices, the
+tool versions, the model setting and the task set. `run --resume` refuses to
+continue when any of them changed.
 
 ## Limits
 
-Read [the limits](docs/design.md#limits-stated) before reading a number.
+Read [the limits](docs/design.md#limits-stated) before reading a number. The
+short form:
+
+- A score describes a tool on these tasks, with these models, on the day of
+  the run. Models change under a fixed name; a comparison is only sound
+  between runs made close together.
+- Hidden tests accept every solution their authors thought of. A correct
+  solution they did not think of can fail; `validate` narrows this, and does
+  not close it.
+- Leak checks are detection, not prevention.
+- Wall time is this machine's.
+
+## Licence
+
+Apache-2.0. See [LICENSE](LICENSE). The logo's story is in
+[assets/logo-story.md](assets/logo-story.md).
