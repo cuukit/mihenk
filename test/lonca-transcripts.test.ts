@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { projectDirName } from '../src/adapters/lonca/paths.js';
 import { attemptProjectDirs, UsageCounter, usageOfDir } from '../src/adapters/lonca/transcripts.js';
-import { costOf } from '../src/models/prices.js';
+import { costOf, loadPrices } from '../src/models/prices.js';
 import { tempDir } from './helpers/env.js';
 
 const assistant = (id: string, model: string, usage: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -46,6 +46,28 @@ describe('transcript usage', () => {
 
     // Assert
     expect(usd).toBeCloseTo(0.75 + 0.5, 9);
+  });
+
+  it('prices a request whose prompt passed the long-context threshold at the long tier, and the rest at the base one', async () => {
+    // Arrange: one short request and one of 150K prompt tokens, on Haiku 5.5's real rates
+    const c = new UsageCounter();
+    c.push(assistant('m1', 'claude-haiku-5-5', { input_tokens: 1000, output_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }));
+    c.push(assistant('m2', 'claude-haiku-5-5', { input_tokens: 0, output_tokens: 1000, cache_creation_input_tokens: 50_000, cache_read_input_tokens: 100_000, cache_creation: { ephemeral_1h_input_tokens: 50_000 } }));
+    const s = c.summary();
+
+    // Act
+    const usd = costOf(s.usage, await loadPrices(), s.cacheCreate1h);
+
+    // Assert: m1 at $0.10/$0.50; m2 at $0.50 input, $2.50 output, 2x input for 1h writes, 0.1x for reads
+    expect(s.usage[0]!.long).toEqual({ input: 0, output: 1000, cacheCreate: 50_000, cacheRead: 100_000, cacheCreate1h: 50_000 });
+    expect(usd).toBeCloseTo(0.0001 + 0.0005 + 0.0025 + 0.05 + 0.005, 9);
+  });
+
+  it('prices the long part at the base rates when the model has no long tier, never as unknown (abuse case)', () => {
+    const c = new UsageCounter();
+    c.push(assistant('m1', 'm', { input_tokens: 200_000, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }));
+    const s = c.summary();
+    expect(costOf(s.usage, { m: { input: 1, output: 1, cacheWrite: 1, cacheRead: 0.1 } })).toBeCloseTo(0.2, 9);
   });
 
   it('counts a message seen in two files once', async () => {

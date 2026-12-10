@@ -20,7 +20,15 @@ export type ModelUsage = {
   cacheRead: number;
   /** The part of `cacheCreate` written with a one-hour lifetime (priced higher); absent: unknown, priced as five-minute writes. */
   cacheCreate1h?: number;
+  /**
+   * The part of the counts above from requests whose prompt (input, cache
+   * writes and cache reads together) passed LONG_CONTEXT_ABOVE tokens: priced
+   * at the model's long-context rates where it has them. Absent: none, or not
+   * known (a figure that came totalled).
+   */
+  long?: TokenCounts;
 };
+export type TokenCounts = { input: number; output: number; cacheCreate: number; cacheRead: number; cacheCreate1h?: number };
 export type AttemptInput = {
   attemptDir: string;        // where the adapter may keep its own files and must put transcripts/
   repoDir: string;           // the fresh clone, on main at the base commit, origin = the bare remote

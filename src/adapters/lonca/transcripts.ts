@@ -1,6 +1,6 @@
 import { cp, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { addUsage } from '../../models/prices.js';
+import { addUsage, LONG_CONTEXT_ABOVE } from '../../models/prices.js';
 import type { ModelUsage } from '../types.js';
 import { isUnderAny, projectDirName } from './paths.js';
 
@@ -60,16 +60,16 @@ export class UsageCounter {
     for (const { model, usage: u } of this.byId.values()) {
       const cc = u.cache_creation as Json | undefined;
       const long = cc ? n(cc.ephemeral_1h_input_tokens) : 0;
-      usage = addUsage(usage, [
-        {
-          model,
-          input: n(u.input_tokens),
-          output: n(u.output_tokens),
-          cacheCreate: n(u.cache_creation_input_tokens),
-          cacheRead: n(u.cache_read_input_tokens),
-          ...(long ? { cacheCreate1h: long } : {}),
-        },
-      ]);
+      const counts = {
+        input: n(u.input_tokens),
+        output: n(u.output_tokens),
+        cacheCreate: n(u.cache_creation_input_tokens),
+        cacheRead: n(u.cache_read_input_tokens),
+        ...(long ? { cacheCreate1h: long } : {}),
+      };
+      // A request past the long-context threshold is priced at that tier: kept apart, inside the totals.
+      const longPrompt = counts.input + counts.cacheCreate + counts.cacheRead > LONG_CONTEXT_ABOVE;
+      usage = addUsage(usage, [{ model, ...counts, ...(longPrompt ? { long: counts } : {}) }]);
       if (long) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + long;
       messages[model] = (messages[model] ?? 0) + 1;
     }

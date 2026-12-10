@@ -1,19 +1,33 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
-import type { ModelUsage } from '../adapters/types.js';
+import type { ModelUsage, TokenCounts } from '../adapters/types.js';
 import { packageDir } from './settings.js';
 
 /** USD per million tokens. A missing field is an unknown price, never zero. */
-export type Price = { input?: number; output?: number; cacheWrite?: number; cacheWrite1h?: number; cacheRead?: number };
+export type Rates = { input?: number; output?: number; cacheWrite?: number; cacheWrite1h?: number; cacheRead?: number };
+/** `long`: the rates for a request whose prompt passed LONG_CONTEXT_ABOVE tokens, where the model has a long-context tier. */
+export type Price = Rates & { long?: Rates };
 export type PriceTable = Record<string, Price>;
+
+/**
+ * Where a request's prompt (input, cache writes and cache reads together)
+ * starts the long-context tier: Claude Haiku 5.5's 100K tokens, the only tier
+ * models/prices.yaml lists. The counters split each request by it; a model
+ * without `long` rates prices both parts alike.
+ */
+export const LONG_CONTEXT_ABOVE = 100_000;
 
 export async function loadPrices(file = path.join(packageDir(), 'models', 'prices.yaml')): Promise<PriceTable> {
   const doc = YAML.parse(await readFile(file, 'utf8')) as { models?: Record<string, Record<string, unknown>> } | null;
   const out: PriceTable = {};
   for (const [model, p] of Object.entries(doc?.models ?? {})) {
-    const num = (k: string) => (typeof p[k] === 'number' ? (p[k] as number) : undefined);
-    out[model] = { input: num('input'), output: num('output'), cacheWrite: num('cache_write'), cacheWrite1h: num('cache_write_1h'), cacheRead: num('cache_read') };
+    const rates = (o: Record<string, unknown>): Rates => {
+      const num = (k: string) => (typeof o[k] === 'number' ? (o[k] as number) : undefined);
+      return { input: num('input'), output: num('output'), cacheWrite: num('cache_write'), cacheWrite1h: num('cache_write_1h'), cacheRead: num('cache_read') };
+    };
+    const long = p.long && typeof p.long === 'object' ? rates(p.long as Record<string, unknown>) : undefined;
+    out[model] = { ...rates(p), ...(long ? { long } : {}) };
   }
   return out;
 }
@@ -43,24 +57,44 @@ export function oneHourWrites(details: Record<string, unknown> | undefined): One
  */
 export function costOf(usage: ModelUsage[], table: PriceTable, oneHour: OneHourWrites = {}): number | null {
   let usd = 0;
-  for (const u of usage) {
-    const p = lookup(table, u.model);
-    const long = Math.min(u.cacheCreate, u.cacheCreate1h ?? oneHour[u.model] ?? 0);
+  const priced = (c: TokenCounts, oneHourWrites: number, r: Rates | undefined): number | null => {
+    const hour = Math.min(c.cacheCreate, oneHourWrites);
     const parts: [number, number | undefined][] = [
-      [u.input, p?.input],
-      [u.output, p?.output],
-      [u.cacheCreate - long, p?.cacheWrite],
-      [long, p?.cacheWrite1h],
-      [u.cacheRead, p?.cacheRead],
+      [c.input, r?.input],
+      [c.output, r?.output],
+      [c.cacheCreate - hour, r?.cacheWrite],
+      [hour, r?.cacheWrite1h],
+      [c.cacheRead, r?.cacheRead],
     ];
+    let sum = 0;
     for (const [tokens, price] of parts) {
       if (!tokens) continue;
       if (price === undefined) return null;
-      usd += (tokens * price) / 1_000_000;
+      sum += (tokens * price) / 1_000_000;
     }
+    return sum;
+  };
+  for (const u of usage) {
+    const p = lookup(table, u.model);
+    const hour = u.cacheCreate1h ?? oneHour[u.model] ?? 0;
+    const l = u.long;
+    const longHour = l ? Math.min(l.cacheCreate1h ?? 0, hour) : 0;
+    const base: TokenCounts = l
+      ? { input: u.input - l.input, output: u.output - l.output, cacheCreate: u.cacheCreate - l.cacheCreate, cacheRead: u.cacheRead - l.cacheRead }
+      : u;
+    const a = priced(base, hour - longHour, p);
+    const b = l ? priced(l, longHour, p?.long ?? p) : 0;
+    if (a === null || b === null) return null;
+    usd += a + b;
   }
   return usd;
 }
+
+const addCounts = (a: TokenCounts | undefined, b: TokenCounts): TokenCounts => {
+  const out: TokenCounts = { input: (a?.input ?? 0) + b.input, output: (a?.output ?? 0) + b.output, cacheCreate: (a?.cacheCreate ?? 0) + b.cacheCreate, cacheRead: (a?.cacheRead ?? 0) + b.cacheRead };
+  const hour = (a?.cacheCreate1h ?? 0) + (b.cacheCreate1h ?? 0);
+  return hour ? { ...out, cacheCreate1h: hour } : out;
+};
 
 export function addUsage(into: ModelUsage[], more: ModelUsage[]): ModelUsage[] {
   const by = new Map(into.map((u) => [u.model, { ...u }]));
@@ -71,6 +105,7 @@ export function addUsage(into: ModelUsage[], more: ModelUsage[]): ModelUsage[] {
     cur.cacheCreate += u.cacheCreate;
     cur.cacheRead += u.cacheRead;
     if (u.cacheCreate1h !== undefined) cur.cacheCreate1h = (cur.cacheCreate1h ?? 0) + u.cacheCreate1h;
+    if (u.long) cur.long = addCounts(cur.long, u.long);
     by.set(u.model, cur);
   }
   return [...by.values()];
