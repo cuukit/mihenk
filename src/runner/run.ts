@@ -195,7 +195,32 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     track: t.track,
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+    sealed: isSealed(t),
   };
+}
+
+/** No plain hidden test and no plain solution of the task lies readable on disk. */
+export function isSealed(t: LoadedTask): boolean {
+  const s = t.solutions;
+  return t.hidden.kind !== 'plain' && s.reference === null && !s.alt.length && !s.wrong.length;
+}
+
+export class FullTierRefused extends Error {
+  override name = 'FullTierRefused';
+}
+
+/**
+ * The full tier is the one a public figure can come from: it runs sealed
+ * tasks only, on a dedicated Claude profile (docs/fairness.md). The pilot
+ * runs either, and its report flags what the full tier would refuse.
+ */
+export function fullTierProblems(tasks: LoadedTask[], adapters: Adapter[]): string[] {
+  const out: string[] = [];
+  const plain = tasks.filter((t) => !isSealed(t)).map((t) => t.spec.id);
+  if (plain.length) out.push(`plain (unsealed) tasks: ${plain.join(', ')}; seal them with \`mihenk seal\``);
+  const personal = adapters.filter((a) => a.claudeProfileKind?.() === 'personal').map((a) => a.arm);
+  if (personal.length) out.push(`${personal.join(', ')} would run on the person's own Claude profile; set MIHENK_CLAUDE_CONFIG_DIR to a dedicated one`);
+  return out;
 }
 
 /**
@@ -608,6 +633,10 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     const repeats = o.repeats ?? def.repeats;
     const tasks = selectTasks(o.repo, sets, o.taskIds ?? null);
     if (!tasks.length) throw new Error(`No tasks to run: the ${o.tier} tier selects sets ${sets.join(', ')} and none of the loaded tasks is in them`);
+    if (o.tier === 'full') {
+      const problems = fullTierProblems(tasks.map((t) => o.repo.tasks.get(t)!), o.arms.map((a) => o.adapters.get(a)).filter((a): a is Adapter => !!a));
+      if (problems.length) throw new FullTierRefused(`refused the full tier: ${problems.join('; ')}. The pilot tier runs them, flagged.`);
+    }
     const honours = Object.fromEntries(o.arms.flatMap((arm) => {
       const m = o.adapters.get(arm)?.budgetMatching;
       return m ? [[arm, m.unmatched]] : [];

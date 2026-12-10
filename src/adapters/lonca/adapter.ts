@@ -287,6 +287,10 @@ export class LoncaAdapter implements Adapter {
    * The app is there and says its version, Claude Code is on the PATH Lonca
    * gets, and the repository's package manager starts with that PATH.
    */
+  claudeProfileKind(): 'dedicated' | 'personal' {
+    return claudeProfile().dedicated ? 'dedicated' : 'personal';
+  }
+
   async preflight(input: AttemptInput): Promise<string | null> {
     const versions = await this.versions();
     if (versions.lonca!.startsWith('unknown')) return `no Lonca app at ${this.app()}: ${versions.lonca}`;

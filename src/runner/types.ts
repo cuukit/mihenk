@@ -21,6 +21,8 @@ export type TaskMeta = {
   source?: TaskSource;
   /** A gate command already fails on the untouched base (task.yaml gate_red_at_base). */
   gateRedAtBase?: boolean;
+  /** Its hidden tests and solutions were sealed (encrypted) when the run started; plain files lie readable on disk. Absent in runs stored before it was recorded: not known. */
+  sealed?: boolean;
 };
 
 export type TaskSource = { repo: string; license: string; base?: string; fix?: string; pr?: string; issue?: string; merged?: string };

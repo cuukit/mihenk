@@ -111,6 +111,10 @@ export class ClaudeCodeAdapter implements Adapter {
     return readFile(path.join(dir, `${name}.md`), 'utf8');
   }
 
+  claudeProfileKind(): 'dedicated' | 'personal' {
+    return claudeProfile().dedicated ? 'dedicated' : 'personal';
+  }
+
   async preflight(_input: AttemptInput): Promise<string | null> {
     const v = (await this.versions()).claude!;
     return v.startsWith('unknown') ? `\`${this.bin()} --version\` does not run: ${v}` : null;

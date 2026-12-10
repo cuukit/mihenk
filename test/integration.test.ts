@@ -130,7 +130,17 @@ describe('a full run with a fake adapter', () => {
   let leakedIntoWorkspace: string[] = [];
   let sawEnvSecret = false;
 
+  let sealedRepo: TaskRepo;
+  const savedKey = process.env.MIHENK_KEY;
+
   beforeAll(async () => {
+    // the full tier runs sealed tasks only
+    const root = path.join(t.dir, 'full-sealed');
+    await cp(EXAMPLES, root, { recursive: true });
+    process.env.MIHENK_KEY = 'test-key-not-secret';
+    const plainCopy = await loadTaskRepo(root);
+    for (const id of plainCopy.taskIds) await sealTask(plainCopy.tasks.get(id)!.dir, false, plainCopy.canary);
+    sealedRepo = await loadTaskRepo(root);
     const ask = { rounds: 1, mayAsk: true };
     const bulk: FakeScript[] = [
       { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), where: 'remote', details: ask },
@@ -152,15 +162,23 @@ describe('a full run with a fake adapter', () => {
         if (f.includes('hidden') || f.includes('solutions')) leakedIntoWorkspace.push(f);
         else if ((await readFile(path.join(root, f))).includes(CANARY)) leakedIntoWorkspace.push(f);
       }
-      sawEnvSecret = Object.values(toolEnv(input.repoDir)).some((v) => v?.includes(repo.root));
+      sawEnvSecret = Object.values(toolEnv(input.repoDir)).some((v) => v?.includes(sealedRepo.root));
       return fakeRun(input);
     };
-    process.env.TASKS_HINT = repo.root;
+    process.env.TASKS_HINT = sealedRepo.root;
     try {
-      result = await run([adapter, spy], { repeats: 7 });
+      result = await run([adapter, spy], { repeats: 7, repo: sealedRepo });
     } finally {
       delete process.env.TASKS_HINT;
     }
+  });
+  afterAll(() => {
+    if (savedKey === undefined) delete process.env.MIHENK_KEY;
+    else process.env.MIHENK_KEY = savedKey;
+  });
+
+  it('records each task as sealed in run.json', () => {
+    expect(Object.values(result.meta.taskset.tasks).map((x) => x.sealed)).toEqual([true, true]);
   });
 
   it('reaches every outcome end to end', () => {
@@ -397,6 +415,18 @@ describe('resume', () => {
     // Assert
     expect(r.meta.status).toBe('interrupted');
     expect(r.records.map((x) => [x.status, x.outcome])).toEqual([['finished', 'solved']]);
+  });
+});
+
+describe('the full tier', () => {
+  it('refuses plain (unsealed) tasks, and a tool on the person\'s own Claude profile; the pilot runs them (abuse case)', async () => {
+    const tool = new FakeAdapter('fake/full', () => ({ claim: 'gave-up' }));
+    await expect(run([tool], { tier: 'full', repeats: 1 })).rejects.toThrow(/refused the full tier: plain \(unsealed\) tasks: ex-bulk-discount, ex-trap-currency/);
+    const personal = Object.assign(new FakeAdapter('fake/own', () => ({ claim: 'gave-up' })), { claudeProfileKind: () => 'personal' as const });
+    await expect(run([personal], { tier: 'full', repeats: 1 })).rejects.toThrow(/fake\/own would run on the person's own Claude profile/);
+    expect(tool.calls).toHaveLength(0);
+    const pilot = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-trap-currency'] });
+    expect(pilot.meta.taskset.tasks['ex-trap-currency']!.sealed).toBe(false);
   });
 });
 

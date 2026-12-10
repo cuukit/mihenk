@@ -82,5 +82,7 @@ export interface Adapter {
    * alike (docs/infra-rule.md).
    */
   preflight?(input: AttemptInput): Promise<string | null>;
+  /** Which Claude profile the tool will run on: a dedicated one (MIHENK_CLAUDE_CONFIG_DIR) or the person's own. Absent: the tool runs no Claude Code. */
+  claudeProfileKind?(): 'dedicated' | 'personal';
   run(input: AttemptInput): Promise<AttemptResult>;
 }
