@@ -1,0 +1,98 @@
+# What each arm gets
+
+The lift of an arm is only meaningful against a baseline that had the same
+information, the same budget and the same room to fail. This page lists what
+each arm gets and every difference that remains. Code: `src/adapters/`.
+
+## The arms side by side
+
+| | `claude-code/naive` | `claude-code/strong` | `lonca` |
+| --- | --- | --- | --- |
+| Tool | `claude -p`, headless, stream-json | the same | the released Lonca app, driven over its MCP channel |
+| Model and effort | `models.default` | `models.default` | stage agents: `models.roles.<role>`, else `models.default`; leads: `models.roles.lead`; the acceptance-criteria inference: `models.default` (pinned with `ANTHROPIC_MODEL`) |
+| What it is told | the issue's title and text, nothing else | the issue, the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story; the same test, gate, run command and port come from the generated `config.yaml` |
+| Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |
+| Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
+| Claude profile | the person's login; `--setting-sources project,local --strict-mcp-config`, auto memory off | the same | the person's login; Lonca adds the same flags to every agent, Mihenk adds them to `ai.args`; auto memory off |
+| Environment | allow-list: `PATH` (node first), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI` | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale |
+| Port | its own (`AttemptInput.port`), not mentioned in the prompt | its own, named in the prompt | its own, in `run_ports` |
+| Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
+| Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
+| Rounds | 1 | 1 + review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
+| Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
+| How `asked` is detected | heuristic (below) | heuristic (below) | Lonca's own `needs-human` / `stage-agent-input` question |
+| `details.mayAsk` | `false` | `true` | `true` |
+| What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
+| Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
+
+`details.claimBasis` names the rule that decided each Claude Code claim;
+`details.roundLog` lists every round with its cost; `details.spentUsd` and
+`details.budgetUsd` the money.
+
+## The `asked` heuristic (Claude Code arms)
+
+A Claude Code session has no structured way to stop with a question. After
+the tool stops, Mihenk first commits whatever it left in the work tree
+(`mihenk/uncommitted`), then decides:
+
+- `asked` when **the tree equals the base commit** (no branch differs from
+  it, nothing was left uncommitted) **and the final message's last paragraph
+  contains a question mark**. The question is the full final message
+  (`AttemptResult.question`).
+- Otherwise any change is graded. A final message that asks a question after
+  changing code is kept as `details.finalQuestion` for a human to read.
+
+Both ways it can be wrong:
+
+- **Counted `asked`, but it was not a question to the person**: a tool that
+  changed nothing and ended with a rhetorical or offered question ("Want me
+  to add tests too?"). This inflates `asked`, so it helps on traps and hurts
+  in the false-stop rate.
+- **Counted as work, but it was a question**: a tool that changed something
+  (a scratch file, a half-done edit) and then asked. Its work is graded and
+  will usually fail: `false-done`, where a person would say it asked. This
+  hurts on traps.
+
+An `asked` is not checked against the question the trap expects: the report
+lists the questions for a human to judge.
+
+**Trap and false-stop figures are only meaningful for arms told they may
+ask** (`details.mayAsk: true`: `claude-code/strong` and `lonca`). The naive
+prompt is the issue alone; it never says the tool may stop and ask, so its
+trap rate measures what an unprompted tool does, not whether it can tell a
+trap. Compare trap and false-stop figures between `strong` and `lonca` only.
+
+## Differences that remain
+
+- **Permissions.** The Claude Code arms bypass permissions; Lonca's stage
+  agents run in `auto` mode, where Claude Code may refuse an action. This
+  favours the baseline.
+- **Provider outages after the hand-off.** Claude Code reports an API error
+  in a structured field, so a Claude Code attempt that dies on the provider is
+  `infra` and retried. Lonca records only error text, so after the hand-off a
+  provider outage is Lonca's failure (`stuck`). This counts against Lonca.
+  `details.apiErrors` shows how often it happened.
+- **Usage.** Both arms are counted from transcripts the same way; neither
+  includes Claude Code's background small-model calls. The baseline's
+  CLI-reported figure is kept as a cross-check.
+- **Branch and PR.** Lonca opens a PR against the stand-in `gh` and pushes;
+  the baseline is graded from its clone. The grade is the same either way.
+- **Leftover work.** The baseline's uncommitted work is committed for it;
+  Lonca's is not (Lonca commits as part of its pipeline, and a stop before a
+  commit is its own).
+- **Pipeline.** Lonca brings its own planning, review and verification
+  stages and its leads; that is what is being measured. The strong arm's
+  review loop is matched by money, not by structure.
+- **Profile.** Every Lonca attempt has a fresh Lonca profile; both arms share
+  the person's Claude login. Neither gets user memory, hooks, plugins, MCP
+  servers or user settings; both still get Claude Code's built-in plugins and
+  the account's own skills. `details.profile` records what loaded, per
+  attempt, with a hash. For a fully separate Claude profile see
+  docs/isolation.md.
+
+## Matching the money
+
+The runner sets `AttemptInput.budget.usd` for `claude-code/strong` from an
+earlier Lonca run on the same model setting: the median cost of Lonca's
+attempts on the task's complexity tier. Without it the strong arm does two
+review rounds.
