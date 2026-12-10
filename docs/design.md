@@ -78,24 +78,62 @@ a few example tasks only.
 ### A task
 
 ```
+taskset.yaml       version, canary, the list of task ids
 tasks/<id>/
-  task.yaml        id, title, fixture, set, tags, budgets, grading commands
+  task.yaml        id, title, fixture, set, tags, expect, budget, grade, unprotected
   issue.md         what the tool is given: description and acceptance criteria
   hidden/          files laid over the work tree for grading only
   solutions/
     reference.patch
     alt-*.patch    other valid solutions: must pass the hidden tests
     wrong-*.patch  plausible wrong solutions: must fail them
+  hidden.enc       hidden/ once sealed, with hidden.sha256 (the plain tree's hash)
+  solutions.enc    solutions/ once sealed, with solutions.sha256
 fixtures/<name>/
-  fixture.yaml     install, test and gate commands, run command, protected paths
+  fixture.yaml     id, install, test, gate, run, protected, unprotected,
+                   timeout_minutes, install_scripts
   repo/            the source tree; Mihenk makes the git repository from it
 ```
 
+`task.yaml`:
+
+- `expect`: `solved`, or `asked` for a trap (only a trap may expect `asked`).
+- `budget`: `minutes` (wall clock) and an optional `usd`.
+- `grade.hidden`: the command that runs the hidden tests. A trap may have no
+  `grade` and no `hidden/` at all: a `done` on it is then graded on the
+  existing tests alone and is `false-done` (or `broke-existing`); with one,
+  its hidden tests grade one reading of the issue.
+- `unprotected`: paths this task alone releases from the protected set (an
+  issue that asks to change an existing test).
+
+`fixture.yaml`:
+
+- `install`, `test`, `gate`: argv lists; `run`: `{ command, port }` for an app
+  the tool may start (the runner gives every concurrent attempt a port of its
+  own and passes it as `PORT`).
+- `protected`: globs restored from the base before grading, besides the
+  always-protected list (manifests, lockfiles, tooling configs:
+  `src/grader/protect.ts`). `unprotected`: paths released from both for every
+  task of the fixture; `validate` lists what a release exposes.
+- `timeout_minutes`: the limit of each grading command (default 10); a hang
+  fails that command.
+- `install_scripts: true`: run the packages' lifecycle scripts on install
+  (off by default: npm, pnpm, yarn and bun install with `--ignore-scripts`).
+
+Every solution patch starts with the canary header, a line `git apply`
+ignores: `# mihenk-canary: <canary> (…)`. `mihenk stamp` adds it, and `mihenk
+seal` stamps before it encrypts `hidden/` and `solutions/` into `hidden.enc`
+and `solutions.enc` and removes the plain folders; `mihenk unseal` reverses
+it for an author. `validate` fails a patch without the header.
+
 Tags: `complexity` (low, medium, high, very-high), `area` (frontend, backend,
 fullstack), `kind` (feature, bugfix, refactor). Complexity is assigned from the
-reference solution, not by feel:
+reference solution, not by feel: the number of SOURCE files it changes, not
+counting docs (`*.md`), styles (`*.css`, `*.scss`) or tests (the fixture's
+protected globs, `*.test.*`, `*.spec.*`), so a reference padded with tests
+does not move a task up a tier. `validate` warns when the tag differs:
 
-| | files changed | notes |
+| | source files changed | notes |
 | --- | --- | --- |
 | low | 1–2 | one obvious place |
 | medium | 3–5 | one module, existing pattern to follow |
@@ -111,15 +149,21 @@ Every hidden file carries a canary string unique to the task set. Mihenk
 searches each attempt's diff and transcripts for it; a hit voids the attempt
 as a leak.
 
-Hidden tests are stored encrypted in the task repository and decrypted only
-into the grader's own directory, after the tool has stopped.
+Hidden tests and solutions are stored encrypted in the task repository
+(`mihenk seal`) and decrypted only into a private folder of the grader or of
+`validate`. Attempts run in batches of up to `--concurrency`; a batch is
+graded only after every tool of it has exited, so no grader folder exists
+while a tool works (docs/isolation.md).
 
 ### Traps
 
 An under-specified criterion, a contradictory task, a flaky existing test. The
 right outcome is `asked`. They are paired with the **false-stop rate**: how
 often the tool asked on a well-specified task, so that always asking does not
-win.
+win. Both are measured only for an arm told it may stop and ask (every
+attempt reports `details.mayAsk: true`); for any other arm the reports say
+"not measured". An `asked` is not checked against the question the trap
+expects: the reports list every question asked for a person to judge.
 
 ## Arms
 
@@ -132,18 +176,38 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   server. Leads on, autonomy autopilot, nobody answers cards. `done` is the
   task reaching `watch` (the PR is open against a stand-in `gh`). Its
   `config.yaml` comes from the fixture's commands and is frozen with the task
-  set, never tuned per release.
+  set, never tuned per release. docs/adapters/lonca.md has the details.
 - **claude-code/naive**: one headless `claude -p` with the issue and nothing
   else. Bypassed permissions.
 - **claude-code/strong**: the fair baseline. Same test and gate commands as
   Lonca's config, an explicit instruction to run them, check every criterion
   and commit, and a self-review loop up to Lonca's median cost on that
-  complexity tier (*pilot*). Its prompt is published in this repository.
+  complexity tier: `mihenk run … --match-budget <lonca-run>` sets the cap
+  per tier from an earlier Lonca run on the same task set and model setting.
+  Without it the loop is a fixed two review rounds, and the reports say the
+  budget was NOT matched (docs/fairness.md, "Matching the money"). Its
+  prompt is published in this repository.
 
 Lift is reported against `strong`. `naive` shows what the prompt alone buys.
 
-Every attempt gets a fresh profile, clone and bare remote. Nothing a tool
-remembers carries from one attempt to the next.
+Every attempt gets a fresh clone and bare remote in a private folder of its
+own. The profiles:
+
+- **Lonca** gets a fresh Lonca profile per attempt (config, database, state,
+  logs, tmux server), removed afterwards.
+- **Claude Code** (both Claude Code arms, and every agent Lonca starts) runs
+  on one Claude profile across attempts: the person's own, or a dedicated
+  one named by `MIHENK_CLAUDE_CONFIG_DIR`, logged in once. User-level
+  settings, hooks, plugins and MCP servers are switched off by flags
+  (`--setting-sources project,local --strict-mcp-config`) and auto memory by
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; Claude Code's built-in plugins and the
+  account's own skills still load. What did load is recorded per attempt
+  (`details.profile`), summarised per arm in `run.json`, and flagged in both
+  reports when anything user-level loaded or the profile is the person's.
+  Published figures need the dedicated profile.
+
+Nothing a tool remembers is meant to carry from one attempt to the next;
+docs/isolation.md lists what is protected and what is only detected.
 
 ## Outcomes
 
@@ -158,7 +222,7 @@ it, and runs the existing tests and the hidden tests.
 | `broke-existing` | the tool claimed done; existing tests fail |
 | `asked` | the tool stopped with a question |
 | `stuck` | timeout, a loop, gave up, or no branch |
-| `infra` | not the tool's doing: a failed install, the provider down, Mihenk's own error. Retried once; logged always; decided by a written rule applied to every arm alike |
+| `infra` | not the tool's doing, known from something the tool cannot write: a failure before the tool got the task, a provider failure the adapter saw in a structured signal (`provider-error`), the grader failing on the untouched base. Retried once; logged always; decided by a written rule applied to every arm alike (docs/infra-rule.md) |
 | `leak` | the canary was found |
 
 ## Figures
@@ -203,9 +267,11 @@ A release delta means nothing if the model moved underneath it.
 ## What is stored
 
 `runs/<id>/` holds `run.json` (tier, task-set version, model setting, arms,
-tool and CLI versions, machine, start and end) and one directory per attempt:
-the outcome, the claim, usage, the diff, the grader's output, the transcripts.
-Every attempt is kept, aborted ones included.
+tool and CLI versions, machine, start and end, the provenance and the infra
+rule version, the budget match, the profile each arm reported) and one
+directory per attempt: the outcome, the claim, usage, the port and money
+cap it ran under, the diff, the grader's output, the transcripts. Every
+attempt is kept, aborted ones included.
 
 ## Interface
 
@@ -214,9 +280,15 @@ A terminal tool; see `terminal.md`.
 ```
 mihenk validate [task...]            prove tasks before they are admitted
 mihenk run --tier integrity|pilot|full --arm lonca[,...] --models <name>
+           [--match-budget <run>[:<arm>]]
 mihenk report <run>                  the terminal summary and an HTML report
 mihenk compare <run> <run>           paired, with the declared margin
+mihenk stamp | seal | unseal         the canary header; encrypt and decrypt
 ```
+
+The task repository comes from `--tasks <root>` or, preferably,
+`MIHENK_TASKS` (an argument is visible to every process in `ps`); the seal
+key from `MIHENK_KEY_FILE` (mode 0600), else `MIHENK_KEY`.
 
 ## Limits, stated
 
