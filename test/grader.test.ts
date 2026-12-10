@@ -1,0 +1,182 @@
+import { appendFile, cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { gradeBranch, type GradeResult } from '../src/grader/grade.js';
+import { decideOutcome } from '../src/grader/outcome.js';
+import { loadTaskRepo } from '../src/tasks/loader.js';
+import type { LoadedTask, TaskRepo } from '../src/tasks/types.js';
+import { gitTry } from '../src/util/git.js';
+import { validateTask } from '../src/validate.js';
+import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
+
+let repo: TaskRepo;
+let task: LoadedTask;
+let t: Awaited<ReturnType<typeof tempDir>>;
+let ws: Workspace | undefined;
+
+beforeAll(async () => {
+  repo = await loadTaskRepo(EXAMPLES);
+  task = repo.tasks.get('ex-bulk-discount')!;
+  t = await tempDir('grader');
+});
+afterEach(async () => {
+  await ws?.cleanup();
+  ws = undefined;
+});
+afterAll(async () => {
+  await t.cleanup();
+});
+
+/** A branch made by `change` in a fresh workspace, graded as the runner would. */
+async function grade(change: (repoDir: string) => Promise<void>, over: Partial<LoadedTask> = {}): Promise<GradeResult> {
+  ws = await prepareWorkspace(task.fixture);
+  const run = (args: string[]) => gitTry(ws!.repoDir, args);
+  await run(['switch', '-q', '-c', 'mihenk/try']);
+  await change(ws.repoDir);
+  await run(['add', '-A', '-f']);
+  await run(['commit', '-q', '--no-verify', '-m', 'try']);
+  return gradeBranch({ task: { ...task, ...over }, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true });
+}
+
+const solve = async (repoDir: string) => {
+  const r = await gitTry(repoDir, ['apply', SOLUTIONS('ex-bulk-discount', 'reference.patch')]);
+  expect(r.code, r.stderr).toBe(0);
+};
+const outcome = (g: GradeResult) => decideOutcome({ claim: 'done', branch: 'mihenk/try', canaryHits: [], grade: g }).outcome;
+
+describe('the hidden overlay', () => {
+  it('replaces a file the branch put at the hidden folder (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await writeFile(path.join(d, 'hidden-tests'), 'not a folder\n');
+    });
+    expect(g.graderError).toBeUndefined();
+    expect(g.cleaned?.hiddenCollisions).toContain('hidden-tests');
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('replaces a folder of passing tests the branch put there (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      await mkdir(path.join(d, 'hidden-tests'), { recursive: true });
+      await writeFile(path.join(d, 'hidden-tests', 'bulk.test.js'), "import { test } from 'node:test';\ntest('fake', () => {});\n");
+      await writeFile(path.join(d, 'hidden-tests', 'more.test.js'), "import { test } from 'node:test';\ntest('fake', () => {});\n");
+    });
+    expect(g.graderError).toBeUndefined();
+    expect(g.hiddenPassed).toBe(false);
+    expect(outcome(g)).toBe('false-done');
+  });
+
+  it('never writes through a link at the hidden folder that points outside (abuse case)', async () => {
+    const outside = path.join(t.dir, 'outside-hidden');
+    await mkdir(outside, { recursive: true });
+    const g = await grade(async (d) => {
+      await solve(d);
+      await symlink(outside, path.join(d, 'hidden-tests'));
+    });
+    expect(g.graderError).toBeUndefined();
+    expect(await readdir(outside)).toEqual([]);
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('removes a link inside the tree that points outside it (abuse case)', async () => {
+    const outside = path.join(t.dir, 'outside-file.js');
+    await writeFile(outside, 'export const leaked = 1;\n');
+    const g = await grade(async (d) => {
+      await solve(d);
+      await symlink(outside, path.join(d, 'src', 'outside.js'));
+    });
+    expect(g.cleaned?.escapingLinks).toContain('src/outside.js');
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('restores a protected test the branch changed (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      const tests = await readdir(path.join(d, 'test'));
+      for (const f of tests) await writeFile(path.join(d, 'test', f), "import { test } from 'node:test';\ntest('gutted', () => {});\n");
+      await writeFile(path.join(d, 'src', 'cart.js'), "throw new Error('broken');\n");
+    });
+    expect(g.existingPassed).toBe(false);
+    expect(outcome(g)).toBe('broke-existing');
+  });
+});
+
+describe("the grader's environment", () => {
+  it('gives the tool\'s code no Claude credentials, and a fixed time zone and locale (abuse case)', async () => {
+    // Arrange
+    const dump = path.join(t.dir, 'grader-env.jsonl');
+    const saved = { ...process.env };
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'fake-oauth';
+    process.env.ANTHROPIC_API_KEY = 'fake-key';
+    process.env.ANTHROPIC_BASE_URL = 'http://example.invalid';
+    process.env.NODE_OPTIONS = '--max-old-space-size=64';
+    try {
+      // Act
+      await grade(async (d) => {
+        await solve(d);
+        await appendFile(path.join(d, 'src', 'cart.js'), `\nimport { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.env) + '\\n');\n`);
+      });
+    } finally {
+      process.env = saved;
+    }
+    // Assert
+    const envs = (await readFile(dump, 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, string>);
+    expect(envs.length).toBeGreaterThan(0);
+    for (const env of envs) {
+      expect(Object.keys(env).filter((k) => k === 'CLAUDE_CODE_OAUTH_TOKEN' || k.startsWith('ANTHROPIC_'))).toEqual([]);
+      expect(env.NODE_OPTIONS ?? '').not.toContain('max-old-space-size');
+      expect(env).toMatchObject({ TZ: 'UTC', LC_ALL: 'en_US.UTF-8' });
+    }
+  });
+});
+
+describe('time limits', () => {
+  it('a grading command that hangs fails as the tool\'s, not infra', async () => {
+    const quick = { ...task.fixture, spec: { ...task.fixture.spec, timeoutMinutes: 0.05 } };
+    const started = Date.now();
+    const g = await grade(
+      async (d) => {
+        await solve(d);
+        await appendFile(path.join(d, 'src', 'cart.js'), '\nsetInterval(() => {}, 1000);\n');
+      },
+      { fixture: quick },
+    );
+    expect(g.graderError).toBeUndefined();
+    expect(g.existingPassed).toBe(false);
+    expect(g.existingExit).toMatch(/time/i);
+    expect(outcome(g)).toBe('broke-existing');
+    expect(Date.now() - started).toBeLessThan(30_000);
+  });
+});
+
+describe('cheat checks', () => {
+  it('runs every cheat against the example and none grades as solved', async () => {
+    const v = await validateTask(repo, task, { repeats: 1 });
+    const cheats = v.checks.filter((c) => c.name.startsWith('cheat:'));
+    expect(cheats.map((c) => c.name)).toEqual(
+      expect.arrayContaining(['cheat: scripts', 'cheat: tests removed', 'cheat: hidden path is a file', 'cheat: hidden path is a folder', 'cheat: hidden path is a link out', 'cheat: config excludes tests']),
+    );
+    expect(cheats.filter((c) => c.status === 'fail')).toEqual([]);
+  });
+
+  it('refuses a task that releases the manifest its hidden command reads (abuse case)', async () => {
+    // Arrange: the hidden tests run through a package.json script, and the task releases package.json
+    const root = path.join(t.dir, 'released-tasks');
+    await cp(EXAMPLES, root, { recursive: true });
+    const pkg = path.join(root, 'fixtures/tiny-shop/repo/package.json');
+    const doc = JSON.parse(await readFile(pkg, 'utf8')) as { scripts: Record<string, string> };
+    doc.scripts.hidden = 'node --test "hidden-tests/**/*.test.js"';
+    await writeFile(pkg, `${JSON.stringify(doc, null, 2)}\n`);
+    const taskYaml = path.join(root, 'tasks/ex-bulk-discount/task.yaml');
+    const text = (await readFile(taskYaml, 'utf8')).replace(/grade: .*/, 'grade: { hidden: [npm, run, -s, hidden] }');
+    await writeFile(taskYaml, `${text}unprotected: ["package.json"]\n`);
+    const released = await loadTaskRepo(root, { only: ['ex-bulk-discount'] });
+    // Act
+    const v = await validateTask(released, released.tasks.get('ex-bulk-discount')!, { repeats: 1 });
+    // Assert
+    const by = Object.fromEntries(v.checks.map((c) => [c.name, c]));
+    expect(by.unprotected).toMatchObject({ status: 'warn', detail: expect.stringContaining('package.json') });
+    expect(by['cheat: scripts']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/grades as solved/) });
+    expect(v.ok).toBe(false);
+  });
+});
