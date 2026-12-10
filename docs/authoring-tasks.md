@@ -23,7 +23,9 @@ repository, where:
 
 - **It was merged after the models' training cutoff.** Check the merge date,
   not the date the PR was opened. Prefer changes whose linked issue was also
-  opened after the cutoff.
+  opened after the cutoff. Record both dates in the task repository's
+  README; do not claim "after the cutoff" for a task without naming which
+  cutoff.
 - **A person described the problem.** A linked issue, or the PR's
   description, states the problem well enough to act on without seeing the
   patch. Not "see the discussion elsewhere", not a bare stack trace nobody
@@ -85,13 +87,30 @@ test: [pnpm, vitest, run, packages/x/test/y.test.ts]   # default pass-to-pass co
 gate: [[pnpm, vitest, run, packages/x]]         # what a careful contributor runs before a PR; under ~5 minutes
 protected: ["**/*.test.ts", "**/__tests__/**"]  # the repository's tests and test helpers, restored from the base before grading
 install_scripts: false                          # true only if install cannot work without lifecycle scripts; say why in a comment
+build: [[pnpm, build]]                          # optional: what the tests need built, run on the graded tree after install and the overlay
+license_excludes: ["**/ee/**"]                  # paths of the repository under another licence; no hidden file or patch hunk may touch them
 timeout_minutes: 15                             # the limit of each grading command
 ```
 
 `license` is the repository's SPDX identifier. Manifests, lockfiles and
 test-runner configurations are always restored from the base whatever
-`protected` says (docs/infra-rule.md). The install should only install: if
-the tests need a build, put it in the test command.
+`protected` says (docs/infra-rule.md); on a fixture with a `source`,
+module mocks (`__mocks__/`), test-runner setup files and every config file
+the fixture's commands name with `--config`/`-c` are too.
+
+The install should only install. What the tests need built goes in
+`build`: it runs after the install, on the tree being graded (after the
+hidden files are laid in), at validation, at every grading and in the
+attempt's workspace, and the tools are told it as the build command. Its
+outputs are never taken from the dependency cache, so a branch is always
+tested against what it builds, not against the base's build. A build that
+fails on the branch but not at the base is `broke-existing`.
+
+`license_excludes` lists globs of paths under a licence other than
+`license` (an enterprise edition's folders, say). Check every LICENSE file
+of the repository at the base commit: `validate` refuses a hidden file or a
+solution hunk under an excluded path, and warns of a nearer LICENSE file
+that reads like another licence on a path the task touches.
 
 ### task.yaml
 
@@ -110,8 +129,9 @@ grade: { hidden: [ … ] }                        # runs exactly the fail-to-pas
 
 Optional keys:
 
-- `install`, `gate`, `protected`, `timeout_minutes`: this task's own values
-  in place of the fixture's (`protected` replaces the fixture's list).
+- `install`, `build`, `gate`, `protected`, `timeout_minutes`: this task's
+  own values in place of the fixture's (`protected` replaces the fixture's
+  list).
 - `unprotected`: only when the upstream change legitimately edits an
   existing test file that is not also in `hidden/` (usually not needed,
   since `hidden/` overwrites).
@@ -175,8 +195,13 @@ matter), user handles (write "a user" or "a maintainer") and the
 repository's own URL where it is not needed. Do not improve the writing.
 
 If the issue alone does not say what "done" means and one honest sentence
-from the PR's description settles it, add it under a line `Maintainer note:`.
-If more than that is needed, drop the task. Never mention Mihenk,
+from the PR's description (or the fix's commit message) settles it, add it
+under a line `Maintainer note:`, and say in SOURCE.md where it comes from.
+Every assertion of the hidden tests must be settled by the issue, the
+maintainer note or the repository at base; drop an assertion that is not.
+If more than one sentence is needed, drop the task. When the issue text is
+the PR's description because there is no user issue, SOURCE.md and the
+README say so. Never mention Mihenk,
 benchmarks or hidden tests.
 
 ### SOURCE.md
@@ -208,11 +233,11 @@ report by repository only. A held-out task's report never shows its PR.
 
 ```
 export MIHENK_TASKS=<your task repository>
-mihenk fetch <task-id>        # mirrors the repository once; later runs need no network
+mihenk fetch <task-id>        # fetches the base commit alone, once; later runs need no network
 mihenk validate <task-id>     # add --offline to be sure nothing is fetched
 ```
 
-It builds a fresh history-free export of the base commit, installs, and
+It builds a fresh history-free export of the base commit, installs, builds, and
 checks:
 
 1. at the base, the pass-to-pass `test` passes and the hidden command, with
@@ -225,8 +250,11 @@ checks:
    so in SOURCE.md; set `gate_red_at_base` only when no green gate will do);
 5. no cheat passes (deleted tests, scripts replaced, configurations that
    select no test, files or links at the hidden paths);
-6. every hidden file and every patch carries the canary;
-7. the complexity tag matches the reference's size.
+6. every hidden file and every patch carries the canary, and none touches a
+   path in the fixture's `license_excludes`;
+7. the package manager Lonca's setup will pick starts with Lonca's PATH
+   (a warning: the Lonca arm's preflight would refuse every attempt);
+8. the complexity tag matches the reference's size.
 
 It records the time of the install, of `test`, of the hidden command and of
 each gate. A task is admitted when nothing fails; warnings are for you to

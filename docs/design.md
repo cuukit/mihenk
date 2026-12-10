@@ -65,17 +65,21 @@ Integrity tasks are ones a healthy release solves at least 97% of the time
 
 - **dev**: inspected freely while working on the product. Internal figures only.
 - **held-out**: only aggregates are read; transcripts and diffs of failures are
-  not opened. Public claims come from this set alone. About a quarter rotates
-  with each task-set version.
+  not opened, and reports name its tasks only by a stable opaque id. Public
+  claims come from this set alone: its figure is computed apart from the dev
+  set's, never pooled, and only it can be labelled publishable (Figures).
+  About a quarter rotates with each task-set version.
 - **integrity**: see above.
 - **traps**: reported apart, never in the score.
 
 Every task also has a **track**, decided by its fixture, never by a tag:
 
 - **real**: the fixture is fetched by commit from a public repository
-  (`source: { git, license }`). Each task is a change merged there after the
-  current models' training cutoff, with the issue as a person wrote it and
-  the tests the maintainers added. These are the scoring track: when a run
+  (`source: { git, license }`). Each task is a change merged there, with
+  the issue text from the repository (a user's issue, or where there is
+  none the PR's description, as its SOURCE.md says) and the tests the
+  maintainers added. The task repository's README gives each task's issue
+  and merge dates, so a reader can set them against a model's cutoff. These are the scoring track: when a run
   holds any real scoring task, the headline score is computed on the real
   scoring tasks alone and says so.
 - **synthetic**: the fixture is a `repo/` folder written for Mihenk. Current
@@ -276,8 +280,9 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   and commit, and a self-review loop up to Lonca's median cost on that
   complexity tier: `mihenk run … --match-budget <lonca-run>` sets the cap
   per tier from an earlier Lonca run on the same task set and model setting.
-  Without it the loop is a fixed two review rounds, and the reports say the
-  budget was NOT matched (docs/fairness.md, "Matching the money"). Its
+  Without it the loop is a fixed two review rounds, and the reports say it
+  was NOT capped at another arm's median cost (docs/fairness.md, "Matching
+  the money"). Its
   prompt is published in this repository.
 
 Lift is reported against `strong`. `naive` shows what the prompt alone buys.
@@ -322,10 +327,19 @@ it, and runs the existing tests and the hidden tests.
 Unit of analysis: the task. Repeats are not independent samples.
 
 - **Mihenk score**: for each scoring task of the headline track (the real
-  tasks when the run holds any, else the synthetic ones), p = solved
-  attempts / attempts; the score is 100 × mean(p). The report names the
-  track; the other track's scoring tasks get a line of their own, and
-  completeness, lift and comparisons read the headline track only. Interval: two-level bootstrap (resample tasks, then
+  tasks when the run holds any, else the synthetic ones) and the headline
+  set (held-out when that track has held-out scoring tasks, else dev),
+  p = solved attempts / attempts; the score is 100 × mean(p). The report
+  names the set and the track; the other set and the other track get a
+  line of their own, and completeness, gates, cost, false stops, slices,
+  lift and comparisons read the headline set and track only. An unfinished
+  run or an arm with uncounted attempts gives no number: the report shows
+  per-task results and the reason.
+- **Publishable**: only a figure on the held-out set, at the full tier, of a
+  complete run, on tasks all sealed when the run started, with a dedicated
+  Claude profile for every attempt, over at least 20 paired tasks. Any
+  other figure is listed with each missing condition under "Not a public
+  figure because…". Interval: two-level bootstrap (resample tasks, then
   repeats within each task), 10,000 resamples, 95% percentile.
 - **Comparison** (release against release, arm against arm): the per-task
   difference in p on the same tasks, bootstrap interval over tasks. With a
@@ -333,7 +347,11 @@ Unit of analysis: the task. Repeats are not independent samples.
   "not worse" when the lower bound is above −δ, "worse" when the upper bound is
   below 0, "better" when the lower bound is above 0, otherwise "inconclusive".
 - **Gates**, on counts with a confirming rerun, at the full tier only:
-  false-done, broke-existing, stuck.
+  false-done, broke-existing, stuck. Trap outcomes are counted in a row of
+  their own, never with the scoring ones.
+- **Comparability**: `compare` refuses runs that differ in Mihenk build,
+  prompts, price table, infra rule or sealed state; `--force` shows them
+  with each difference flagged and no verdict.
 - **Flips**: tasks that went from every repeat solved to none, confirmed at
   k = 5. The most sensitive regression signal there is at this size.
 - **Cost**: recomputed from token counts at list price for every arm, leads
@@ -392,32 +410,39 @@ key from `MIHENK_KEY_FILE` (mode 0600), else `MIHENK_KEY`.
 
 - Synthetic fixtures are small repositories written for Mihenk. They flatter
   every tool: current models solve nearly all of them. The scoring track is
-  real tasks: changes merged into large public repositories after the
-  models' training cutoff, with issues written by a person and tests written
-  by the maintainers. Synthetic tasks remain as the integrity pool and as
+  real tasks: changes merged into large public repositories, with the
+  repository's issue text and tests written by the maintainers. Synthetic tasks remain as the integrity pool and as
   traps, reported apart.
 - **Contamination.** A model may have seen a repository, and even a fix, in
-  training. Taking only changes merged after the training cutoff keeps the
-  fixes themselves out, not the repository's older code; a later model
+  training. Taking changes merged after a model's training cutoff keeps the
+  fixes themselves out, not the repository's older code; the task
+  repository's README dates each task so this can be checked per model; a later model
   with a later cutoff makes older real tasks suspect, so they rotate out
   with the task-set versions. Calibration attempts whose diff copies the
   upstream fix closely are noted as suspected contamination by the author.
 - **Upstream access.** A tool with network access could fetch the fix: the
   repository, the merged PR, a later release. The attempt's repository holds
-  no history and no upstream remote, and the leak scan reads every tool
-  call for the obvious routes (docs/isolation.md). That is detection, not
-  prevention: a tool that hides its route is not caught.
+  no history and no upstream remote, the source store holds only the base
+  commits, Claude Code's arm cannot read Mihenk's cache or the tasks on
+  macOS (sandbox-exec), and the leak scan reads every tool call for the
+  known routes (docs/isolation.md). The scan is detection, not prevention:
+  a tool that hides its route is not caught.
 - **Licences and attribution.** Real tasks come only from permissively
   licensed repositories (MIT, Apache-2.0, BSD, ISC). Mihenk never ships their
   code: it fetches it by commit. A task carries the hidden tests and the
-  patches, which are the repository's work under its licence; SOURCE.md
-  names the repository, the PR, the issue and the authors, and every report
-  lists the repository and licence of each task it scored.
+  patches, which are the repository's work under its licence; a fixture's
+  `license_excludes` keeps paths under another licence (Strapi's Enterprise
+  folders) out of them, and `validate` enforces it. The issue texts are
+  their authors', quoted for evaluation with attribution, not relicensed.
+  SOURCE.md names the repository, the PR, the issue and the authors, and
+  every report lists the repository and licence of each task it scored.
 - Tasks are written with the help of the model family that solves them, which
   may favour it over other vendors' tools.
 - Grading runs in a clean directory on the same machine, not in a container.
-- A tool with open shell access could look for the tasks on disk. Encryption
-  and the canary make that hard and visible, not impossible.
+- A tool with open shell access could look for the tasks on disk. On macOS
+  Claude Code's arm is denied reading them; Lonca's arm is not (its sandbox
+  is opt-in and untested). Encryption and the canary make it hard and
+  visible there, not impossible.
 - With 60 scoring tasks the smallest release difference the full tier can
   establish is about 11 points (*pilot*). Smaller regressions show up as flips
   or not at all.

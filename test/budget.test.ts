@@ -74,6 +74,8 @@ describe('the fairness line and the lift label', () => {
     const { meta, records } = run({ honours, match: null });
     const fig = runFigures(meta, records, { resamples: 20 });
     expect(fig.fairness).toEqual(["claude-code/strong: fixed 2 review rounds, NOT capped at another arm's median cost"]);
+    // the HTML report marks an uncapped arm as a warning, not as fair
+    expect(renderRunHtml(fig)).toContain('<span class="st warn"><span class="sign" aria-hidden="true">!</span> fairness</span> claude-code/strong: fixed 2 review rounds');
     expect(fig.lift.map((l) => [l.baseline, l.budget])).toEqual([
       ['claude-code/strong', 'not capped'],
       ['claude-code/naive', null],

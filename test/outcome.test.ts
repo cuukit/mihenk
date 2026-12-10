@@ -136,3 +136,12 @@ describe('cost', () => {
     expect(costOf([{ model: 'm[1m]', input: 1_000_000, output: 0, cacheCreate: 0, cacheRead: 0 }], prices)).toBe(1);
   });
 });
+
+describe('the written infra rule', () => {
+  it('states the version the code records', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const doc = await readFile(path.join(import.meta.dirname, '..', 'docs', 'infra-rule.md'), 'utf8');
+    expect(doc).toMatch(new RegExp(`^Rule version: ${INFRA_RULE_VERSION}$`, 'm'));
+    expect(doc).toMatch(new RegExp(`^- Version ${INFRA_RULE_VERSION}:`, 'm'));
+  });
+});

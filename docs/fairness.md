@@ -83,7 +83,8 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
   commit is its own).
 - **Pipeline.** Lonca brings its own planning, review and verification
   stages and its leads; that is what is being measured. The strong arm's
-  review loop is matched by money, not by structure.
+  review loop can be capped at Lonca's median cost, not matched by
+  structure.
 - **Install on a real task.** Mihenk installs the workspace for every arm
   the same way (the fixture's install, scripts off unless
   `install_scripts`). Lonca then installs again in its own worktree with its
@@ -116,9 +117,47 @@ a match (with what they do without one) and, under `budget.match`, the run,
 the arm, and per tier the cap, whether it is the tier's own median or the
 overall one, and from how many attempts.
 
-Both reports carry a fairness line per such arm: "claude-code/strong: budget
-matched to lonca's median per tier from run X (low $…, …)" or
-"claude-code/strong: fixed 2 review rounds, budget NOT matched". A lift
-against that arm is labelled "budget-matched" only when every complexity
-tier of the run's scoring tasks had a cap; otherwise it says "budget NOT
-matched".
+Both reports carry a fairness line per such arm: "claude-code/strong:
+capped at lonca's median cost per tier from run X (low $…, …)" or
+"claude-code/strong: fixed 2 review rounds, NOT capped at another arm's
+median cost". A lift against that arm is labelled "capped at lonca's median
+cost per tier" only when every complexity tier of the run's scoring tasks
+had a cap; otherwise it says "NOT capped on …". The words say what was done:
+a cap at a median, not a matched budget.
+
+When the cap ends an attempt, the attempt is not `stuck`: the adapter
+claims `done`, records `details.endedBy: budget-cap`, and the grader grades
+what is committed on the branch (an attempt that committed nothing is
+`gave-up`, so `stuck`). The cost checked while the attempt runs uses the
+same price rules as the final cost, the long-context rate included
+(`src/adapters/lonca/transcripts.ts` `transcriptCost`, read from the
+session transcripts).
+
+## A tool that does not start
+
+Each adapter has one self-check, its preflight (docs/infra-rule.md), run on
+the prepared workspace before the tool gets the task. A preflight failure
+is a setup error, `infra`, in every arm. Once the preflight passes, a tool
+that fails to start counts against the tool in every arm alike.
+
+## Which figure is a public one
+
+Every figure is computed per set: the held-out set's figure and the dev
+set's are never pooled. The headline is the held-out set when the run has
+held-out scoring tasks on the headline track, else the dev set, and it says
+which. Gates, cost, false stops, slices and the outcome row sit on the
+headline's set and track; trap outcomes have their own row. An unfinished
+run, or an arm with attempts not counted, prints no headline number, only
+per-task results and the reason.
+
+A figure is labelled publishable only when all of these hold: the held-out
+set, the full tier, a complete run, every task sealed when the run started,
+a dedicated Claude profile for every attempt, and at least 20 paired tasks.
+Otherwise the reports list each missing condition under "Not a public
+figure because…". In the reports a held-out task appears only by a stable
+opaque id (`h-` and ten hex digits).
+
+`compare` refuses two runs made differently: another Mihenk build, another
+prompt for an arm both have, another price table, another infra rule, or
+tasks sealed in one and plain in the other. `--force` compares them anyway,
+names each difference as FORCED and gives no verdict.
