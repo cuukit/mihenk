@@ -15,6 +15,7 @@ each arm gets and every difference that remains. Code: `src/adapters/`.
 | Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
 | Claude profile | the person's login; `--setting-sources project,local --strict-mcp-config`, auto memory off | the same | the person's login; Lonca adds the same flags to every agent, Mihenk adds them to `ai.args`; auto memory off |
 | Environment | allow-list: `PATH` (node first), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI` | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale |
+| A gate red at base (`gate_red_at_base`) | not told (it is told no gate) | one sentence after the gate commands: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the tests guide of `config.yaml` |
 | Port | its own (`AttemptInput.port`), not mentioned in the prompt | its own, named in the prompt | its own, in `run_ports` |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
@@ -83,6 +84,12 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
 - **Pipeline.** Lonca brings its own planning, review and verification
   stages and its leads; that is what is being measured. The strong arm's
   review loop is matched by money, not by structure.
+- **Install on a real task.** Mihenk installs the workspace for every arm
+  the same way (the fixture's install, scripts off unless
+  `install_scripts`). Lonca then installs again in its own worktree with its
+  own step (`<manager> install`, scripts on, docs/adapters/lonca.md). A
+  repository whose install differs between the two is kept out of the task
+  set.
 - **Profile.** Every Lonca attempt has a fresh Lonca profile; both arms share
   the person's Claude login. Neither gets user memory, hooks, plugins, MCP
   servers or user settings; both still get Claude Code's built-in plugins and

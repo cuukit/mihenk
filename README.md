@@ -29,7 +29,12 @@ a clean copy: the hidden tests must pass and the repository's own tests must
 still pass.
 
 - **The Mihenk score** (0–100): the share of tasks solved, always shown with
-  its interval, tier, task-set version and models.
+  its interval, tier, task-set version and models. It is computed on real
+  tasks: changes merged into public open-source repositories after the
+  models' training cutoff, with the issue as a person wrote it and the
+  maintainers' tests. Small synthetic tasks are kept for the integrity check
+  and as traps, and reported apart. To contribute tasks, see
+  [docs/authoring-tasks.md](docs/authoring-tasks.md).
 - **Comparisons** are paired on the same tasks against a margin declared
   before the run. The verdict is "better", "not worse", "worse" or
   "inconclusive"; a wide interval is never read as "no difference".

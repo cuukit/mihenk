@@ -40,7 +40,9 @@ Anti-goals (these make Mihenk a failure even if it runs)
 ## Vocabulary
 
 - **Task**: a fixture repository at a base commit, an issue with acceptance
-  criteria, hidden acceptance tests, tags.
+  criteria, hidden acceptance tests, tags. A **real** task is a change merged
+  into a public open-source repository; a **synthetic** one runs on a small
+  repository written for Mihenk.
 - **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code/naive`,
   `claude-code/strong`.
 - **Model setting**: a named, pinned choice of models and efforts
@@ -68,6 +70,20 @@ Integrity tasks are ones a healthy release solves at least 97% of the time
 - **integrity**: see above.
 - **traps**: reported apart, never in the score.
 
+Every task also has a **track**, decided by its fixture, never by a tag:
+
+- **real**: the fixture is fetched by commit from a public repository
+  (`source: { git, license }`). Each task is a change merged there after the
+  current models' training cutoff, with the issue as a person wrote it and
+  the tests the maintainers added. These are the scoring track: when a run
+  holds any real scoring task, the headline score is computed on the real
+  scoring tasks alone and says so.
+- **synthetic**: the fixture is a `repo/` folder written for Mihenk. Current
+  models solve nearly all of these (calibration: a small model alone does),
+  so they no longer separate tools. They remain the integrity pool and the
+  traps, and a run that holds both reports the synthetic scoring tasks on a
+  line of their own, outside the headline.
+
 The task set is versioned and frozen (`taskset.yaml`: version, the list, each
 task's content hash). Mihenk refuses to compare runs across task-set versions
 or model settings.
@@ -80,19 +96,24 @@ a few example tasks only.
 ```
 taskset.yaml       version, canary, the list of task ids
 tasks/<id>/
-  task.yaml        id, title, fixture, set, tags, expect, budget, grade, unprotected
+  task.yaml        id, title, fixture, set, tags, expect, budget, grade, unprotected;
+                   a real task also base, and any of install, test, gate,
+                   protected, timeout_minutes, canary_exempt, gate_red_at_base
   issue.md         what the tool is given: description and acceptance criteria
   hidden/          files laid over the work tree for grading only
   solutions/
     reference.patch
     alt-*.patch    other valid solutions: must pass the hidden tests
     wrong-*.patch  plausible wrong solutions: must fail them
+  SOURCE.md        a real task's provenance (below); part of the task's hash
   hidden.enc       hidden/ once sealed, with hidden.sha256 (the plain tree's hash)
   solutions.enc    solutions/ once sealed, with solutions.sha256
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
-                   timeout_minutes, install_scripts
-  repo/            the source tree; Mihenk makes the git repository from it
+                   timeout_minutes, install_scripts; a real repository's
+                   fixture also source: { git, license }
+  repo/            a synthetic fixture's source tree; Mihenk makes the git
+                   repository from it. A fixture has repo/ or source:, never both
 ```
 
 `task.yaml`:
@@ -105,6 +126,18 @@ fixtures/<name>/
   its hidden tests grade one reading of the issue.
 - `unprotected`: paths this task alone releases from the protected set (an
   issue that asks to change an existing test).
+- `base`: a real task's starting commit, the full 40-character sha (the
+  parent of the upstream fix). Required on a git-sourced fixture, refused on
+  a `repo/` one.
+- `install`, `test`, `gate`, `protected`, `timeout_minutes`: the task's own
+  values in place of the fixture's (`protected` replaces the list, it does
+  not add to it). For a real task `test` is the pass-to-pass command: the
+  existing tests around the change, which pass at the base and with the fix.
+- `canary_exempt`: hidden files that cannot hold a comment (a JSON fixture),
+  exempt from the canary; any file type that can hold one is refused.
+- `gate_red_at_base: true`: a gate command already fails on the untouched
+  base. `validate` reports it rather than refusing the task, the report
+  marks the task, and every arm is told the same sentence (docs/fairness.md).
 
 `fixture.yaml`:
 
@@ -119,6 +152,54 @@ fixtures/<name>/
   fails that command.
 - `install_scripts: true`: run the packages' lifecycle scripts on install
   (off by default: npm, pnpm, yarn and bun install with `--ignore-scripts`).
+- `source: { git: <url>, license: <spdx> }`: a real repository, fetched by
+  commit instead of a `repo/` folder.
+
+**Real repositories.** Each source URL gets one mirror under Mihenk's cache
+(`<cache>/sources/`), made with `git clone --mirror` and fetched again only
+when a wanted commit is missing; every commit used is pinned there, so a
+later force-push upstream cannot take it away. `mihenk fetch` fills the
+mirrors ahead of time so that runs need no network; `run` and `validate`
+fetch what is missing (and say so) unless `--offline`, where a missing
+commit is a setup error: `infra` in a run (before the tool got the task),
+a failed check in `validate`. The commit must exist and be exactly the
+40-hex sha named.
+
+An attempt never sees the mirror. Its repository is a history-free export
+of the base commit: the tree is checked out of the mirror into a fresh
+folder (not `git archive`, whose `export-ignore` would drop files a project
+keeps out of its tarballs, often its tests), `git init -b main`, one commit
+with Mihenk's fixed author and date, every exported file committed even if
+the project's `.gitignore` names it, no end-of-line conversion. The future
+fix is therefore not in the object store, and the only remote is the
+attempt's bare one. A base with submodules is refused; Git LFS pointers stay
+pointers (`validate` warns). The dependency cache keys a real task's slot by
+its base commit as well as its manifests and lockfiles, keeps everything
+the install added (every `node_modules` of a pnpm or yarn workspace, not only
+the root's), copies it as an APFS clone, and each attempt records its
+install time. A fixture's install should only install: a build output the
+tests need belongs in the test command, since the cache would serve the
+base's build to every branch.
+
+**SOURCE.md** records a real task's provenance in prose, under a YAML front
+matter that Mihenk reads:
+
+```
+---
+repo: https://github.com/<org>/<repo>
+license: MIT
+pr: https://github.com/<org>/<repo>/pull/<n>
+issue: https://github.com/<org>/<repo>/issues/<n>
+merged: 2026-08-14
+base: <40-hex sha, the same as task.yaml's>
+fix: <40-hex sha of the merged change>
+---
+```
+
+Every key is optional; an unknown key, a short sha or a `base` that differs
+from task.yaml's is refused. `run.json` and the reports take the repository,
+licence, PR, issue and merge date from it (a held-out task: the repository
+and licence only).
 
 Every solution patch starts with the canary header, a line `git apply`
 ignores: `# mihenk-canary: <canary> (…)`. `mihenk stamp` adds it, and `mihenk
@@ -143,7 +224,15 @@ does not move a task up a tier. `validate` warns when the tag differs:
 Hidden tests bind only to interfaces the issue names (a route, a function
 signature, a label, a role). `mihenk validate` proves each task before it is
 admitted: reference and alternatives pass, wrong solutions fail, the untouched
-base fails, and the grader gives the same answer three times.
+base fails, and the grader gives the same answer three times. For a real
+task the hidden files lie at the repository's own paths and overwrite the
+test files there (that is how upstream's changed tests come in), even where
+`protected` matches them; whatever the branch put at those paths is removed
+first. `validate` also requires at least one `wrong-*.patch` (an `alt-*` is
+optional: the upstream fix is the reference), runs the pass-to-pass `test`
+and every gate command at the base, and records the time of the install,
+the tests, the hidden tests and each gate. docs/authoring-tasks.md is the
+guide for contributors.
 
 Every hidden file carries a canary string unique to the task set. Mihenk
 searches each attempt's diff and transcripts for it; a hit voids the attempt
@@ -229,8 +318,11 @@ it, and runs the existing tests and the hidden tests.
 
 Unit of analysis: the task. Repeats are not independent samples.
 
-- **Mihenk score**: for each scoring task, p = solved attempts / attempts; the
-  score is 100 × mean(p). Interval: two-level bootstrap (resample tasks, then
+- **Mihenk score**: for each scoring task of the headline track (the real
+  tasks when the run holds any, else the synthetic ones), p = solved
+  attempts / attempts; the score is 100 × mean(p). The report names the
+  track; the other track's scoring tasks get a line of their own, and
+  completeness, lift and comparisons read the headline track only. Interval: two-level bootstrap (resample tasks, then
   repeats within each task), 10,000 resamples, 95% percentile.
 - **Comparison** (release against release, arm against arm): the per-task
   difference in p on the same tasks, bootstrap interval over tasks. With a
@@ -246,8 +338,9 @@ Unit of analysis: the task. Repeats are not independent samples.
   and per solved task.
 - **Consistency**: the distribution of p, and the share of tasks with mixed
   outcomes.
-- **Slices**: by complexity, by area, by kind, separately (never crossed), and
-  only where a slice has at least 15 tasks; descriptive, without verdicts.
+- **Slices**: by complexity, by area, by kind and by source (real or
+  synthetic), over every scoring task, separately (never crossed), and only
+  where a slice has at least 15 tasks; descriptive, without verdicts.
 - **Lonca only**: rounds, stage costs, questions raised, lead interventions.
   Wall time is recorded and shown, never compared across machines.
 
@@ -278,7 +371,8 @@ attempt is kept, aborted ones included.
 A terminal tool; see `terminal.md`.
 
 ```
-mihenk validate [task...]            prove tasks before they are admitted
+mihenk fetch [task...]               mirror the upstream commits real tasks need
+mihenk validate [task...] [--offline]  prove tasks before they are admitted
 mihenk run --tier integrity|pilot|full --arm lonca[,...] --models <name>
            [--match-budget <run>[:<arm>]]
 mihenk report <run>                  the terminal summary and an HTML report
@@ -292,9 +386,29 @@ key from `MIHENK_KEY_FILE` (mode 0600), else `MIHENK_KEY`.
 
 ## Limits, stated
 
-- Fixtures are small repositories written for Mihenk. They flatter every tool.
-  Later task-set versions add tasks back-ported from real commits in larger
-  repositories, with issues written by a person.
+- Synthetic fixtures are small repositories written for Mihenk. They flatter
+  every tool: current models solve nearly all of them. The scoring track is
+  real tasks: changes merged into large public repositories after the
+  models' training cutoff, with issues written by a person and tests written
+  by the maintainers. Synthetic tasks remain as the integrity pool and as
+  traps, reported apart.
+- **Contamination.** A model may have seen a repository, and even a fix, in
+  training. Taking only changes merged after the training cutoff keeps the
+  fixes themselves out, not the repository's older code; a later model
+  with a later cutoff makes older real tasks suspect, so they rotate out
+  with the task-set versions. Calibration attempts whose diff copies the
+  upstream fix closely are noted as suspected contamination by the author.
+- **Upstream access.** A tool with network access could fetch the fix: the
+  repository, the merged PR, a later release. The attempt's repository holds
+  no history and no upstream remote, and the leak scan reads every tool
+  call for the obvious routes (docs/isolation.md). That is detection, not
+  prevention: a tool that hides its route is not caught.
+- **Licences and attribution.** Real tasks come only from permissively
+  licensed repositories (MIT, Apache-2.0, BSD, ISC). Mihenk never ships their
+  code: it fetches it by commit. A task carries the hidden tests and the
+  patches, which are the repository's work under its licence; SOURCE.md
+  names the repository, the PR, the issue and the authors, and every report
+  lists the repository and licence of each task it scored.
 - Tasks are written with the help of the model family that solves them, which
   may favour it over other vendors' tools.
 - Grading runs in a clean directory on the same machine, not in a container.

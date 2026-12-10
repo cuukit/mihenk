@@ -16,6 +16,11 @@ or visible afterwards. It is detection, not prevention.
   from `MIHENK_KEY_FILE` (a file of mode 0600; anything readable by others is
   refused) in preference to `MIHENK_KEY`; the openssl process gets the key
   through that file or its own environment, never an argument.
+- **A real task's future.** The attempt's repository is a history-free
+  export of the base commit: one commit, so the upstream fix is not in its
+  object store, and no remote that points upstream (the only remote is the
+  attempt's bare one). The mirror the export comes from lies under Mihenk's
+  cache, which the trespass scan forbids.
 - **The grader's folder never exists while a tool runs.** `gradeBranch` waits
   until no tool process of this Mihenk is running (`toolStarted` /
   `whenNoTools` in `src/util/private.ts`), and `gradeDeferred` grades a batch
@@ -56,12 +61,38 @@ or visible afterwards. It is detection, not prevention.
   matched in both spellings (`/var/…` and `/private/var/…`) and only at a
   path boundary. A hit makes the attempt `leak`, with the line as evidence.
 
+- **Upstream access (real tasks).** A tool with network access could fetch
+  a real task's fix from where it was merged. For a task on a git-sourced
+  fixture the scan also reads every tool call in the transcripts (Claude
+  Code's `tool_use` and `server_tool_use` blocks, in the baseline's
+  stream and in every session of Lonca's agents alike; `src/grader/upstream.ts`):
+  a shell command that names the repository's `org/repo` with a network
+  command (`git clone|fetch|pull|ls-remote|remote add`, `curl`, `wget`,
+  `gh`, `npm view|pack`), a `raw.githubusercontent.com/<org>/<repo>` URL, the
+  registry tarball, `npm view` or an explicit install of the repository's own
+  package at a release after the base, and a web fetch or search whose input
+  names the repository, its issues or pull requests, or the issue's title
+  together with the repository's name. A hit makes the attempt `leak`, with
+  the call as evidence. Only calls count: what a tool merely read is never
+  one, since the repository's own package.json and README name its URL; an
+  ordinary `npm install` of its dependencies is not one either.
+
+  This is detection of the obvious routes, not prevention. A tool can reach
+  the network in ways the scan does not read (a script it writes and runs,
+  an obfuscated URL, a search that names neither the repository nor the
+  issue), and the scan does not see what a model remembers. For the same
+  reason real tasks are taken only from changes merged after the models'
+  training cutoff: a fix the model could not have seen in training is one
+  it can only get by fetching it, and fetching it is what the scan looks for.
+
 ## Not protected
 
 - **Same user, no sandbox.** A tool can read anything the person can,
   including the task repository if it finds it. Pass the task root through
   `MIHENK_TASKS` rather than an argument: arguments are visible to every
   process in `ps`.
+- **The network.** Tools run with network access. A real task's upstream
+  fix is public; see "Upstream access" above for what is detected.
 - **An open task set can be fetched from the network.** If the task
   repository is public, a tool can download it. Keep `hidden/` and
   `solutions/` sealed in any copy that leaves the machine.

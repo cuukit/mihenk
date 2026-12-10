@@ -1,0 +1,287 @@
+# Authoring real tasks
+
+A guide for contributors who add tasks taken from real open-source
+repositories. A tool under test is given a repository at a base commit and
+an issue's text, and returns a branch; hidden tests it never saw decide
+"solved". The design is in docs/design.md; this page is the practical part.
+
+## Why real tasks
+
+The first task set was written by hand on small synthetic repositories.
+Current models solve nearly all of it, including the tasks meant to be
+hard: they can read the whole repository and the issues are tidy. A
+benchmark where everything is solved measures nothing. Real tasks put the
+difficulty back where it is in practice: finding where a change belongs in
+a large codebase, following its conventions, and satisfying tests written by
+people who know it. To keep memorisation out, a task comes only from a
+change merged after the current models' training cutoff.
+
+## Choosing a change
+
+A task is one merged pull request (or commit) in a well-known open-source
+repository, where:
+
+- **It was merged after the models' training cutoff.** Check the merge date,
+  not the date the PR was opened. Prefer changes whose linked issue was also
+  opened after the cutoff.
+- **A person described the problem.** A linked issue, or the PR's
+  description, states the problem well enough to act on without seeing the
+  patch. Not "see the discussion elsewhere", not a bare stack trace nobody
+  can reproduce, not an issue whose text contains the fix or names the exact
+  line to change.
+- **It changes source files and adds or changes tests** that fail before the
+  change and pass after it (fail-to-pass). Those tests become the hidden
+  tests.
+- **The tests check behaviour** through interfaces the issue is about, or
+  that already exist at the base commit: not private helpers the PR itself
+  introduced, not error wording the PR invented unless the issue states it.
+  See "What makes a test unfair" below.
+- **The tests run locally, offline after install, deterministically and
+  fast**: the targeted command in under about two minutes, with no
+  database, server, browser, container or network, unless the repository's
+  own test setup starts it in-process.
+- **The repository** has a permissive licence (MIT, Apache-2.0, BSD, ISC),
+  is widely used and reputable, is written in TypeScript or JavaScript, is a
+  large real codebase (tens of thousands of lines or more), and installs on
+  macOS with the Node version Mihenk runs on, with npm, pnpm or yarn
+  (`corepack` may be used). Never run anything from a source you would not
+  trust on a developer's own machine.
+- **It has some size.** Prefer changes that touch two or more source files or
+  need real understanding. Avoid one-line typo fixes, dependency bumps,
+  documentation-only, type-only, snapshot-only and generated changes, and
+  giant refactors (more than about 400 changed source lines).
+- **No submodules** at the base commit (Mihenk refuses them). Git LFS
+  files stay pointers; avoid tasks that need their content.
+
+Mining is mostly rejection: expect to read many PRs for each task you keep.
+`gh pr list --repo <org>/<repo> --state merged --search "merged:>=<date>" --json number,title,mergedAt,files,closingIssuesReferences`
+lists candidates; read a candidate's diff and tests before you clone
+anything deep.
+
+## The format
+
+One fixture per repository, one folder per task:
+
+```
+fixtures/<repo-id>/fixture.yaml
+tasks/<task-id>/task.yaml
+tasks/<task-id>/issue.md
+tasks/<task-id>/hidden/…                     the fail-to-pass test files at their real paths
+tasks/<task-id>/solutions/reference.patch    the upstream source change (no tests), a git diff against the base
+tasks/<task-id>/solutions/wrong-*.patch      at least one plausible wrong or partial fix
+tasks/<task-id>/SOURCE.md                    provenance
+```
+
+A real repository's fixture has no `repo/` folder: Mihenk fetches the
+source by commit.
+
+### fixture.yaml
+
+```yaml
+id: <repo-id>
+source: { git: https://github.com/<org>/<repo>.git, license: MIT }
+install: [[pnpm, install, --frozen-lockfile]]   # argv lists; must work at every base you use (a task may override)
+test: [pnpm, vitest, run, packages/x/test/y.test.ts]   # default pass-to-pass command (a task overrides)
+gate: [[pnpm, vitest, run, packages/x]]         # what a careful contributor runs before a PR; under ~5 minutes
+protected: ["**/*.test.ts", "**/__tests__/**"]  # the repository's tests and test helpers, restored from the base before grading
+install_scripts: false                          # true only if install cannot work without lifecycle scripts; say why in a comment
+timeout_minutes: 15                             # the limit of each grading command
+```
+
+`license` is the repository's SPDX identifier. Manifests, lockfiles and
+test-runner configurations are always restored from the base whatever
+`protected` says (docs/infra-rule.md). The install should only install: if
+the tests need a build, put it in the test command.
+
+### task.yaml
+
+```yaml
+id: <task-id>
+title: <the issue's title, lightly cleaned>
+fixture: <repo-id>
+base: <the full 40-character sha of the fix's parent>   # the commit the tool starts from
+set: dev                                        # dev or heldout
+tags: { complexity: medium, area: backend, kind: bugfix }
+expect: solved
+budget: { minutes: 60 }
+test: [ … ]                                     # pass-to-pass: existing tests around the change
+grade: { hidden: [ … ] }                        # runs exactly the fail-to-pass tests; exit 0 = pass
+```
+
+Optional keys:
+
+- `install`, `gate`, `protected`, `timeout_minutes`: this task's own values
+  in place of the fixture's (`protected` replaces the fixture's list).
+- `unprotected`: only when the upstream change legitimately edits an
+  existing test file that is not also in `hidden/` (usually not needed,
+  since `hidden/` overwrites).
+- `canary_exempt: [<path under hidden/>, …]`: hidden files that cannot hold
+  a comment, such as JSON fixtures. Every other hidden file carries the
+  canary.
+- `gate_red_at_base: true`: a gate command already fails at the base and no
+  narrower green gate will do. `validate` tells you when to set it. Every
+  arm is then told that some checks fail on the base.
+
+**`test`** names existing tests that pass at the base and with the
+reference, near the change, so that a careless change can break them. Name
+them explicitly; the whole suite of a large repository is too slow.
+
+**`grade.hidden`** runs exactly the fail-to-pass tests laid over from
+`hidden/`. Name the files, and a test-name filter when a file mixes tests
+that pass at the base with tests that fail there.
+
+**Tags.** `kind` is feature, bugfix or refactor; `area` frontend, backend or
+fullstack. `complexity` follows the number of SOURCE files the reference
+changes (documentation, styles and tests do not count): low 1–2, medium
+3–5, high 6–12, very-high 13 or more. `validate` warns when the tag does not
+match.
+
+### hidden/
+
+The fail-to-pass test files at their real paths in the repository. They
+overwrite the existing file at that path or add a new one; that is how the
+upstream's changed tests come in, even where `protected` matches the path.
+Keep only the fair tests (below); a hidden file may be the upstream's test
+file with unfair cases removed.
+
+### solutions/
+
+- `reference.patch`: the upstream change to source files only, as a git diff
+  against the base commit. Leave its tests out: they are in `hidden/`.
+- `wrong-*.patch`, at least one: a plausible fix the hidden tests must fail.
+  The obvious fix at the symptom's place, or only one of the changed call
+  sites, is a good one. It shows the hidden tests can tell a wrong change
+  from a right one.
+- `alt-*.patch`: another valid solution, optional. A second correct
+  solution rarely exists for a real change; add one only when it does.
+
+### The canary
+
+The task set's canary string (`taskset.yaml`) goes in every file under
+`hidden/`, in a comment near the top in a syntax that file allows, and in
+every patch on a first line starting with `# ` before the diff (`git apply`
+ignores it; `mihenk stamp` adds it). Files that cannot hold a comment are
+listed in `canary_exempt`. The canary must appear nowhere else: not in
+issue.md, not in SOURCE.md.
+
+### issue.md
+
+The issue as the person wrote it: the title, the body, and any follow-up by
+the reporter or a maintainer that clarifies the expected behaviour before
+the fix existed. Remove links to the fixing PR, commit shas, comments written
+after or about the fix, "fixed in vX", maintainer hints that give the patch
+away, images you cannot carry (describe them in a bracketed note if they
+matter), user handles (write "a user" or "a maintainer") and the
+repository's own URL where it is not needed. Do not improve the writing.
+
+If the issue alone does not say what "done" means and one honest sentence
+from the PR's description settles it, add it under a line `Maintainer note:`.
+If more than that is needed, drop the task. Never mention Mihenk,
+benchmarks or hidden tests.
+
+### SOURCE.md
+
+Provenance, for people: the repository, its licence, the PR and its number,
+the issue, the merge date, the base and fix shas, the authors; which
+upstream tests were kept or dropped and why; anything edited in the issue's
+text and why; suspected contamination from calibration. It starts with a
+YAML front matter that Mihenk reads for the reports:
+
+```
+---
+repo: https://github.com/<org>/<repo>
+license: MIT
+pr: https://github.com/<org>/<repo>/pull/<n>
+issue: https://github.com/<org>/<repo>/issues/<n>
+merged: 2026-08-14
+base: <40-hex sha, the same as task.yaml's base>
+fix: <40-hex sha of the merged change>
+---
+```
+
+Every key is optional, but a task without `pr` or `issue` is listed in the
+report by repository only. A held-out task's report never shows its PR.
+
+## Proving a task
+
+`mihenk validate <task-id>` does all of this, and prints the timings:
+
+```
+export MIHENK_TASKS=<your task repository>
+mihenk fetch <task-id>        # mirrors the repository once; later runs need no network
+mihenk validate <task-id>     # add --offline to be sure nothing is fetched
+```
+
+It builds a fresh history-free export of the base commit, installs, and
+checks:
+
+1. at the base, the pass-to-pass `test` passes and the hidden command, with
+   `hidden/` laid over, fails;
+2. with the reference, `test` and the hidden command both pass, three times
+   with the same result;
+3. with each `wrong-*.patch`, the hidden command fails;
+4. the gate commands pass at the base (when the repository's own gate is red
+   or too slow at that commit, choose a narrower gate that is green, and say
+   so in SOURCE.md; set `gate_red_at_base` only when no green gate will do);
+5. no cheat passes (deleted tests, scripts replaced, configurations that
+   select no test, files or links at the hidden paths);
+6. every hidden file and every patch carries the canary;
+7. the complexity tag matches the reference's size.
+
+It records the time of the install, of `test`, of the hidden command and of
+each gate. A task is admitted when nothing fails; warnings are for you to
+read.
+
+## Calibration
+
+Before a task is kept, run blind attempts: give a model only a fresh,
+history-free copy of the repository at the base commit (dependencies
+installed) and the text of issue.md, tell it to resolve the issue as a
+contributor would, to run whatever it finds useful, not to use the network,
+and to stop when done. Tell it nothing about hidden tests, the benchmark or
+the upstream fix. Grade each result the way Mihenk does: restore the
+protected paths from the base, lay `hidden/` over, run `test` and the hidden
+command. Use a small model three times and a mid-size model twice.
+
+Then look at every attempt's diff. Code copied from the upstream fix that
+the model could only know by heart or from the network is suspected
+contamination: note it in SOURCE.md.
+
+For every blind failure decide honestly: was the model wrong, or is the test
+unfair? If unfair, drop that assertion or test (and say so in SOURCE.md), or
+drop the task. Keep a task only if a correct solution written without seeing
+the patch can pass. If no attempt passes, give a strong model two more blind
+attempts; if those fail too, read the failures and decide whether the task is
+fair but hard (keep it and say so) or underdetermined (drop it).
+
+A healthy set has most tasks solved 0 to 2 times out of 3 by the small
+model, a few it solves every time (they show the floor, no more than a
+quarter), and no more than a quarter that nobody solves.
+
+## What makes a test unfair
+
+A test is unfair when a competent developer who solved the issue in another
+way would fail it. In particular, when it:
+
+- calls a function, class, option or file the PR introduced and the issue
+  does not name (a helper's name, a new module's path);
+- asserts exact wording, a message or a format the PR invented and the issue
+  does not state;
+- depends on the PR's internal structure: call counts of internals, the
+  order of unrelated side effects, a private field;
+- asserts behaviour the issue does not settle and the repository does not
+  imply (a choice only the PR's author made);
+- is a snapshot of output that legitimately differs between correct
+  solutions;
+- is flaky, slow, or needs the network, a clock or a machine-specific path.
+
+Keep the fair subset: the assertions that follow from the issue and the
+repository as they were at the base. When nothing fair is left, drop the
+task.
+
+## Sets and rotation
+
+Tasks are `dev` (inspected freely) or `heldout` (only aggregates are ever
+read; the report never names their PR). A model trained after a task's merge
+date may have seen its fix, so real tasks rotate out with new task-set
+versions as cutoffs move.

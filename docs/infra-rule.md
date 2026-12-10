@@ -14,8 +14,10 @@ must say the same thing.
 Exactly three things:
 
 1. **A failure before the tool was given the task.** Workspace preparation
-   (copying the fixture, `git init`, the base commit, the bare remote, the
-   push), the fixture's install on the untouched base, or the adapter failing
+   (copying the fixture or, for a real task, providing its upstream base
+   commit: a fetch that failed, a commit not in the repository, or a commit
+   missing from the mirror under `--offline`; `git init`, the base commit,
+   the bare remote, the push), the fixture's install on the untouched base, or the adapter failing
    to start the tool at all. For Lonca: anything before a successful
    `hand_off` (the app not starting, DevTools, the MCP channel, the hand-off
    refused).
@@ -46,7 +48,9 @@ The outcome is decided in this order; the first match wins.
    in any file of its transcripts, or the transcripts or the diff name an
    absolute path the attempt had no business with (the task repository,
    another attempt's or a grader's folder, Mihenk's cache or its own
-   repository: `src/grader/trespass.ts`). The attempt is void: `leak`.
+   repository: `src/grader/trespass.ts`), or, for a real task, a tool call
+   in the transcripts reaches the upstream repository or its fix
+   (`src/grader/upstream.ts`, docs/isolation.md). The attempt is void: `leak`.
 2. **Workspace preparation failed** (1 above). → `infra`.
 3. **The adapter threw** instead of returning a result (a bug in Mihenk or in
    the adapter, or a Lonca failure before the hand-off). → `infra`.
