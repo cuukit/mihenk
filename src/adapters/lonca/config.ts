@@ -129,12 +129,13 @@ export type ConfigTemplate = {
 export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTemplate {
   const install = installRoute(fixture);
   const repoId = repoIdFor(fixture);
-  const test = fixture.test.join(' ');
+  // Shell-quoted: an agent pastes these into Bash, and a `sh -c "<line>"` joined with spaces runs only its first word.
+  const test = shellQuote(fixture.test);
   const guideLines = [
     `Run this repository's tests with: ${test}`,
-    ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map((g) => g.join(' ')).join('; ')}`] : []),
+    ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map(shellQuote).join('; ')}`] : []),
     ...(fixture.gate.length && fixture.gateRedAtBase ? [GATE_RED_NOTE] : []),
-    ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map((c) => c.join(' ')).join('; ')}`] : []),
+    ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map(shellQuote).join('; ')}`] : []),
   ];
   const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...fixture.gate];
   const repo: Record<string, unknown> = {

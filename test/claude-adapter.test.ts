@@ -132,7 +132,7 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     const { result } = await attempt('strong', 'commit');
     const mine = (await calls()).slice(before);
     expect(mine).toHaveLength(2);
-    expect(mine[0]!.prompt).toContain('node --test test/**/*.test.js');
+    expect(mine[0]!.prompt).toContain("node --test 'test/**/*.test.js'");
     expect(mine[0]!.prompt).toContain('node scripts/lint.js');
     expect(mine[0]!.prompt).toContain('`mihenk/ex-bulk-discount`');
     const session = mine[0]!.args[mine[0]!.args.indexOf('--session-id') + 1];
@@ -156,6 +156,17 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     const green = (await calls()).slice(mid)[0]!.prompt;
     expect(green).not.toContain('already fail');
     expect(green).not.toContain('{{gateNote}}');
+  });
+
+  it('strong: names the test and gate commands as shell lines, quoting a `sh -c` line whole', async () => {
+    const before = (await calls()).length;
+    const task = repo.tasks.get('ex-bulk-discount')!;
+    await attempt('strong', 'commit', { fixture: { ...task.fixture.spec, test: ['npx', 'jest', 'a b'], gate: [['sh', '-c', 'tsc && node scripts/lint.js']] } });
+    const prompt = (await calls()).slice(before)[0]!.prompt;
+    expect(prompt).toContain(`npx jest 'a b'`);
+    expect(prompt).toContain(`   sh -c 'tsc && node scripts/lint.js'`);
+    await ws?.cleanup();
+    ws = undefined;
   });
 
   it('keeps "done" when a review round fails after a good first round (abuse case)', async () => {

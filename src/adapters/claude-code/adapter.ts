@@ -1,4 +1,4 @@
-import { GATE_RED_NOTE } from '../lonca/config.js';
+import { GATE_RED_NOTE, shellQuote } from '../lonca/config.js';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
@@ -132,15 +132,16 @@ export class ClaudeCodeAdapter implements Adapter {
     const profile = claudeProfile();
     const port = input.fixture.run ? (input.port ?? (await freePort())) : null;
     const run = input.fixture.run
-      ? `Where a criterion is about what the app shows or answers, start it and check: \`PORT=${port} ${input.fixture.run.command.join(' ')}\` (port ${port} is yours; stop the app when you are done).`
+      ? `Where a criterion is about what the app shows or answers, start it and check: \`PORT=${port} ${shellQuote(input.fixture.run.command)}\` (port ${port} is yours; stop the app when you are done).`
       : 'There is no app to start: the tests are the check.';
     const vars = {
       title: input.issue.title,
       issue: input.issue.markdown.trim(),
       key: input.issue.key,
       branch,
-      test: input.fixture.test.join(' '),
-      gate: input.fixture.gate.map((g) => `   ${g.join(' ')}`).join('\n'),
+      // Shell lines the model can paste: a joined `sh -c "<line>"` would run only its first word.
+      test: shellQuote(input.fixture.test),
+      gate: input.fixture.gate.map((g) => `   ${shellQuote(g)}`).join('\n'),
       gateNote: input.fixture.gateRedAtBase ? `\n   ${GATE_RED_NOTE}\n` : '',
       run,
     };

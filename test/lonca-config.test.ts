@@ -46,7 +46,7 @@ describe('the Lonca config for a fixture', () => {
     const tests = repo.tests as { match: string[]; forbidden: string[]; guide: string };
     expect(tests.match).toEqual(['^node\\s+--test(\\s|$)']);
     expect(tests.forbidden).toEqual([]);
-    expect(tests.guide).toContain('node --test test/**/*.test.js');
+    expect(tests.guide).toContain("node --test 'test/**/*.test.js'");
     expect(repo.run).toBeUndefined();
     expect(doc.orchestration.concurrency).toBe(1);
     expect(doc.ai.command).toBe('claude');
@@ -152,6 +152,24 @@ describe('installing in a worktree', () => {
     expect(installRoute(f).kind).toBe('gate-and-guide');
     expect((repo.gate as { commands: string[][] }).commands[0]).toEqual(['make', 'deps']);
     expect((repo.tests as { guide: string }).guide).toContain('make deps');
+  });
+
+  it('writes the guide\'s commands as shell lines an agent can paste', () => {
+    // Arrange: a real fixture's install is `sh -c "<line>"`, and a test argument may hold shell characters
+    const f = {
+      ...fixture,
+      install: [['sh', '-c', 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile']],
+      test: ['npx', 'jest', '--testPathIgnorePatterns', 'reset\\.test\\.tsx$'],
+      gate: [['sh', '-c', 'tsc && eslint src']],
+    };
+
+    // Act
+    const guide = ((configTemplate(f, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide;
+
+    // Assert
+    expect(guide).toContain(`Prepare the worktree first with: sh -c 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile'`);
+    expect(guide).toContain(`Run this repository's tests with: npx jest --testPathIgnorePatterns 'reset\\.test\\.tsx$'`);
+    expect(guide).toContain(`Before a PR Lonca runs: sh -c 'tsc && eslint src'`);
   });
 });
 
