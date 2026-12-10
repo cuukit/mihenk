@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { realpathSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { makeAdapters } from './adapters/registry.js';
 import { historyFigures } from './figures/history.js';
@@ -9,7 +11,7 @@ import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
-import { runBenchmark } from './runner/run.js';
+import { mihenkBuild, runBenchmark } from './runner/run.js';
 import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
 import { TIERS, type Tier } from './runner/types.js';
 import { TaskFormatError } from './tasks/check.js';
@@ -25,7 +27,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk validate [task...] --tasks <root>          prove tasks before they are admitted
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> --tasks <root>
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
-  mihenk run --resume <id> --tasks <root> [--runs <dir>]
+  mihenk run --resume <id> --tasks <root> [--runs <dir>] [--retry-infra] [--force-resume]
+             --retry-infra re-runs infra attempts (at most 3 retries each, in all); --force-resume
+             goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
   mihenk report <run> --html [--out file] [--history <runs-dir>]
                                                     one self-contained HTML page (stdout without --out)
@@ -33,10 +37,36 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk seal --tasks <root> [task...] [--keep]     encrypt hidden/ into hidden.enc (MIHENK_KEY)
   mihenk unseal --tasks <root> [task...]            decrypt hidden.enc back into hidden/
 
+  mihenk --help | -h | help                         this text; also mihenk <command> --help
+  mihenk --version                                  Mihenk's version and build
+
+  --repeats    an integer from 1 to 20
+  --concurrency an integer from 1 up
+  --margin     δ in points: more than 0, at most 50
   --no-color   plain output (also NO_COLOR, or when not a terminal)
 `;
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
+
+/** --repeats: an integer 1–20. More repeats than that measure the repeats, not the tool. */
+export function parseRepeats(v: string): number {
+  const n = Number(v);
+  if (!/^\d+$/.test(v.trim()) || !Number.isInteger(n) || n < 1 || n > 20) throw new UsageError(`--repeats must be an integer from 1 to 20, not "${v}"`);
+  return n;
+}
+
+export function parseConcurrency(v: string): number {
+  const n = Number(v);
+  if (!/^\d+$/.test(v.trim()) || !Number.isInteger(n) || n < 1) throw new UsageError(`--concurrency must be an integer of at least 1, not "${v}"`);
+  return n;
+}
+
+/** --margin: δ in points. NaN would make every verdict "inconclusive"; a huge δ would make "not worse" free. */
+export function parseMargin(v: string): number {
+  const n = Number(v);
+  if (v.trim() === '' || !Number.isFinite(n) || n <= 0 || n > 50) throw new UsageError(`--margin must be a number of points above 0 and at most 50, not "${v}"`);
+  return n;
+}
 
 /** The page goes to --out, or to stdout so it can be piped. */
 async function writeHtml(doc: string, file: string | undefined): Promise<number> {
@@ -55,8 +85,17 @@ function need<T>(v: T | undefined, what: string): T {
   return v;
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[], write: (s: string) => unknown = (s) => process.stdout.write(s)): Promise<number> {
   const [cmd, ...rest] = argv;
+  if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
+    write(USAGE);
+    return 0;
+  }
+  if (cmd === '--version' || cmd === '-V') {
+    const b = await mihenkBuild();
+    write(`mihenk ${b.version}${b.sha ? ` (${b.sha.slice(0, 12)}${b.dirty ? ', uncommitted changes' : ''})` : ''}\n`);
+    return 0;
+  }
   const { values: v, positionals: pos } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -71,6 +110,8 @@ async function main(argv: string[]): Promise<number> {
       concurrency: { type: 'string' },
       runs: { type: 'string' },
       resume: { type: 'string' },
+      'retry-infra': { type: 'boolean' },
+      'force-resume': { type: 'boolean' },
       json: { type: 'boolean' },
       html: { type: 'boolean' },
       out: { type: 'string' },
@@ -85,11 +126,19 @@ async function main(argv: string[]): Promise<number> {
   });
   const paint = painter(detectColor({ noColorFlag: v['no-color'] }));
   const runsDir = path.resolve(v.runs ?? 'runs');
-  const out = (s: string) => process.stdout.write(s);
-  if (!cmd || v.help || cmd === 'help') {
+  const out = (s: string) => write(s);
+  if (v.help) {
     out(USAGE);
-    return cmd ? 0 : 1;
+    return 0;
   }
+  if (!cmd) {
+    out(USAGE);
+    return 1;
+  }
+  const repeats = v.repeats !== undefined ? parseRepeats(v.repeats) : undefined;
+  const concurrency = v.concurrency !== undefined ? parseConcurrency(v.concurrency) : undefined;
+  const margin = v.margin !== undefined ? parseMargin(v.margin) : undefined;
+  if ((v['retry-infra'] || v['force-resume']) && !v.resume) throw new UsageError('--retry-infra and --force-resume go with --resume <id>');
 
   switch (cmd) {
     case 'validate': {
@@ -128,7 +177,9 @@ async function main(argv: string[]): Promise<number> {
           view,
           signal: ac.signal,
           resumeDir: dir,
-          ...(v.concurrency ? { concurrency: Number(v.concurrency) } : {}),
+          ...(v['retry-infra'] ? { retryInfra: true } : {}),
+          ...(v['force-resume'] ? { forceResume: true } : {}),
+          ...(concurrency ? { concurrency } : {}),
         });
         out(renderRun(paint, runFigures(r.meta, r.records)));
         return r.meta.status === 'finished' ? 0 : 130;
@@ -152,9 +203,9 @@ async function main(argv: string[]): Promise<number> {
         runsDir,
         view,
         signal: ac.signal,
-        ...(v.repeats ? { repeats: Number(v.repeats) } : {}),
-        ...(v.margin ? { margin: Number(v.margin) } : {}),
-        ...(v.concurrency ? { concurrency: Number(v.concurrency) } : {}),
+        ...(repeats !== undefined ? { repeats } : {}),
+        ...(margin !== undefined ? { margin } : {}),
+        ...(concurrency !== undefined ? { concurrency } : {}),
         ...(sets.length ? { sets } : {}),
         ...(v.task?.length ? { taskIds: v.task } : {}),
       });
@@ -166,11 +217,11 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'report': {
       const current = await loadRun(runsDir, need(pos[0], '<run>'));
-      const { dir, meta, records } = current;
+      const { dir, meta, records, torn } = current;
       if (v.history && !v.html && !v.json) throw new UsageError('--history goes with --html or --json');
       const graderTails = v.html || v.json ? await loadGraderTails(dir, meta, records) : undefined;
       const history = v.history ? historyFigures(current, await loadRuns(path.resolve(v.history))) : undefined;
-      const fig = runFigures(meta, records, {}, { ...(graderTails ? { graderTails } : {}), ...(history ? { history } : {}) });
+      const fig = runFigures(meta, records, {}, { torn, ...(graderTails ? { graderTails } : {}), ...(history ? { history } : {}) });
       if (v.html) return writeHtml(renderRunHtml(fig), v.out);
       out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderRun(paint, fig));
       return 0;
@@ -188,7 +239,7 @@ async function main(argv: string[]): Promise<number> {
       const c = compareRuns(
         { ...a, arm: pickArm(a.meta, v['arm-a'], b.meta) },
         { ...b, arm: pickArm(b.meta, v['arm-b'], a.meta) },
-        { margin: declaredMargin(b.meta, v.margin ? Number(v.margin) : undefined) },
+        { margin: declaredMargin(b.meta, margin), ...(b.meta.options.bootstrap ? { seed: b.meta.options.bootstrap.seed, resamples: b.meta.options.bootstrap.resamples } : {}) },
       );
       if (v.html) return writeHtml(renderComparisonHtml(c), v.out);
       out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
@@ -209,7 +260,18 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then(
+/** Run only as the program, not when a test imports main(). */
+function isEntry(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    return realpathSync(argv1) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntry()) main(process.argv.slice(2)).then(
   (code) => process.exit(code),
   (e: unknown) => {
     const paint = painter(detectColor({ noColorFlag: process.argv.includes('--no-color'), isTTY: process.stderr.isTTY }));

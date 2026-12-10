@@ -55,7 +55,8 @@ abstract class BaseView implements RunView {
   protected count(r: AttemptRecord): void {
     if (r.status !== 'finished' || !r.outcome) return;
     this.counts[r.outcome] = (this.counts[r.outcome] ?? 0) + 1;
-    if (r.outcome === 'infra' || r.outcome === 'leak') return;
+    // a leak counts as a failure, as in the score; infra stays out of it
+    if (r.outcome === 'infra') return;
     const t = (this.tally[r.arm] ??= { solved: 0, counted: 0 });
     t.counted++;
     if (r.outcome === 'solved') t.solved++;

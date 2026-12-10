@@ -36,3 +36,19 @@ export function integrityVerdict(states: IntegrityTaskState[]): 'PASS' | 'FAIL' 
   if (states.length && states.every((s) => s === 'pass')) return 'PASS';
   return 'INCOMPLETE';
 }
+
+/**
+ * A task that passed only on a retry: the check passed, but not cleanly. The
+ * verdict says so and names them, so a release that needed retries does not
+ * read like one that did not.
+ */
+export function integrityRetried(recs: Rec[]): boolean {
+  const done = recs.filter((r) => r.status === 'finished');
+  return integrityState(done) === 'pass' && done.some((r) => r.outcome !== 'solved' && r.outcome !== 'infra');
+}
+
+/** "PASS", "PASS with n task(s) retried: …", "FAIL" or "INCOMPLETE". */
+export function integrityLabel(verdict: 'PASS' | 'FAIL' | 'INCOMPLETE', retried: string[]): string {
+  if (verdict === 'PASS' && retried.length) return `PASS with ${retried.length} task(s) retried: ${retried.join(', ')}`;
+  return verdict;
+}

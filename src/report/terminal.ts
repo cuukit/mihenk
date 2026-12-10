@@ -1,5 +1,5 @@
 import type { ArmFigures, Comparison, RunFigures } from '../figures/index.js';
-import type { Verdict } from '../figures/compare.js';
+import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 
@@ -28,7 +28,9 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   L.push(p.bold(f.arm));
   if (f.integrity) {
     const v = f.integrity.verdict;
-    L.push(`  ${v === 'PASS' ? p('solved', '✓ PASS') : v === 'FAIL' ? p('failed', '✗ FAIL') : p('warning', '! INCOMPLETE')}  ${p('quiet', 'the pipeline still completes work' + (v === 'PASS' ? '' : ': not shown'))}`);
+    const label = f.integrity.label;
+    const shown = v === 'PASS' ? (f.integrity.retried.length ? p('warning', `✓ ${label}`) : p('solved', `✓ ${label}`)) : v === 'FAIL' ? p('failed', '✗ FAIL') : p('warning', '! INCOMPLETE');
+    L.push(`  ${shown}  ${p('quiet', 'the pipeline still completes work' + (v === 'PASS' ? '' : ': not shown'))}`);
     for (const [task, s] of Object.entries(f.integrity.tasks)) {
       const label = s === 'pass' ? stateLabel(p, 'solved', 'pass') : s === 'fail' ? stateLabel(p, 'false-done', 'confirmed failure') : s === 'infra' ? stateLabel(p, 'infra') : stateLabel(p, 'queued', 'pending');
       L.push(`    ${label}  ${task}`);
@@ -37,6 +39,8 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     const s = f.score;
     const ci = s.interval ? `[${s.interval.lo.toFixed(1)}, ${s.interval.hi.toFixed(1)}]` : '';
     L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${s.tasks} tasks · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`)}`);
+    if (s.label) L.push(`  ${p('warning', `! ${s.label}`)}  ${p('quiet', 'infra attempts stay out of p; complete the run with --resume <id> --retry-infra')}`);
+    if (s.interval) L.push(`  ${p('quiet', `interval: ${s.interval.method}`)}`);
   }
   L.push(`  ${outcomes(p, f)}`);
   if (f.attempts.aborted) L.push(`  ${p('warning', `! ${f.attempts.aborted} aborted attempt(s) kept`)}`);
@@ -47,7 +51,17 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     const c = f.consistency;
     L.push(`  consistency  ${c.allSolved} always solved · ${c.noneSolved} never · ${c.mixed} mixed (${pct(c.mixedShare)})  ${p('quiet', c.histogram.map((h) => `p ${h.p}: ${h.tasks}`).join(' · '))}`);
   }
-  L.push(`  cost  ${p('quiet', `${usd(f.cost.perAttempt)} per attempt · ${usd(f.cost.perSolvedTask)} per solved task · ${usd(f.cost.total)} in all${f.cost.unknownAttempts ? ` · ${f.cost.unknownAttempts} attempt(s) with an unknown price` : ''}`)}`);
+  const c = f.cost;
+  const unknown = (n: number) => (n ? ` · ${n} with an unknown price` : '');
+  if (f.integrity) {
+    L.push(`  cost  ${p('quiet', `${usd(c.all.perAttempt)} per attempt · ${usd(c.all.total)} in all${unknown(c.all.unknownAttempts)}`)}`);
+  } else {
+    L.push(`  cost  ${p('quiet', `scoring: ${usd(c.scoring.perAttempt)} per attempt · ${usd(c.scoring.perSolvedTask)} per solved task · ${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}`)}`);
+    L.push(`        ${p('quiet', `traps: ${usd(c.traps.total)} in ${c.traps.attempts} attempts · infra: ${usd(c.infra.total)} in ${c.infra.attempts} tries, earlier ones included`)}`);
+  }
+  L.push(`        ${p('quiet', `usage source: ${c.usageSources.join(', ') || 'not reported'}`)}`);
+  const pr = f.profile;
+  L.push(`  profile  ${p('quiet', pr.reported ? `${pr.kinds.join(', ')}${pr.hashes.length ? ` · ${pr.hashes.map((h) => h.slice(0, 12)).join(', ')}` : ''} · reported by ${pr.reported} of ${pr.attempts} attempts${pr.consistent ? '' : ' · not the same in every attempt'}` : 'not reported by the adapter')}`);
   L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only) · ${f.turns.median ?? '—'} median turns`)}`);
   if (!f.integrity) {
     L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)})`)}`);
@@ -60,7 +74,8 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     }
   }
   if (f.infra.count) for (const r of f.infra.reasons.slice(0, 5)) L.push(`  ${p('warning', `! infra ${r}`)}`);
-  if (f.leaks.count) L.push(`  ${p('failed', `✗ leak in ${f.leaks.attempts.join(', ')}`)}`);
+  if (f.infra.capped.length) L.push(`  ${p('warning', `! infra retry cap reached: ${f.infra.capped.join(', ')}`)}`);
+  if (f.leaks.count) L.push(`  ${p('failed', `✗ LEAK in ${f.leaks.attempts.join(', ')}: counted as failures`)}`);
   const det = Object.entries(f.details);
   if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;
@@ -70,11 +85,42 @@ function n0(p: Paint, n: number): string {
   return n === 0 ? p('solved', '✓ stuck 0') : p('warning', `! stuck ${n}`);
 }
 
+function pairedLine(p: Paint, pr: PairedComparison): string[] {
+  const L: string[] = [];
+  if (pr.interval && pr.difference !== null) {
+    L.push(
+      `${p('brand', pts(pr.difference))} ${p('brand', `[${pts(pr.interval.lo)}, ${pts(pr.interval.hi)}]`)}  ${p('quiet', `paired on ${pr.tasks} tasks, 95% interval, ${pr.method}${pr.descriptive ? '; descriptive only' : ''}`)}`,
+    );
+  }
+  L.push(`${p(VERDICT_ROLE[pr.verdict], `${VERDICT_SIGN[pr.verdict]} ${pr.verdict}`)}${pr.reasons.length ? p('quiet', `: ${pr.reasons.join('; ')}`) : ''}`);
+  return L;
+}
+
 export function renderRun(p: Paint, fig: RunFigures): string {
   const L: string[] = [];
-  L.push(p('brand', `mihenk report ${fig.run}`));
+  const unfinished = fig.status !== 'finished';
+  L.push(
+    unfinished
+      ? `${p('brand', `mihenk report ${fig.run}`)}  ${p('warning', `! UNFINISHED: the run is ${fig.status}; figures cover the finished attempts only and give no verdict`)}`
+      : p('brand', `mihenk report ${fig.run}`),
+  );
   L.push(p('quiet', `${fig.tier} tier · task set ${fig.taskset.version} (${fig.taskset.fingerprint.slice(0, 12)}) · models ${fig.models.name}: ${fig.models.default} · ${fig.startedAt}${fig.endedAt ? ` → ${fig.endedAt}` : ' (not finished)'}`));
+  if (fig.leak) L.push(p('failed', `✗ LEAK: the canary was found in ${fig.arms.flatMap((a) => a.leaks.attempts.map((x) => `${a.arm} ${x}`)).join(', ')}; those attempts count as failures`));
+  for (const r of fig.forcedResumes) L.push(p('warning', `! resumed across a change (${r.at}): ${r.changes.join('; ')}`));
+  if (fig.subset) L.push(p('warning', '! subset: the run used --task or --set, so it gives no verdict'));
+  if (fig.torn.length) L.push(p('warning', `! torn attempt file(s), left out and redone on resume: ${fig.torn.join(', ')}`));
   for (const f of fig.arms) L.push(...armBlock(p, fig, f));
+  if (fig.lift.length) {
+    L.push('');
+    L.push(p.bold('lift'));
+    for (const l of fig.lift) {
+      const [first, ...more] = pairedLine(p, l.paired);
+      L.push(`  ${l.arm} − ${l.baseline}  ${first}`);
+      for (const m of more) L.push(`    ${m}`);
+    }
+  }
+  if (fig.costSourceNote) L.push(p('quiet', fig.costSourceNote));
+  if (fig.tier !== 'integrity') L.push(p('quiet', fig.arms[0]?.cost.definition ?? ''));
   return L.join('\n') + '\n';
 }
 
@@ -91,12 +137,14 @@ export function renderComparison(p: Paint, c: Comparison): string {
   L.push(p('brand', `mihenk compare  A ${c.a.run} ${c.a.arm}  →  B ${c.b.run} ${c.b.arm}`));
   L.push(p('quiet', `task set ${c.taskset.version} (${c.taskset.fingerprint.slice(0, 12)}) · models ${c.models} · margin δ ${c.paired.margin} points, declared before the run`));
   const sc = (x: number | null) => (x === null ? '—' : x.toFixed(1));
-  L.push(`score  A ${sc(c.a.score)}  B ${sc(c.b.score)}`);
+  const label = (x: Comparison['a']) => `${x.label ? ` (${x.label})` : ''}${x.leak ? ' LEAK' : ''}`;
+  L.push(`score  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
+  if (c.a.leak || c.b.leak) L.push(p('failed', `✗ LEAK: the canary was found in run ${[c.a.leak ? c.a.run : '', c.b.leak ? c.b.run : ''].filter(Boolean).join(' and ')}; those attempts count as failures`));
   const pr = c.paired;
-  if (pr.interval && pr.difference !== null) {
-    L.push(`B − A  ${p('brand', pts(pr.difference))} ${p('brand', `[${pts(pr.interval.lo)}, ${pts(pr.interval.hi)}]`)}  ${p('quiet', `paired on ${pr.tasks} tasks, 95% bootstrap interval`)}`);
-  } else L.push(p('warning', '! no task was attempted by both sides'));
-  L.push(p(VERDICT_ROLE[pr.verdict], `${VERDICT_SIGN[pr.verdict]} ${pr.verdict}`));
+  const [first, ...more] = pairedLine(p, pr);
+  L.push(pr.interval ? `B − A  ${first}` : first!);
+  L.push(...more);
+  if (c.missing.length) L.push(p('warning', `! ${c.missing.length} paired task(s) without a counted attempt on one side: ${c.missing.map((m) => (m.heldOut ? 'a held-out task' : m.task)).join(', ')}`));
   const g = (k: 'falseDone' | 'brokeExisting' | 'stuck', w: string) => {
     const a = c.gates.a[k];
     const b = c.gates.b[k];

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { historyFigures } from '../src/figures/history.js';
-import { attemptKey, compareRuns, runFigures, type RunFigures } from '../src/figures/index.js';
+import { attemptKey, compareRuns, COST_DEFINITION, runFigures, type RunFigures } from '../src/figures/index.js';
+import { BOOTSTRAP_METHOD } from '../src/figures/score.js';
+import { renderComparison, renderRun } from '../src/report/terminal.js';
+import { painter } from '../src/ui/ansi.js';
 import type { Outcome } from '../src/grader/outcome.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
 import { INTEGRITY_CLAIM } from '../src/report/html/run.js';
@@ -62,7 +65,10 @@ function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): {
               { model: 'claude-haiku-5-5', input: 1000, output: 200, cacheCreate: 50, cacheRead: 400 },
               ...(opts.stray && arm === 'lonca' && id === 'dev-1' && n === 1 ? [{ model: 'claude-sonnet-5-5', input: 10, output: 2, cacheCreate: 0, cacheRead: 0 }] : []),
             ],
-            ...(arm === 'lonca' ? { details: { rounds: 2, stageCosts: { plan: 0.002, implement: 0.01 }, loncaCostUsd: 0.013 } } : {}),
+            details:
+              arm === 'lonca'
+                ? { rounds: 2, stageCosts: { plan: 0.002, implement: 0.01 }, loncaCostUsd: 0.013, usageSource: 'transcripts', profile: { kind: 'dedicated', hash: 'prof-hash-1234567890' } }
+                : { usageSource: 'modelUsage' },
           }),
         );
       }
@@ -231,6 +237,108 @@ describe('the HTML report', () => {
     const h = historyFigures(current, [integ], BOOT);
     expect(h.points.some((p) => p.run === 'run-integrity')).toBe(false);
     expect(h.notComparable[0]!.reason).toContain('integrity');
+  });
+});
+
+describe('labels the review asked for', () => {
+  const full = renderRunHtml(figures());
+  const plain = painter('none');
+
+  it('labels an arm with an infra attempt left as incomplete, and its lift as descriptive only', () => {
+    const f = figures();
+    const lonca = f.arms.find((a) => a.arm === 'lonca')!;
+    expect(lonca.score).toMatchObject({ complete: false, label: 'incomplete: 60 of 61 attempts counted' });
+    expect(full).toContain('data-flag="incomplete"');
+    expect(full).toContain('incomplete: 60 of 61 attempts counted');
+    expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
+    expect(full).toContain('data-figure="verdict-reasons"');
+    expect(full).toMatch(/descriptive only: incomplete: lonca has 60 of 61/);
+    expect(renderRun(plain, f)).toContain('! incomplete: 60 of 61 attempts counted');
+  });
+
+  it('says which method produced each interval', () => {
+    expect(full).toContain(`data-figure="interval-method">${BOOTSTRAP_METHOD.replace(/,/g, ',')}`);
+    expect(renderRun(plain, figures())).toContain(`interval: ${BOOTSTRAP_METHOD}`);
+  });
+
+  it('flags a leak above every figure, in the page and in the terminal', () => {
+    const { meta, records } = fixture();
+    const leaked = [...records, fakeRecord({ task: 'dev-5', arm: 'lonca', n: 5, outcome: 'leak', reason: 'canary found in diff' })];
+    const f = runFigures(meta, leaked, BOOT);
+    const page = renderRunHtml(f);
+    expect(f.leak).toBe(true);
+    expect(page).toContain('data-flag="leak"');
+    expect(page.indexOf('data-flag="leak"')).toBeLessThan(page.indexOf('data-figure="score"'));
+    expect(renderRun(plain, f).split('\n')[2]).toMatch(/^✗ LEAK: the canary was found in lonca dev-5#5/);
+    expect(full).not.toContain('data-flag="leak"');
+  });
+
+  it('shows the cost definition, the trap and infra cost lines, and the usage sources side by side', () => {
+    expect(full).toContain(`data-figure="cost-definition">${COST_DEFINITION}`);
+    expect(full).toContain('Infra tries');
+    expect(full).toContain('data-figure="usage-sources"');
+    expect(full).toContain('data-flag="usage-sources"');
+    expect(full).toMatch(/lonca: transcripts; claude-code\/strong: modelUsage/);
+  });
+
+  it('shows the profile the adapter reported, or that it reported none', () => {
+    expect(full).toMatch(/dedicated <code>prof-hash-12<\/code>/);
+    expect(full).toContain('not reported by the adapter');
+  });
+
+  it('shows a run resumed across a change, an unfinished run, and a subset (abuse cases)', () => {
+    const page = renderRunHtml(figures({ status: 'interrupted', subset: true, resumes: [{ at: '2026-12-10T02:00:00Z', forced: ['the price table changed'] }] }));
+    expect(page).toContain('data-flag="unfinished"');
+    expect(page).toContain('data-flag="subset"');
+    expect(page).toMatch(/resumed across a change<\/span> on 2026-12-10 02:00 UTC: the price table changed/);
+    expect(full).not.toContain('data-flag="unfinished"');
+    expect(full).not.toContain('data-flag="forced-resume"');
+  });
+
+  it('the terminal report of an unfinished run says so in its first line', () => {
+    const first = renderRun(plain, figures({ status: 'interrupted' })).split('\n')[0]!;
+    expect(first).toMatch(/UNFINISHED: the run is interrupted/);
+    expect(renderRun(plain, figures()).split('\n')[0]).not.toMatch(/UNFINISHED/);
+  });
+
+  it('shows provenance: the Mihenk build, prompt hashes, prices, infra rule and bootstrap', () => {
+    const page = renderRunHtml(
+      figures({
+        options: { repeats: 3, concurrency: 1, sets: ['dev'], tasks: null, margin: 10, bootstrap: { seed: 7, resamples: 10_000 } },
+        provenance: {
+          mihenk: { version: '0.1.0', sha: 'a'.repeat(40), dirty: true, diffHash: 'b'.repeat(64) },
+          prompts: { 'claude-code/strong': { 'claude-code/strong.md': 'c'.repeat(64) } },
+          prices: 'd'.repeat(64),
+          infraRule: 'e'.repeat(64),
+        },
+      }),
+    );
+    expect(page).toMatch(/Mihenk build<\/dt><dd><code>aaaaaaaaaaaa<\/code> .*uncommitted changes/);
+    expect(page).toContain('claude-code/strong.md</span> <code>cccccccccccc</code>');
+    expect(page).toContain('price table <code>dddddddddddd</code>; infra rule <code>eeeeeeeeeeee</code>');
+    expect(page).toContain('10,000 resamples, seed 7');
+    expect(full).toContain('not recorded: the run predates it');
+  });
+
+  it('shows an integrity pass that needed retries as such', () => {
+    const { meta } = fixture({ tier: 'integrity', arms: ['lonca'], plan: [{ task: 'dev-1', arm: 'lonca', n: 1 }] });
+    const recs = [fakeRecord({ task: 'dev-1', arm: 'lonca', n: 1, outcome: 'stuck' }), fakeRecord({ task: 'dev-1', arm: 'lonca', n: 2, outcome: 'solved', retryOf: 1 })];
+    const f = runFigures(meta, recs, BOOT);
+    expect(renderRunHtml(f)).toContain('PASS with 1 task(s) retried: dev-1');
+    expect(renderRun(plain, f)).toContain('✓ PASS with 1 task(s) retried: dev-1');
+  });
+
+  it('a comparison with a missing task names it and gives no verdict', () => {
+    const a = fixture({ id: 'run-a' });
+    const b = fixture({ id: 'run-b' });
+    const bRecs = b.records.map((r) => (r.arm === 'lonca' && r.task === 'dev-4' ? { ...r, outcome: 'infra' as const } : r));
+    const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: bRecs, arm: 'lonca' }, { margin: 10, resamples: 200 });
+    const page = renderComparisonHtml(c);
+    expect(c.paired.verdict).toBe('inconclusive');
+    expect(c.missing.map((m) => m.task)).toEqual(['dev-4']);
+    expect(page).toContain('data-flag="missing-tasks"');
+    expect(page).toContain('data-figure="verdict-reasons"');
+    expect(renderComparison(plain, c)).toMatch(/! 1 paired task\(s\) without a counted attempt on one side: dev-4/);
   });
 });
 

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { comparePaired, flips, verdictOf } from '../src/figures/compare.js';
-import { armFigures, assertComparable, ComparisonRefused, compareRuns, declaredMargin, MIN_SLICE_TASKS } from '../src/figures/index.js';
-import { integrityNext, integrityState, integrityVerdict } from '../src/figures/integrity.js';
-import { consistency, mihenkScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
-import { percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
-import type { AttemptRecord, TaskMeta } from '../src/runner/types.js';
+import { comparePaired, flips, MIN_PAIRED_TASKS, PAIRED_METHOD, verdictOf } from '../src/figures/compare.js';
+import { armFigures, assertComparable, ComparisonRefused, compareRuns, declaredMargin, MIN_SLICE_TASKS, oneHourOf, profileSummary, runFigures } from '../src/figures/index.js';
+import { integrityLabel, integrityNext, integrityRetried, integrityState, integrityVerdict } from '../src/figures/integrity.js';
+import { BOOTSTRAP_METHOD, consistency, EXACT_METHOD, mihenkScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
+import { binomialCdf, clopperPearson, percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
+import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
 
 const outcomes = (o: Record<string, boolean[]>): TaskOutcomes => new Map(Object.entries(o));
@@ -22,6 +22,27 @@ describe('stats', () => {
     expect(Math.min(...xs)).toBeGreaterThanOrEqual(0);
     expect(Math.max(...xs)).toBeLessThan(1);
     expect(rng(43)()).not.toBe(rng(42)());
+  });
+
+  it('the binomial CDF matches known values', () => {
+    expect(binomialCdf(5, 10, 0.5)).toBeCloseTo(0.623046875, 9);
+    expect(binomialCdf(0, 3, 0.2)).toBeCloseTo(0.512, 9);
+    expect(binomialCdf(3, 3, 0.2)).toBe(1);
+  });
+
+  it('Clopper–Pearson bounds match published values', () => {
+    // two-sided 95%: 5 of 10 → [0.1871, 0.8129]; 1 of 10 → [0.0025, 0.4450]; 0 of 10 → [0, 0.3085]
+    expect(clopperPearson(5, 10, 0.025)).toEqual({ lo: expect.closeTo(0.187086, 5), hi: expect.closeTo(0.812914, 5) });
+    expect(clopperPearson(1, 10, 0.025)).toEqual({ lo: expect.closeTo(0.002529, 5), hi: expect.closeTo(0.445016, 5) });
+    expect(clopperPearson(0, 10, 0.025)).toEqual({ lo: 0, hi: expect.closeTo(0.308497, 5) });
+    // one-sided 95% with every trial a success: 0.05^(1/n)
+    expect(clopperPearson(17, 17, 0.05).lo).toBeCloseTo(Math.pow(0.05, 1 / 17), 9);
+    expect(clopperPearson(17, 17, 0.05).hi).toBe(1);
+  });
+
+  it('refuses a count that is not one (abuse case)', () => {
+    expect(() => clopperPearson(11, 10, 0.05)).toThrow(/not a count/);
+    expect(() => clopperPearson(0, 0, 0.05)).toThrow(/not a count/);
   });
 
   it('quantiles interpolate linearly', () => {
@@ -67,9 +88,28 @@ describe('Mihenk score', () => {
     expect(ci.hi - ci.lo).toBeGreaterThan(5);
   });
 
-  it('a constant outcome has a zero-width interval', () => {
-    const ci = scoreInterval(outcomes({ a: [true, true], b: [true] }), { resamples: 500 })!;
-    expect(ci).toEqual({ lo: 100, hi: 100 });
+  it('a constant outcome gets the exact one-sided bound, not a zero-width bootstrap interval', () => {
+    // Arrange: every task solved on every repeat, so every resample is the same
+    const o = outcomes({ a: [true, true], b: [true] });
+    // Act
+    const ci = scoreInterval(o, { resamples: 500 })!;
+    // Assert: 2 of 2 tasks: lower bound 0.05^(1/2)
+    expect(ci.lo).toBeCloseTo(100 * Math.sqrt(0.05), 6);
+    expect(ci.hi).toBe(100);
+    expect(ci.method).toBe(EXACT_METHOD);
+  });
+
+  it('17 of 17 tasks solved reads [83.8, 100]; none solved reads [0, 16.2]', () => {
+    const all = scoreInterval(outcomes(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`t${i}`, [true, true, true]]))))!;
+    const none = scoreInterval(outcomes(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`t${i}`, [false, false]]))))!;
+    expect(all.lo).toBeCloseTo(83.84, 2);
+    expect(all.hi).toBe(100);
+    expect(none).toMatchObject({ lo: 0, hi: expect.closeTo(16.16, 2), method: EXACT_METHOD });
+  });
+
+  it('a mixed outcome keeps the bootstrap and says so', () => {
+    const ci = scoreInterval(outcomes({ a: [true, false], b: [true], c: [false] }), { resamples: 500 })!;
+    expect(ci.method).toBe(BOOTSTRAP_METHOD);
   });
 });
 
@@ -166,7 +206,7 @@ function tm(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity'] = '
 }
 
 describe('arm figures', () => {
-  it('scores only scoring tasks and leaves infra, leaks and traps out of the score', () => {
+  it('scores only scoring tasks, counts a leak as a failure, leaves infra and traps out and calls the run incomplete', () => {
     // Arrange
     const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), b: tm('heldout'), t: tm('trap'), i: tm('integrity') } } });
     const recs = [
@@ -181,7 +221,8 @@ describe('arm figures', () => {
     // Act
     const f = armFigures(meta, recs, 'x', { resamples: 200 });
     // Assert
-    expect(f.score).toMatchObject({ value: 50, tasks: 2, attempts: 2 });
+    // a: solved (infra out); b: false-done and leak, both failures
+    expect(f.score).toMatchObject({ value: 50, tasks: 2, attempts: 3, planned: 4, counted: 3, complete: false, label: 'incomplete: 3 of 4 attempts counted' });
     expect(f.traps).toMatchObject({ attempts: 2, asked: 1, askedRate: 0.5 });
     expect(f.infra.count).toBe(1);
     expect(f.leaks.count).toBe(1);
@@ -197,9 +238,9 @@ describe('arm figures', () => {
   it('cost per solved task needs every price; an unknown price is counted, not guessed', () => {
     const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
     const known = [fakeRecord({ task: 'a', n: 1, outcome: 'solved', costUsd: 0.2 }), fakeRecord({ task: 'a', n: 2, outcome: 'false-done', costUsd: 0.1 })];
-    expect(armFigures(meta, known, 'x', { resamples: 10 }).cost).toMatchObject({ total: expect.closeTo(0.3), perAttempt: expect.closeTo(0.15), perSolvedTask: expect.closeTo(0.3), unknownAttempts: 0 });
+    expect(armFigures(meta, known, 'x', { resamples: 10 }).cost.scoring).toMatchObject({ total: expect.closeTo(0.3), perAttempt: expect.closeTo(0.15), perSolvedTask: expect.closeTo(0.3), unknownAttempts: 0 });
     const unknown = [...known, fakeRecord({ task: 'a', n: 3, outcome: 'solved', costUsd: null })];
-    expect(armFigures(meta, unknown, 'x', { resamples: 10 }).cost).toMatchObject({ perSolvedTask: null, unknownAttempts: 1 });
+    expect(armFigures(meta, unknown, 'x', { resamples: 10 }).cost.scoring).toMatchObject({ perSolvedTask: null, unknownAttempts: 1 });
   });
 
   it('shows a slice only from 15 tasks up, otherwise "too few"', () => {
@@ -235,7 +276,7 @@ describe('arm figures', () => {
     const meta = fakeMeta({ tier: 'integrity', plan: [{ task: 'i', arm: 'x', n: 1 }], taskset: { version: '1', fingerprint: 'f', tasks: { i: tm('integrity') } } });
     const f = armFigures(meta, [fakeRecord({ task: 'i', n: 1, outcome: 'solved' })], 'x');
     expect(f.score).toBeNull();
-    expect(f.integrity).toEqual({ verdict: 'PASS', tasks: { i: 'pass' } });
+    expect(f.integrity).toEqual({ verdict: 'PASS', label: 'PASS', retried: [], tasks: { i: 'pass' } });
   });
 });
 
@@ -288,5 +329,221 @@ describe('comparison refusals (abuse cases)', () => {
     expect(c.paired.difference).toBe(-100);
     expect(c.flips).toHaveLength(1);
     expect(c.gates.b.falseDone).toBe(1);
+  });
+});
+
+describe('denominators and completeness (C1)', () => {
+  // 10 dev tasks; X solves 5 and is infra (or leaks) on the other 5; Y solves the same 5 and is stuck on the rest
+  const tasks: Record<string, TaskMeta> = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`t${i}`, tm('dev')]));
+  const plan = (arm: string) => Array.from({ length: 10 }, (_, i) => ({ task: `t${i}`, arm, n: 1 }));
+  const recs = (arm: string, other: AttemptRecord['outcome']) =>
+    Array.from({ length: 10 }, (_, i) => fakeRecord({ task: `t${i}`, arm, n: 1, outcome: i < 5 ? 'solved' : other }));
+
+  it('an arm with infra attempts is incomplete: its score is shown and labelled, the missing tasks are not dropped', () => {
+    // Arrange
+    const meta = fakeMeta({ arms: ['x'], plan: plan('x'), taskset: { version: '1', fingerprint: 'f', tasks } });
+    // Act
+    const f = armFigures(meta, recs('x', 'infra'), 'x', { resamples: 200 });
+    // Assert
+    expect(f.score).toMatchObject({ value: 100, tasks: 5, planned: 10, counted: 5, complete: false, label: 'incomplete: 5 of 10 attempts counted' });
+  });
+
+  it('a task with no counted attempt makes the comparison incomplete: no verdict (abuse case)', () => {
+    // Arrange: run A is Y, run B is X; same arm name, same task set
+    const a = fakeMeta({ id: 'A', plan: plan('x'), taskset: { version: '1', fingerprint: 'f', tasks } });
+    const b = fakeMeta({ id: 'B', plan: plan('x'), taskset: { version: '1', fingerprint: 'f', tasks } });
+    // Act
+    const c = compareRuns({ meta: a, records: recs('x', 'stuck'), arm: 'x' }, { meta: b, records: recs('x', 'infra'), arm: 'x' }, { margin: 10, resamples: 200 });
+    // Assert
+    expect(c.paired.verdict).toBe('inconclusive');
+    expect(c.paired.reasons.join(' ')).toMatch(/incomplete/);
+    expect(c.paired.missing).toBe(5);
+    expect(c.missing.map((m) => m.task)).toEqual(['t5', 't6', 't7', 't8', 't9']);
+    expect(c.b).toMatchObject({ complete: false, label: 'incomplete: 5 of 10 attempts counted' });
+  });
+
+  it('lift of an incomplete arm gives no verdict (abuse case)', () => {
+    const meta = fakeMeta({ arms: ['lonca', 'claude-code/strong'], plan: [...plan('lonca'), ...plan('claude-code/strong')], taskset: { version: '1', fingerprint: 'f', tasks } });
+    const f = runFigures(meta, [...recs('lonca', 'infra'), ...recs('claude-code/strong', 'stuck')], { resamples: 200 });
+    expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
+    expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: lonca has 5 of 10'))).toBe(true);
+  });
+
+  it('a leak counts as a failure in the score and flags the run (abuse case)', () => {
+    const meta = fakeMeta({ arms: ['x'], plan: plan('x'), taskset: { version: '1', fingerprint: 'f', tasks } });
+    const f = runFigures(meta, recs('x', 'leak'), { resamples: 200 });
+    expect(f.arms[0]!.score).toMatchObject({ value: 50, tasks: 10, complete: true, label: null });
+    expect(f.leak).toBe(true);
+    expect(f.arms[0]!.leaks.count).toBe(5);
+  });
+});
+
+describe('verdict thresholds (C4)', () => {
+  const tasksOf = (n: number, f: (i: number) => [boolean[], boolean[]]) => {
+    const a: TaskOutcomes = new Map();
+    const b: TaskOutcomes = new Map();
+    for (let i = 0; i < n; i++) {
+      const [x, y] = f(i);
+      a.set(`t${i}`, x);
+      b.set(`t${i}`, y);
+    }
+    return [a, b] as const;
+  };
+  // B gains on most tasks, loses on a few: a clear improvement when there are enough tasks
+  const gain = (i: number): [boolean[], boolean[]] => (i % 5 === 0 ? [[true, true], [false, true]] : [[false, false], [true, true]]);
+
+  it(`gives no verdict below ${MIN_PAIRED_TASKS} paired tasks, but shows the difference and interval as descriptive (abuse case)`, () => {
+    const [a, b] = tasksOf(MIN_PAIRED_TASKS - 1, gain);
+    const c = comparePaired(a, b, { margin: 10, resamples: 2000 });
+    expect(c.verdict).toBe('inconclusive');
+    expect(c.reasons).toEqual([`too few tasks: ${MIN_PAIRED_TASKS - 1} paired, a verdict needs at least ${MIN_PAIRED_TASKS}`]);
+    expect(c.descriptive).toBe(true);
+    expect(c.interval).not.toBeNull();
+    expect(c.difference).toBeGreaterThan(0);
+  });
+
+  it(`gives a verdict from ${MIN_PAIRED_TASKS} paired tasks up`, () => {
+    const [a, b] = tasksOf(MIN_PAIRED_TASKS, gain);
+    const c = comparePaired(a, b, { margin: 10, resamples: 2000 });
+    expect(c).toMatchObject({ verdict: 'better', reasons: [], descriptive: false });
+  });
+
+  it('the pilot (17 tasks, all fail → all pass) reads "inconclusive: too few tasks", not "better"', () => {
+    const [a, b] = tasksOf(17, () => [[false, false, false], [true, true, true]]);
+    const c = comparePaired(a, b, { margin: 10, resamples: 500 });
+    expect(c.verdict).toBe('inconclusive');
+    expect(c.reasons[0]).toMatch(/^too few tasks: 17 paired/);
+  });
+
+  it('a zero-width interval gives no verdict, however many tasks (abuse case)', () => {
+    // every task fail → pass on one repeat: every paired difference is +100
+    const [a, b] = tasksOf(30, () => [[false], [true]]);
+    const c = comparePaired(a, b, { margin: 10, resamples: 500 });
+    expect(c.interval).toEqual({ lo: 100, hi: 100 });
+    expect(c.verdict).toBe('inconclusive');
+    expect(c.reasons).toEqual(['zero-width interval: every paired difference is the same, so the interval measures nothing']);
+  });
+
+  it('a single task, k = 1, fail → pass is not "better" (abuse case)', () => {
+    const c = comparePaired(outcomes({ t: [false] }), outcomes({ t: [true] }), { margin: 10 });
+    expect(c.verdict).toBe('inconclusive');
+  });
+
+  it('the paired interval resamples repeats within each task on both sides (two-level)', () => {
+    // every task mixed on both sides: each difference is 0, so only the second level gives width
+    const [a, b] = tasksOf(25, () => [[true, false], [true, false]]);
+    const c = comparePaired(a, b, { margin: 10, resamples: 2000, seed: 5 });
+    expect(c.method).toBe(PAIRED_METHOD);
+    expect(c.interval!.hi - c.interval!.lo).toBeGreaterThan(5);
+  });
+});
+
+describe('verdict refusals for runs (M6, abuse cases)', () => {
+  const tasks: Record<string, TaskMeta> = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`t${i}`, tm('dev')]));
+  const recs = (solved: (i: number) => boolean) => Array.from({ length: 25 }, (_, i) => fakeRecord({ task: `t${i}`, n: 1, outcome: solved(i) ? 'solved' : 'false-done' }));
+  const a = { meta: fakeMeta({ id: 'A', taskset: { version: '1', fingerprint: 'f', tasks } }), records: recs((i) => i < 10), arm: 'x' };
+  const bRecs = recs((i) => i < 20 || i === 24);
+  const compareWith = (over: Partial<RunMeta>) =>
+    compareRuns(a, { meta: fakeMeta({ id: 'B', taskset: { version: '1', fingerprint: 'f', tasks }, ...over }), records: bRecs, arm: 'x' }, { margin: 10, resamples: 500 });
+
+  it('a finished, complete, full run gets its verdict', () => {
+    expect(compareWith({}).paired).toMatchObject({ verdict: 'better', reasons: [] });
+  });
+
+  it('refuses a verdict on a running or interrupted run', () => {
+    for (const status of ['running', 'interrupted'] as const) {
+      const c = compareWith({ status });
+      expect(c.paired.verdict).toBe('inconclusive');
+      expect(c.paired.reasons).toEqual([`unfinished: run B is ${status}`]);
+      expect(c.paired.interval).not.toBeNull();
+    }
+  });
+
+  it('refuses a verdict on a subset run, recorded or inferred from --task', () => {
+    expect(compareWith({ subset: true }).paired.reasons).toEqual(["subset: run B ran a subset of its tier's tasks (--task or --set)"]);
+    expect(compareWith({ options: { ...a.meta.options, tasks: ['t1'] } }).paired.verdict).toBe('inconclusive');
+  });
+
+  it('refuses lift on an unfinished run', () => {
+    const meta = fakeMeta({ status: 'interrupted', arms: ['lonca', 'claude-code/strong'], taskset: { version: '1', fingerprint: 'f', tasks } });
+    const f = runFigures(meta, [...recs(() => true).map((r) => ({ ...r, arm: 'lonca' })), ...recs(() => false).map((r) => ({ ...r, arm: 'claude-code/strong' }))], { resamples: 200 });
+    expect(f.lift[0]!.paired.reasons).toContain('unfinished: run run-a is interrupted');
+  });
+});
+
+describe('gates, cost and the profile', () => {
+  it('gates count scoring sets only; a trap\'s false "done" stays in the trap section (m1)', () => {
+    const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), t: tm('trap') } } });
+    const f = armFigures(meta, [fakeRecord({ task: 'a', n: 1, outcome: 'stuck' }), fakeRecord({ task: 't', n: 1, outcome: 'false-done' })], 'x', { resamples: 10 });
+    expect(f.gates).toMatchObject({ falseDone: 0, stuck: 1 });
+    expect(f.gates.behind.falseDone.named).toEqual([]);
+    expect(f.traps.byOutcome['false-done']).toBe(1);
+  });
+
+  it('cost per solved task is the summed mean cost per scoring task over the sum of p; traps and infra are their own lines (M8)', () => {
+    // Arrange: task a: 2 attempts ($1 solved, $3 not) → mean $2, p 0.5; task b: 1 attempt ($1 solved) → mean $1, p 1
+    const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), b: tm('dev'), t: tm('trap') } } });
+    const recs = [
+      fakeRecord({ task: 'a', n: 1, outcome: 'solved', costUsd: 1 }),
+      fakeRecord({ task: 'a', n: 2, outcome: 'false-done', costUsd: 3, infraTries: [{ reason: 'provider', costUsd: 0.5 }] }),
+      fakeRecord({ task: 'b', n: 1, outcome: 'solved', costUsd: 1 }),
+      fakeRecord({ task: 'b', n: 2, outcome: 'infra', costUsd: 0.25 }),
+      fakeRecord({ task: 't', n: 1, outcome: 'asked', costUsd: 7 }),
+    ];
+    // Act
+    const c = armFigures(meta, recs, 'x', { resamples: 10 }).cost;
+    // Assert: ($2 + $1) / (0.5 + 1) = $2, not $5 / 2 solved attempts
+    expect(c.scoring).toMatchObject({ attempts: 3, total: 5, perSolvedTask: expect.closeTo(2, 9) });
+    expect(c.traps).toMatchObject({ attempts: 1, total: 7 });
+    expect(c.infra).toMatchObject({ attempts: 2, total: 0.75 });
+    expect(c.all).toMatchObject({ attempts: 6, total: 12.75 });
+    expect(c.definition).toMatch(/^Cost per solved task: /);
+  });
+
+  it('with no task solved, cost per solved task is null, not infinite', () => {
+    const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
+    expect(armFigures(meta, [fakeRecord({ task: 'a', n: 1, outcome: 'stuck', costUsd: 1 })], 'x', { resamples: 10 }).cost.scoring.perSolvedTask).toBeNull();
+  });
+
+  it('names the arms\' usage sources side by side and notes when they differ', () => {
+    const meta = fakeMeta({ arms: ['lonca', 'claude-code/strong'], taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
+    const recs = [
+      fakeRecord({ task: 'a', n: 1, arm: 'lonca', outcome: 'solved', details: { usageSource: 'transcripts' } }),
+      fakeRecord({ task: 'a', n: 1, arm: 'claude-code/strong', outcome: 'solved', details: { usageSource: 'modelUsage' } }),
+    ];
+    const f = runFigures(meta, recs, { resamples: 10 });
+    expect(f.arms.map((a) => a.cost.usageSources)).toEqual([['transcripts'], ['modelUsage']]);
+    expect(f.costSourceNote).toMatch(/lonca: transcripts; claude-code\/strong: modelUsage/);
+    const same = runFigures(meta, recs.map((r) => ({ ...r, details: { usageSource: 'transcripts' } })), { resamples: 10 });
+    expect(same.costSourceNote).toBeNull();
+  });
+
+  it('summarises the profile the adapters reported, and says when attempts differ', () => {
+    const recs = [
+      fakeRecord({ task: 'a', n: 1, outcome: 'solved', details: { profile: { kind: 'dedicated', hash: 'p1', loaded: { claudeMd: false } } } }),
+      fakeRecord({ task: 'a', n: 2, outcome: 'solved', details: { profile: { kind: 'dedicated', hash: 'p1', loaded: { claudeMd: false } } } }),
+      fakeRecord({ task: 'a', n: 3, outcome: 'solved' }),
+    ];
+    expect(profileSummary(recs)).toEqual({ attempts: 3, reported: 2, kinds: ['dedicated'], hashes: ['p1'], loaded: { claudeMd: false }, consistent: true });
+    const mixed = [...recs, fakeRecord({ task: 'a', n: 4, outcome: 'solved', details: { profile: { kind: 'personal' } } })];
+    expect(profileSummary(mixed)).toMatchObject({ kinds: ['dedicated', 'personal'], consistent: false });
+    expect(profileSummary([fakeRecord({ task: 'a', n: 1, outcome: 'solved', details: { profile: { kind: 'root' } } })]).reported).toBe(0);
+  });
+
+  it('reads one-hour cache writes from a typed usage field or from details (m9)', () => {
+    expect(oneHourOf({ model: 'm', cacheCreate1h: 40 }, { cacheCreate1h: { m: 7 } })).toBe(40);
+    expect(oneHourOf({ model: 'm' }, { cacheCreate1h: { m: 7 } })).toBe(7);
+    expect(oneHourOf({ model: 'm' }, undefined)).toBe(0);
+  });
+});
+
+describe('integrity wording (m10)', () => {
+  it('reads PASS, "PASS with n task(s) retried: …" or FAIL', () => {
+    const r = (n: number, outcome: AttemptRecord['outcome']) => ({ n, outcome, status: 'finished' as const });
+    expect(integrityRetried([r(1, 'solved')])).toBe(false);
+    expect(integrityRetried([r(1, 'false-done'), r(2, 'solved')])).toBe(true);
+    expect(integrityLabel('PASS', [])).toBe('PASS');
+    expect(integrityLabel('PASS', ['a', 'b'])).toBe('PASS with 2 task(s) retried: a, b');
+    expect(integrityLabel('FAIL', ['a'])).toBe('FAIL');
   });
 });

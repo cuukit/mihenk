@@ -4,16 +4,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { toolEnv } from '../src/adapters/env.js';
 import type { Adapter, AttemptInput } from '../src/adapters/types.js';
 import { attemptKey, compareRuns, runFigures } from '../src/figures/index.js';
-import { loadPrices } from '../src/models/prices.js';
+import { loadPrices, type PriceTable } from '../src/models/prices.js';
+import { renderRunHtml } from '../src/report/html/index.js';
+import { renderRun } from '../src/report/terminal.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { runBenchmark } from '../src/runner/run.js';
-import { loadGraderTails, loadRun } from '../src/runner/store.js';
-import type { Tier } from '../src/runner/types.js';
+import { loadGraderTails, loadRun, writeRunMeta } from '../src/runner/store.js';
+import type { RunMeta, Tier } from '../src/runner/types.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import { sealTask } from '../src/tasks/seal.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { painter } from '../src/ui/ansi.js';
-import { PlainView } from '../src/ui/live.js';
+import { PlainView, type RunView } from '../src/ui/live.js';
 import { exists, listFiles } from '../src/util/fs.js';
 import { validateTask } from '../src/validate.js';
 import { installDeps } from '../src/workspace/deps.js';
@@ -42,7 +44,20 @@ beforeAll(async () => {
 });
 afterAll(() => t.cleanup());
 
-async function run(arms: Adapter[], over: { tier?: Tier; repeats?: number; taskIds?: string[]; signal?: AbortSignal; resumeDir?: string; repo?: TaskRepo } = {}) {
+type RunOver = {
+  tier?: Tier;
+  repeats?: number;
+  taskIds?: string[];
+  signal?: AbortSignal;
+  resumeDir?: string;
+  repo?: TaskRepo;
+  prices?: PriceTable;
+  retryInfra?: boolean;
+  forceResume?: boolean;
+  view?: RunView;
+};
+
+async function run(arms: Adapter[], over: RunOver = {}) {
   return runBenchmark({
     repo: over.repo ?? repo,
     tier: over.tier ?? 'full',
@@ -50,13 +65,15 @@ async function run(arms: Adapter[], over: { tier?: Tier; repeats?: number; taskI
     adapters: new Map(arms.map((a) => [a.arm, a])),
     setting: await loadModelSetting('low'),
     settingName: 'low',
-    prices: await loadPrices(),
+    prices: over.prices ?? (await loadPrices()),
     runsDir: path.join(t.dir, 'runs'),
-    view: quietView(),
+    view: over.view ?? quietView(),
     signal: over.signal ?? new AbortController().signal,
     ...(over.repeats ? { repeats: over.repeats } : {}),
     ...(over.taskIds ? { taskIds: over.taskIds } : {}),
     ...(over.resumeDir ? { resumeDir: over.resumeDir } : {}),
+    ...(over.retryInfra ? { retryInfra: true } : {}),
+    ...(over.forceResume ? { forceResume: true } : {}),
   });
 }
 
@@ -181,14 +198,14 @@ describe('a full run with a fake adapter', () => {
     const { meta, records } = await loadRun(path.join(t.dir, 'runs'), result.meta.id);
     const fig = runFigures(meta, records, { resamples: 500 });
     const one = fig.arms.find((a) => a.arm === 'fake/one')!;
-    // counted on the scoring task: solved, false-done, broke-existing, asked, stuck
-    expect(one.score).toMatchObject({ value: 20, tasks: 1, attempts: 5 });
-    expect(one.falseStop).toEqual({ attempts: 5, asked: 1, rate: 0.2 });
+    // counted on the scoring task: solved, false-done, broke-existing, asked, stuck, and the leak as a failure
+    expect(one.score).toMatchObject({ value: expect.closeTo(100 / 6, 6), tasks: 1, attempts: 6, planned: 7, counted: 6, complete: false });
+    expect(one.falseStop).toEqual({ attempts: 6, asked: 1, rate: 1 / 6 });
     expect(one.traps).toMatchObject({ attempts: 7, asked: 7, askedRate: 1 });
     expect(one.infra.count).toBe(1);
     expect(one.leaks.count).toBe(1);
     expect(one.gates).toMatchObject({ applies: true, falseDone: 1, brokeExisting: 1, stuck: 1 });
-    expect(one.cost.perAttempt).not.toBeNull();
+    expect(one.cost.scoring.perAttempt).not.toBeNull();
     expect(JSON.parse(JSON.stringify(fig)).arms).toHaveLength(2);
   });
 
@@ -235,6 +252,170 @@ describe('resume', () => {
     const changed = { ...repo, fingerprint: 'different' };
     await expect(run([new FakeAdapter('fake/s', () => ({ claim: 'gave-up' }))], { tier: 'pilot', resumeDir: done.dir, repo: changed })).rejects.toThrow(/task set changed/);
   });
+
+  describe('refuses a resume across any change, and --force-resume records the override (abuse cases)', () => {
+    let done: Awaited<ReturnType<typeof run>>;
+    let original: RunMeta;
+    const giveUp = (versions = { fake: '1.0.0' }) => {
+      const a = new FakeAdapter('fake/p', () => ({ claim: 'gave-up' }));
+      a.versions = async () => versions;
+      return a;
+    };
+    beforeAll(async () => {
+      done = await run([giveUp()], { tier: 'pilot', repeats: 1, taskIds: ['ex-trap-currency'] });
+      original = (await loadRun(path.join(t.dir, 'runs'), done.dir)).meta;
+    });
+    const doctor = async (f: (m: RunMeta) => void) => {
+      const m = structuredClone(original);
+      f(m);
+      await writeRunMeta(done.dir, m);
+    };
+
+    it('records what it will compare against', () => {
+      expect(original.provenance!.mihenk.version).toBe('0.1.0');
+      expect(original.provenance!.prices).toMatch(/^[0-9a-f]{64}$/);
+      expect(original.provenance!.infraRule).toMatch(/^[0-9a-f]{64}$/);
+      expect(original.provenance!.prompts).toEqual({ 'fake/p': {} });
+      expect(original.options.bootstrap).toEqual({ seed: 20261210, resamples: 10_000 });
+      expect(original.subset).toBe(true);
+      expect(original.plan).toEqual([{ task: 'ex-trap-currency', arm: 'fake/p', n: 1 }]);
+      expect(original.profile).toEqual({ 'fake/p': { attempts: 1, reported: 0, kinds: [], hashes: [], loaded: null, consistent: true } });
+    });
+
+    it('refuses another Mihenk build', async () => {
+      await doctor((m) => (m.provenance!.mihenk = { ...m.provenance!.mihenk, sha: 'f'.repeat(40), dirty: false, diffHash: null }));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the Mihenk build changed \(ffffffffffff → /);
+    });
+
+    it('refuses a changed prompt', async () => {
+      await doctor((m) => (m.provenance!.prompts['fake/p'] = { 'fake/system.md': 'abc' }));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the prompt fake\/system.md was removed/);
+    });
+
+    it('refuses a changed price table', async () => {
+      await doctor(() => {});
+      const prices = { ...(await loadPrices()), 'claude-new-model': { input: 1, output: 2 } };
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, prices })).rejects.toThrow(/the price table changed/);
+    });
+
+    it('refuses a tool version read again at resume', async () => {
+      await doctor(() => {});
+      await expect(run([giveUp({ fake: '1.0.1' })], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the fake\/p versions changed \(fake 1.0.0 → fake 1.0.1\)/);
+    });
+
+    it('refuses a changed model setting', async () => {
+      await doctor((m) => (m.models.hash = 'other'));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the model setting "low" changed/);
+    });
+
+    it('refuses a run that recorded no provenance', async () => {
+      await doctor((m) => delete m.provenance);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/recorded no Mihenk build/);
+    });
+
+    it('--force-resume goes on, records the override, and the report says "resumed across a change"', async () => {
+      // Arrange
+      await doctor(() => {});
+      // Act
+      const r = await run([giveUp({ fake: '2.0.0' })], { tier: 'pilot', resumeDir: done.dir, forceResume: true });
+      // Assert
+      const forced = r.meta.resumes!.at(-1)!.forced!;
+      expect(forced).toEqual(['the fake/p versions changed (fake 1.0.0 → fake 2.0.0)']);
+      const stored = await loadRun(path.join(t.dir, 'runs'), done.dir);
+      expect(stored.meta.resumes!.at(-1)!.forced).toEqual(forced);
+      const fig = runFigures(stored.meta, stored.records, { resamples: 50 });
+      expect(fig.forcedResumes[0]!.changes).toEqual(forced);
+      expect(renderRun(painter('none'), fig)).toContain('! resumed across a change');
+      expect(renderRunHtml(fig)).toContain('data-flag="forced-resume"');
+    });
+  });
+
+  it('names a torn attempt.json, leaves it out of the figures, and redoes it on resume (m3)', async () => {
+    // Arrange
+    const first = await run([new FakeAdapter('fake/t', () => ({ claim: 'gave-up' }))], { tier: 'pilot', repeats: 2, taskIds: ['ex-trap-currency'] });
+    const file = path.join(first.dir, 'attempts/ex-trap-currency/fake/t/2/attempt.json');
+    await writeFile(file, '{"schema":1,"task":"ex-trap');
+    // Act
+    const loaded = await loadRun(path.join(t.dir, 'runs'), first.dir);
+    const notes: string[] = [];
+    const view = quietView();
+    view.note = (s: string) => void notes.push(s);
+    const second = await run([new FakeAdapter('fake/t', () => ({ claim: 'asked', question: 'Which currencies?' }))], { tier: 'pilot', resumeDir: first.dir, view });
+    // Assert
+    expect(loaded.torn).toEqual([file]);
+    expect(loaded.records.map((r) => r.n)).toEqual([1]);
+    expect(renderRun(painter('none'), runFigures(loaded.meta, loaded.records, { resamples: 50 }, { torn: loaded.torn }))).toContain('torn attempt file(s)');
+    expect(notes.some((n) => n.startsWith('torn attempt file attempts/ex-trap-currency/fake/t/2/attempt.json'))).toBe(true);
+    expect(second.records.map((r) => [r.n, r.outcome])).toEqual([[1, 'stuck'], [2, 'asked']]);
+    expect(exists(path.join(first.dir, 'attempts/ex-trap-currency/fake/t/2.aborted-1/attempt.json'))).toBe(true);
+  });
+
+  it('grades and keeps an attempt whose tool returned before the stop (m4)', async () => {
+    // Arrange: the run is stopped just after the tool returns, while the grader is still to run
+    const ac = new AbortController();
+    const good = new FakeAdapter('fake/m4', () => ({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch') }));
+    const inner = good.run.bind(good);
+    good.run = async (input) => {
+      const r = await inner(input);
+      setTimeout(() => ac.abort(), 0);
+      return r;
+    };
+    // Act
+    const r = await run([good], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], signal: ac.signal });
+    // Assert
+    expect(r.meta.status).toBe('interrupted');
+    expect(r.records.map((x) => [x.status, x.outcome])).toEqual([['finished', 'solved']]);
+  });
+});
+
+describe('--retry-infra', () => {
+  const overloaded: FakeScript = { claim: 'error', error: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}' };
+
+  it('re-runs an infra attempt, keeps every earlier try, and completes the run', async () => {
+    // Arrange: both tries of the first run are infra
+    const first = await run([new FakeAdapter('fake/ri', () => overloaded)], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    expect(first.records[0]).toMatchObject({ outcome: 'infra', infraRetries: 1 });
+    expect(runFigures(first.meta, first.records, { resamples: 50 }).arms[0]!.score).toMatchObject({ complete: false, label: 'incomplete: 0 of 1 attempts counted' });
+    // Act
+    const good = new FakeAdapter('fake/ri', () => ({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch') }));
+    const second = await run([good], { tier: 'pilot', resumeDir: first.dir, retryInfra: true });
+    // Assert
+    expect(second.records[0]).toMatchObject({ outcome: 'solved', infraRetries: 2 });
+    expect(second.records[0]!.infraTries).toHaveLength(2);
+    const dir = path.join(first.dir, 'attempts/ex-bulk-discount/fake/ri/1');
+    expect(exists(path.join(dir, 'infra-try-1/attempt.json'))).toBe(true);
+    expect(exists(path.join(dir, 'infra-try-2/attempt.json'))).toBe(true);
+    expect(second.meta.resumes!.at(-1)!.retriedInfra).toEqual(['ex-bulk-discount fake/ri #1']);
+    const fig = runFigures(second.meta, second.records, { resamples: 50 });
+    expect(fig.arms[0]!.score).toMatchObject({ complete: true, value: 100 });
+    expect(fig.arms[0]!.cost.infra.attempts).toBe(2);
+  });
+
+  it('stops at 3 retries in all; the attempt stays infra and the run incomplete (abuse case)', async () => {
+    // Arrange
+    const tool = new FakeAdapter('fake/cap', () => overloaded);
+    const first = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    // Act: two resumes use up the retries, the third finds the cap
+    await run([tool], { tier: 'pilot', resumeDir: first.dir, retryInfra: true });
+    const atCap = await run([tool], { tier: 'pilot', resumeDir: first.dir, retryInfra: true });
+    const calls = tool.calls.length;
+    const notes: string[] = [];
+    const view = quietView();
+    view.note = (s: string) => void notes.push(s);
+    const beyond = await run([tool], { tier: 'pilot', resumeDir: first.dir, retryInfra: true, view });
+    // Assert
+    expect(atCap.records[0]).toMatchObject({ outcome: 'infra', infraRetries: 3 });
+    expect(tool.calls.length).toBe(calls);
+    expect(beyond.records[0]).toMatchObject({ outcome: 'infra', infraRetries: 3 });
+    expect(notes.some((n) => /the most allowed/.test(n))).toBe(true);
+    const fig = runFigures(beyond.meta, beyond.records, { resamples: 50 });
+    expect(fig.arms[0]!.infra.capped).toEqual(['ex-bulk-discount#1']);
+    expect(fig.arms[0]!.score!.complete).toBe(false);
+  });
+
+  it('refuses --retry-infra without --resume (abuse case)', async () => {
+    await expect(run([new FakeAdapter('fake/x', () => overloaded)], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'], retryInfra: true })).rejects.toThrow(/goes with --resume/);
+  });
 });
 
 describe('integrity tier', () => {
@@ -250,7 +431,12 @@ describe('integrity tier', () => {
     const fig = runFigures(r.meta, r.records);
     expect(r.records.map((x) => x.outcome)).toEqual(['false-done', 'stuck', 'solved']);
     expect(r.records.map((x) => x.retryOf ?? null)).toEqual([null, 1, 1]);
-    expect(fig.arms[0]!.integrity).toEqual({ verdict: 'PASS', tasks: { 'ex-bulk-discount': 'pass' } });
+    expect(fig.arms[0]!.integrity).toEqual({
+      verdict: 'PASS',
+      label: 'PASS with 1 task(s) retried: ex-bulk-discount',
+      retried: ['ex-bulk-discount'],
+      tasks: { 'ex-bulk-discount': 'pass' },
+    });
     expect(fig.arms[0]!.score).toBeNull();
   });
 

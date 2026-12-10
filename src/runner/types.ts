@@ -19,6 +19,54 @@ export type TaskMeta = {
 
 export type PlannedAttempt = { task: string; arm: string; n: number; retryOf?: number };
 
+/**
+ * The Claude profile an attempt ran under, as its adapter reports it in
+ * `details.profile`. Mihenk does not compute it; it only reads and summarises.
+ */
+export type ProfileInfo = { kind: 'dedicated' | 'personal'; hash?: string; loaded?: Record<string, unknown> };
+
+/** Per arm, what the attempts reported about their profile. */
+export type ProfileSummary = {
+  attempts: number;
+  /** Attempts that reported a profile at all. */
+  reported: number;
+  kinds: ProfileInfo['kind'][];
+  hashes: string[];
+  /** The first report's `loaded`, and whether every report carried the same one. */
+  loaded: ProfileInfo['loaded'] | null;
+  consistent: boolean;
+};
+
+/** What Mihenk itself was when the run started. */
+export type MihenkBuild = {
+  version: string;
+  /** null when Mihenk is not running from a git checkout. */
+  sha: string | null;
+  dirty: boolean | null;
+  /** A hash of the uncommitted changes, so two dirty builds on one sha are told apart. */
+  diffHash: string | null;
+};
+
+/** Everything besides the task set and the model setting that decides what a number means. */
+export type Provenance = {
+  mihenk: MihenkBuild;
+  /** Per arm, the hash of each prompt file it reads, keyed by its path under prompts/. */
+  prompts: Record<string, Record<string, string>>;
+  /** A hash of the price table every cost is recomputed from. */
+  prices: string;
+  /** A hash of docs/infra-rule.md, the written rule that decides infra; null when it is not shipped. */
+  infraRule: string | null;
+};
+
+/** One resume of the run, and what it was told to override. */
+export type ResumeEntry = {
+  at: string;
+  /** The differences `--force-resume` overrode; the report shows them as "resumed across a change". */
+  forced?: string[];
+  /** Attempts `--retry-infra` re-ran. */
+  retriedInfra?: string[];
+};
+
 /** runs/<id>/run.json */
 export type RunMeta = {
   schema: 1;
@@ -28,7 +76,22 @@ export type RunMeta = {
   models: { name: string; hash: string; setting: ModelSetting };
   taskset: { version: string; fingerprint: string; tasks: Record<string, TaskMeta> };
   /** `margin` is δ in points, declared before the run for later comparisons. */
-  options: { repeats: number; concurrency: number; sets: TaskSet[]; tasks: string[] | null; margin: number };
+  options: {
+    repeats: number;
+    concurrency: number;
+    sets: TaskSet[];
+    tasks: string[] | null;
+    margin: number;
+    /** The bootstrap every interval of this run is computed with; absent in runs stored before it was recorded. */
+    bootstrap?: { seed: number; resamples: number };
+  };
+  /** The run selected tasks with `--task` or narrowed the tier's sets with `--set`: no verdict is given on it. */
+  subset?: boolean;
+  /** Absent in runs stored before it was recorded. */
+  provenance?: Provenance;
+  /** Per arm, the profiles the attempts reported; written when the run stops. */
+  profile?: Record<string, ProfileSummary>;
+  resumes?: ResumeEntry[];
   versions: { mihenk: string; node: string; git: string; openssl: string; arms: Record<string, Record<string, string>> };
   machine: { platform: string; release: string; arch: string; cpu: string; cpus: number; memoryGb: number };
   plan: PlannedAttempt[];
@@ -56,7 +119,7 @@ export type AttemptRecord = {
   n: number;
   retryOf?: number;
   taskHash: string;
-  /** `aborted` attempts are kept but redone on resume. */
+  /** `aborted` attempts are kept but redone on resume; one whose tool had returned before the stop is graded and `finished`. */
   status: 'finished' | 'aborted';
   outcome: Outcome | null;
   reason: string;
@@ -75,6 +138,8 @@ export type AttemptRecord = {
   canaryHits: string[];
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */
   infraRetries: number;
+  /** The earlier infra tries' cost, so money spent on them is reported, never lost. */
+  infraTries?: { reason: string; costUsd: number | null }[];
   startedAt: string;
   endedAt: string;
   wallMs: number;

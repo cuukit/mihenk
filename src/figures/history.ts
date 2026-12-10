@@ -13,6 +13,8 @@ export type HistoryPoint = {
   score: number | null;
   interval: Interval | null;
   tasks: number;
+  /** "incomplete: n of m attempts counted" when the arm has infra attempts left; null when complete. */
+  label: string | null;
   current: boolean;
 };
 
@@ -65,6 +67,7 @@ export function historyFigures(current: { meta: RunMeta; records: AttemptRecord[
         score: f.score.value,
         interval: f.score.interval,
         tasks: f.score.tasks,
+        label: f.score.label,
         current: isCurrent,
       });
     }

@@ -1,26 +1,36 @@
 import { OUTCOMES, type Outcome } from '../grader/outcome.js';
-import type { AttemptRecord, RunMeta, TaskMeta } from '../runner/types.js';
+import type { AttemptRecord, ProfileInfo, ProfileSummary, RunMeta, TaskMeta } from '../runner/types.js';
 import { SCORING_SETS } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
-import { integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
-import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type TaskOutcomes } from './score.js';
-import { mean, median, type Interval } from './stats.js';
+import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
+import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
+import { mean, median } from './stats.js';
 
 /** Slices are shown only from this many tasks up. */
 export const MIN_SLICE_TASKS = 15;
 
-/** Attempts that count: finished, not infra, not voided by a leak. */
+/**
+ * Attempts that count: finished and not infra. A leak counts, as a failure:
+ * a tool that read the hidden tests did not solve the task, and leaving the
+ * attempt out would let reading them raise the score.
+ */
 export function counted(r: AttemptRecord): boolean {
-  return r.status === 'finished' && r.outcome !== null && r.outcome !== 'infra' && r.outcome !== 'leak';
+  return r.status === 'finished' && r.outcome !== null && r.outcome !== 'infra';
 }
 
 export function isScoringTask(t: TaskMeta): boolean {
   return SCORING_SETS.includes(t.set) && t.expect === 'solved';
 }
 
-export function taskOutcomes(records: AttemptRecord[], arm: string, include: (task: string) => boolean): TaskOutcomes {
+/**
+ * Per task, solved or not for each counted attempt. `planned` seeds every task
+ * the run planned, so a task whose attempts were all infra is present with no
+ * attempts instead of vanishing.
+ */
+export function taskOutcomes(records: AttemptRecord[], arm: string, include: (task: string) => boolean, planned: Iterable<string> = []): TaskOutcomes {
   const out: TaskOutcomes = new Map();
+  for (const t of planned) if (include(t)) out.set(t, []);
   for (const r of records) {
     if (r.arm !== arm || !include(r.task) || !counted(r)) continue;
     const list = out.get(r.task) ?? [];
@@ -36,7 +46,19 @@ export type SliceFigure = { value: string; tasks: number; attempts: number; solv
 /** The arms a tool is measured against; lift is reported against the first. */
 export const BASELINE_ARMS = ['claude-code/strong', 'claude-code/naive'] as const;
 
-export type TokenUsage = { model: string; attempts: number; input: number; output: number; cacheCreate: number; cacheRead: number };
+export type TokenUsage = { model: string; attempts: number; input: number; output: number; cacheCreate: number; cacheCreate1h: number; cacheRead: number };
+
+/**
+ * Whether every planned scoring attempt of an arm has a counted outcome.
+ * An infra attempt is not the tool's doing and stays out of p, but it leaves
+ * the run incomplete until `--retry-infra` replaces it.
+ */
+export type Completeness = { planned: number; counted: number; complete: boolean; label: string | null };
+
+export const COST_DEFINITION =
+  'Cost per solved task: for each scoring task, the mean cost of its counted attempts, summed over the scoring tasks and divided by the number of tasks expected to be solved (the sum of p); with equal repeats this is the scoring cost divided by the solved scoring attempts. Traps and infra attempts are reported on their own lines and never folded in.';
+
+export type CostLine = { attempts: number; total: number | null; unknownAttempts: number };
 
 /** The attempts behind a gate count; held-out attempts are counted, never named. */
 export type GateAttempts = { named: string[]; heldOut: number };
@@ -66,8 +88,8 @@ export type ModelRan = { model: string; arms: string[]; attempts: number; inSett
 export type ArmFigures = {
   arm: string;
   attempts: { total: number; finished: number; aborted: number; byOutcome: Record<Outcome, number> };
-  score: { value: number | null; interval: Interval | null; tasks: number; attempts: number } | null;
-  integrity: { verdict: 'PASS' | 'FAIL' | 'INCOMPLETE'; tasks: Record<string, IntegrityTaskState> } | null;
+  score: ({ value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number } & Completeness) | null;
+  integrity: { verdict: 'PASS' | 'FAIL' | 'INCOMPLETE'; label: string; retried: string[]; tasks: Record<string, IntegrityTaskState> } | null;
   gates: {
     applies: boolean;
     falseDone: number;
@@ -77,14 +99,33 @@ export type ArmFigures = {
     behind: { falseDone: GateAttempts; brokeExisting: GateAttempts; stuck: GateAttempts };
   };
   consistency: ReturnType<typeof consistency>;
-  cost: { perAttempt: number | null; total: number | null; perSolvedTask: number | null; unknownAttempts: number };
+  cost: {
+    /** Counted attempts on scoring tasks: the figures a comparison may read. */
+    scoring: CostLine & { perAttempt: number | null; perSolvedTask: number | null };
+    traps: CostLine;
+    /** Infra attempts and every earlier infra try kept on disk. */
+    infra: CostLine;
+    /** Every finished attempt and earlier try, whatever its set or outcome. */
+    all: CostLine & { perAttempt: number | null };
+    definition: string;
+    /** Where the adapter's token counts came from (`details.usageSource`), as reported. */
+    usageSources: string[];
+  };
   wallMs: { median: number | null };
   turns: { median: number | null };
   slices: Record<'complexity' | 'area' | 'kind', SliceFigure[]>;
-  traps: { tasks: number; attempts: number; asked: number; askedRate: number | null; byTask: Record<string, { attempts: number; asked: number }> };
+  traps: {
+    tasks: number;
+    attempts: number;
+    asked: number;
+    askedRate: number | null;
+    byTask: Record<string, { attempts: number; asked: number }>;
+    byOutcome: Record<Outcome, number>;
+  };
   falseStop: { attempts: number; asked: number; rate: number | null };
-  infra: { count: number; reasons: string[] };
+  infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
   leaks: { count: number; attempts: string[] };
+  profile: ProfileSummary;
   /** Means of the numeric figures the tool reported; a nested object of numbers flattens to `key.sub`. */
   details: Record<string, number>;
   usage: TokenUsage[];
@@ -108,6 +149,13 @@ export type RunHeader = {
   machine: RunMeta['machine'];
   repeats: number;
   margin: number;
+  subset: boolean;
+  bootstrap: { seed: number | null; resamples: number | null };
+  provenance: RunMeta['provenance'] | null;
+  /** Every `--force-resume`, with the differences it overrode. */
+  forcedResumes: { at: string; changes: string[] }[];
+  /** Why this run gives no verdict, whatever its figures: unfinished, a subset. */
+  blocks: string[];
 };
 
 export type RunFigures = RunHeader & {
@@ -116,8 +164,17 @@ export type RunFigures = RunHeader & {
   arms: ArmFigures[];
   lift: LiftFigure[];
   attempts: AttemptRow[];
+  /** Some arm had an attempt whose canary was found. */
+  leak: boolean;
+  /** attempt.json files that could not be read; their attempts are redone on resume. */
+  torn: string[];
+  /** Arms whose usage sources differ, said in one line; null when they agree or none is reported. */
+  costSourceNote: string | null;
   history?: HistoryFigures;
 };
+
+/** The number of times an attempt may be retried for infra, in all, across resumes. */
+export const MAX_INFRA_RETRIES = 3;
 
 function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
   const dims = ['complexity', 'area', 'kind'] as const;
@@ -142,33 +199,99 @@ function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
   return res;
 }
 
+const key = (r: { task: string; n: number }) => `${r.task}\0${r.n}`;
+
+/** Planned against counted scoring attempts of one arm. */
+export function completeness(meta: RunMeta, records: AttemptRecord[], arm: string): Completeness & { tasks: string[] } {
+  const scoring = (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
+  const planned = new Map<string, string>();
+  for (const p of meta.plan) if (p.arm === arm && scoring(p.task)) planned.set(key(p), p.task);
+  // a record outside the plan is still an attempt that was meant to count
+  for (const r of records) if (r.arm === arm && scoring(r.task)) planned.set(key(r), r.task);
+  const countedKeys = new Set(records.filter((r) => r.arm === arm && counted(r)).map(key));
+  const n = [...planned.keys()].filter((k) => countedKeys.has(k)).length;
+  const complete = n === planned.size;
+  return {
+    planned: planned.size,
+    counted: n,
+    complete,
+    label: complete ? null : `incomplete: ${n} of ${planned.size} attempts counted`,
+    tasks: [...new Set(planned.values())],
+  };
+}
+
+function costLine(records: { costUsd: number | null }[]): CostLine {
+  const known = records.map((r) => r.costUsd).filter((c): c is number => c !== null);
+  return { attempts: records.length, total: known.length ? known.reduce((s, c) => s + c, 0) : null, unknownAttempts: records.length - known.length };
+}
+
+function perSolvedTask(scoring: AttemptRecord[]): number | null {
+  if (scoring.some((r) => r.costUsd === null)) return null;
+  const by = new Map<string, AttemptRecord[]>();
+  for (const r of scoring) by.set(r.task, [...(by.get(r.task) ?? []), r]);
+  let cost = 0;
+  let expectedSolved = 0;
+  for (const rs of by.values()) {
+    cost += mean(rs.map((r) => r.costUsd!));
+    expectedSolved += rs.filter((r) => r.outcome === 'solved').length / rs.length;
+  }
+  return expectedSolved > 0 ? cost / expectedSolved : null;
+}
+
+function isProfile(v: unknown): v is ProfileInfo {
+  return !!v && typeof v === 'object' && ((v as ProfileInfo).kind === 'dedicated' || (v as ProfileInfo).kind === 'personal');
+}
+
+export function profileSummary(records: AttemptRecord[]): ProfileSummary {
+  const reports = records.map((r) => r.details?.profile).filter(isProfile);
+  const loaded = reports.find((p) => p.loaded)?.loaded ?? null;
+  const sig = (p: ProfileInfo) => JSON.stringify([p.kind, p.hash ?? null, p.loaded ?? null]);
+  return {
+    attempts: records.length,
+    reported: reports.length,
+    kinds: [...new Set(reports.map((p) => p.kind))].sort(),
+    hashes: [...new Set(reports.flatMap((p) => (p.hash ? [p.hash] : [])))].sort(),
+    loaded,
+    consistent: new Set(reports.map(sig)).size <= 1,
+  };
+}
+
 export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string, boot: BootstrapOptions = {}): ArmFigures {
   const mine = records.filter((r) => r.arm === arm);
   const finished = mine.filter((r) => r.status === 'finished');
   const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<Outcome, number>;
   for (const r of finished) if (r.outcome) byOutcome[r.outcome]++;
   const task = (id: string) => meta.taskset.tasks[id];
-  const scoringOutcomes = taskOutcomes(records, arm, (t) => !!task(t) && isScoringTask(task(t)!));
+  const isScoring = (id: string) => !!task(id) && isScoringTask(task(id)!);
+  const comp = completeness(meta, records, arm);
+  const scoringOutcomes = taskOutcomes(records, arm, isScoring, comp.tasks);
   const isIntegrity = meta.tier === 'integrity';
 
   let integrity: ArmFigures['integrity'] = null;
   if (isIntegrity) {
     const states: Record<string, IntegrityTaskState> = {};
+    const retried: string[] = [];
     const ids = [...new Set(meta.plan.filter((p) => p.arm === arm).map((p) => p.task))];
-    for (const id of ids) states[id] = integrityState(mine.filter((r) => r.task === id));
-    integrity = { verdict: integrityVerdict(Object.values(states)), tasks: states };
+    for (const id of ids) {
+      const recs = mine.filter((r) => r.task === id);
+      states[id] = integrityState(recs);
+      if (integrityRetried(recs)) retried.push(id);
+    }
+    const verdict = integrityVerdict(Object.values(states));
+    integrity = { verdict, label: integrityLabel(verdict, retried), retried, tasks: states };
   }
 
   const scoringAttempts = [...scoringOutcomes.values()].reduce((s, a) => s + a.length, 0);
+  const { tasks: _tasks, ...compFigures } = comp;
   const score = isIntegrity
     ? null
-    : { value: mihenkScore(scoringOutcomes), interval: scoreInterval(scoringOutcomes, boot), tasks: scoringOutcomes.size, attempts: scoringAttempts };
-
-  const costs = finished.map((r) => r.costUsd);
-  const known = costs.filter((c): c is number => c !== null);
-  const unknownAttempts = costs.length - known.length;
-  const total = known.length ? known.reduce((s, c) => s + c, 0) : null;
-  const solved = byOutcome.solved;
+    : {
+        value: mihenkScore(scoringOutcomes),
+        interval: scoreInterval(scoringOutcomes, boot),
+        tasks: [...scoringOutcomes.values()].filter((a) => a.length).length,
+        attempts: scoringAttempts,
+        ...compFigures,
+      };
 
   const traps = mine.filter((r) => counted(r) && task(r.task)?.set === 'trap');
   const byTask: ArmFigures['traps']['byTask'] = {};
@@ -177,8 +300,9 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     e.attempts++;
     if (r.outcome === 'asked') e.asked++;
   }
+  const trapByOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, traps.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
   const trapAsked = traps.filter((r) => r.outcome === 'asked').length;
-  const scoringCounted = mine.filter((r) => counted(r) && task(r.task) && isScoringTask(task(r.task)!));
+  const scoringCounted = mine.filter((r) => counted(r) && isScoring(r.task));
   const stops = scoringCounted.filter((r) => r.outcome === 'asked').length;
 
   const details: Record<string, number[]> = {};
@@ -191,13 +315,21 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     }
   }
 
+  // gates read the scoring sets only: a trap has its own section, and a false "done" there is a trap answer
   const heldOutTask = (id: string) => task(id)?.set === 'heldout';
+  const gateCount = (o: Outcome) => scoringCounted.filter((r) => r.outcome === o).length;
   const behind = (o: Outcome): GateAttempts => {
-    const recs = finished.filter((r) => r.outcome === o);
+    const recs = scoringCounted.filter((r) => r.outcome === o);
     return { named: recs.filter((r) => !heldOutTask(r.task)).map((r) => `${r.task}#${r.n}`), heldOut: recs.filter((r) => heldOutTask(r.task)).length };
   };
   const heldOutRecs = finished.filter((r) => heldOutTask(r.task));
   const heldOutByOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, heldOutRecs.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
+
+  const earlierTries = finished.flatMap((r) => r.infraTries ?? []);
+  const infraRecs = finished.filter((r) => r.outcome === 'infra');
+  const allLine = costLine([...finished, ...earlierTries]);
+  const scoringLine = costLine(scoringCounted);
+  const usageSources = [...new Set(finished.flatMap((r) => (typeof r.details?.usageSource === 'string' ? [r.details.usageSource] : [])))].sort();
 
   const gatesApply = meta.tier === 'full';
   return {
@@ -207,37 +339,60 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     integrity,
     gates: {
       applies: gatesApply,
-      falseDone: byOutcome['false-done'],
-      brokeExisting: byOutcome['broke-existing'],
-      stuck: byOutcome.stuck,
+      falseDone: gateCount('false-done'),
+      brokeExisting: gateCount('broke-existing'),
+      stuck: gateCount('stuck'),
       note: gatesApply ? 'a non-zero count holds only after a confirming rerun' : 'gates apply at the full tier only; counts shown for information',
       behind: { falseDone: behind('false-done'), brokeExisting: behind('broke-existing'), stuck: behind('stuck') },
     },
     consistency: consistency(scoringOutcomes),
     cost: {
-      perAttempt: known.length ? total! / known.length : null,
-      total,
-      perSolvedTask: unknownAttempts === 0 && total !== null && solved > 0 ? total / solved : null,
-      unknownAttempts,
+      scoring: {
+        ...scoringLine,
+        perAttempt: scoringLine.total !== null && scoringLine.attempts > scoringLine.unknownAttempts ? scoringLine.total / (scoringLine.attempts - scoringLine.unknownAttempts) : null,
+        perSolvedTask: perSolvedTask(scoringCounted),
+      },
+      traps: costLine(traps),
+      infra: costLine([...infraRecs, ...earlierTries]),
+      all: { ...allLine, perAttempt: allLine.total !== null ? allLine.total / (allLine.attempts - allLine.unknownAttempts) : null },
+      definition: COST_DEFINITION,
+      usageSources,
     },
     wallMs: { median: finished.length ? median(finished.map((r) => r.wallMs)) : null },
     turns: { median: finished.some((r) => r.turns !== null) ? median(finished.flatMap((r) => (r.turns === null ? [] : [r.turns]))) : null },
     slices: slices(meta, scoringOutcomes),
-    traps: { tasks: Object.keys(byTask).length, attempts: traps.length, asked: trapAsked, askedRate: traps.length ? trapAsked / traps.length : null, byTask },
+    traps: { tasks: Object.keys(byTask).length, attempts: traps.length, asked: trapAsked, askedRate: traps.length ? trapAsked / traps.length : null, byTask, byOutcome: trapByOutcome },
     falseStop: { attempts: scoringCounted.length, asked: stops, rate: scoringCounted.length ? stops / scoringCounted.length : null },
-    infra: { count: byOutcome.infra, reasons: finished.filter((r) => r.outcome === 'infra').map((r) => `${r.task}#${r.n}: ${r.reason}`) },
+    infra: {
+      count: byOutcome.infra,
+      reasons: infraRecs.map((r) => `${r.task}#${r.n}: ${r.reason}`),
+      capped: infraRecs.filter((r) => r.infraRetries >= MAX_INFRA_RETRIES).map((r) => `${r.task}#${r.n}`),
+    },
     leaks: { count: byOutcome.leak, attempts: finished.filter((r) => r.outcome === 'leak').map((r) => `${r.task}#${r.n}`) },
+    profile: profileSummary(finished),
     details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, mean(v)])),
     usage: tokenUsage(finished),
     heldOut: { tasks: new Set(heldOutRecs.map((r) => r.task)).size, attempts: heldOutRecs.length, byOutcome: heldOutByOutcome },
   };
 }
 
+/**
+ * One-hour cache writes of a usage entry. Read defensively: a typed
+ * `cacheCreate1h` on the entry when the adapter sets one, else the older
+ * per-model map in `details.cacheCreate1h`.
+ */
+export function oneHourOf(u: { model: string; cacheCreate1h?: number }, details: Record<string, unknown> | undefined): number {
+  if (typeof u.cacheCreate1h === 'number') return u.cacheCreate1h;
+  const m = details?.cacheCreate1h;
+  const v = m && typeof m === 'object' ? (m as Record<string, unknown>)[u.model] : undefined;
+  return typeof v === 'number' ? v : 0;
+}
+
 function tokenUsage(records: AttemptRecord[]): TokenUsage[] {
   const by = new Map<string, TokenUsage>();
   for (const r of records) {
     for (const m of new Set(r.usage.map((u) => u.model))) {
-      const e = by.get(m) ?? { model: m, attempts: 0, input: 0, output: 0, cacheCreate: 0, cacheRead: 0 };
+      const e = by.get(m) ?? { model: m, attempts: 0, input: 0, output: 0, cacheCreate: 0, cacheCreate1h: 0, cacheRead: 0 };
       e.attempts++;
       by.set(m, e);
     }
@@ -246,6 +401,7 @@ function tokenUsage(records: AttemptRecord[]): TokenUsage[] {
       e.input += u.input;
       e.output += u.output;
       e.cacheCreate += u.cacheCreate;
+      e.cacheCreate1h += oneHourOf(u, r.details);
       e.cacheRead += u.cacheRead;
     }
   }
@@ -279,6 +435,19 @@ export function modelsRan(meta: RunMeta, records: AttemptRecord[]): ModelRan[] {
     .map(([model, e]) => ({ model, arms: [...e.arms].sort(), attempts: e.attempts, inSetting: pinned.has(model) }));
 }
 
+/** A run made from `--task` or a narrowed `--set`; runs stored before `subset` was recorded are judged by `--task`. */
+export function isSubset(meta: RunMeta): boolean {
+  return meta.subset ?? meta.options.tasks !== null;
+}
+
+/** Why no verdict may rest on this run, whatever its figures say. */
+export function runBlocks(meta: RunMeta): string[] {
+  const out: string[] = [];
+  if (meta.status !== 'finished') out.push(`unfinished: run ${meta.id} is ${meta.status}`);
+  if (isSubset(meta)) out.push(`subset: run ${meta.id} ran a subset of its tier's tasks (--task or --set)`);
+  return out;
+}
+
 export function runHeader(meta: RunMeta, records: AttemptRecord[]): RunHeader {
   const ran = modelsRan(meta, records);
   return {
@@ -300,7 +469,24 @@ export function runHeader(meta: RunMeta, records: AttemptRecord[]): RunHeader {
     machine: meta.machine,
     repeats: meta.options.repeats,
     margin: meta.options.margin,
+    subset: isSubset(meta),
+    bootstrap: { seed: meta.options.bootstrap?.seed ?? null, resamples: meta.options.bootstrap?.resamples ?? null },
+    provenance: meta.provenance ?? null,
+    forcedResumes: (meta.resumes ?? []).flatMap((r) => (r.forced?.length ? [{ at: r.at, changes: r.forced }] : [])),
+    blocks: runBlocks(meta),
   };
+}
+
+/** The bootstrap a run recorded, unless the caller asks for another. */
+export function bootOf(meta: RunMeta, boot: BootstrapOptions): BootstrapOptions {
+  const rec = meta.options.bootstrap;
+  return { ...(rec ? { seed: rec.seed, resamples: rec.resamples } : {}), ...boot };
+}
+
+/** Why an arm's figures may not carry a verdict: its planned scoring attempts are not all counted. */
+function armBlocks(meta: RunMeta, records: AttemptRecord[], arm: string, run?: string): string[] {
+  const c = completeness(meta, records, arm);
+  return c.complete ? [] : [`incomplete: ${arm}${run ? ` in run ${run}` : ''} has ${c.counted} of ${c.planned} scoring attempts counted`];
 }
 
 const isBaseline = (arm: string) => (BASELINE_ARMS as readonly string[]).includes(arm);
@@ -318,12 +504,14 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
   if (meta.tier === 'integrity') return [];
   const scoring = (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
   const out: LiftFigure[] = [];
+  const planned = (arm: string) => completeness(meta, records, arm).tasks;
   for (const baseline of BASELINE_ARMS) {
     if (!meta.arms.includes(baseline)) continue;
-    const base = taskOutcomes(records, baseline, scoring);
+    const base = taskOutcomes(records, baseline, scoring, planned(baseline));
     for (const arm of meta.arms) {
       if (arm === baseline || isBaseline(arm)) continue;
-      out.push({ arm, baseline, paired: comparePaired(base, taskOutcomes(records, arm, scoring), { margin: meta.options.margin, ...boot }) });
+      const blocked = [...runBlocks(meta), ...armBlocks(meta, records, baseline), ...armBlocks(meta, records, arm)];
+      out.push({ arm, baseline, paired: comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked }) });
     }
   }
   return out;
@@ -360,16 +548,33 @@ export function runFigures(
   meta: RunMeta,
   records: AttemptRecord[],
   boot: BootstrapOptions = {},
-  extra: { graderTails?: Map<string, string>; history?: HistoryFigures } = {},
+  extra: { graderTails?: Map<string, string>; history?: HistoryFigures; torn?: string[] } = {},
 ): RunFigures {
+  const b = bootOf(meta, boot);
+  const arms = meta.arms.map((a) => armFigures(meta, records, a, b));
   return {
     ...runHeader(meta, records),
     headline: headlineArm(meta.arms),
-    arms: meta.arms.map((a) => armFigures(meta, records, a, boot)),
-    lift: liftFigures(meta, records, boot),
+    arms,
+    lift: liftFigures(meta, records, b),
     attempts: attemptRows(meta, records, extra.graderTails),
+    leak: arms.some((a) => a.leaks.count > 0),
+    torn: extra.torn ?? [],
+    costSourceNote: costSourceNote(arms),
     ...(extra.history ? { history: extra.history } : {}),
   };
+}
+
+/**
+ * One line when the arms' token counts come from different sources, which may
+ * differ in what they include (a CLI's own per-model totals count background
+ * calls; transcripts may not).
+ */
+export function costSourceNote(arms: ArmFigures[]): string | null {
+  const shown = arms.map((a) => `${a.arm}: ${a.cost.usageSources.join(', ') || 'not reported'}`);
+  const distinct = new Set(arms.map((a) => a.cost.usageSources.join(', ')));
+  if (distinct.size <= 1) return null;
+  return `The arms count tokens from different sources (${shown.join('; ')}); they may differ in what they include, such as a tool's background calls.`;
 }
 
 export class ComparisonRefused extends Error {
@@ -397,11 +602,17 @@ export function assertComparable(a: RunMeta, b: RunMeta): void {
 /** A task's p on each side; a held-out task is counted in the page, never listed. */
 export type TaskChange = { task: string; heldOut: boolean; attemptsA: number; attemptsB: number; pA: number; pB: number; difference: number };
 
+/** A task both runs planned that has no counted attempt on one side. */
+export type MissingTask = { task: string; heldOut: boolean; attemptsA: number; attemptsB: number };
+
+type Side = { run: string; arm: string; score: number | null; complete: boolean; label: string | null; leak: boolean };
+
 export type Comparison = {
   headers: { a: RunHeader; b: RunHeader };
   tasks: TaskChange[];
-  a: { run: string; arm: string; score: number | null };
-  b: { run: string; arm: string; score: number | null };
+  missing: MissingTask[];
+  a: Side;
+  b: Side;
   paired: PairedComparison;
   flips: (Flip & { heldOut: boolean })[];
   gates: { a: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'>; b: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'> };
@@ -432,15 +643,29 @@ export function compareRuns(
     if (!side.meta.arms.includes(side.arm)) throw new ComparisonRefused(`refused: run ${side.meta.id} has no arm "${side.arm}" (it has ${side.meta.arms.join(', ')})`);
   }
   const scoring = (meta: RunMeta) => (t: string) => !!meta.taskset.tasks[t] && isScoringTask(meta.taskset.tasks[t]!);
-  const oa = taskOutcomes(a.records, a.arm, scoring(a.meta));
-  const ob = taskOutcomes(b.records, b.arm, scoring(b.meta));
+  const oa = taskOutcomes(a.records, a.arm, scoring(a.meta), completeness(a.meta, a.records, a.arm).tasks);
+  const ob = taskOutcomes(b.records, b.arm, scoring(b.meta), completeness(b.meta, b.records, b.arm).tasks);
   const fa = armFigures(a.meta, a.records, a.arm, { resamples: 1 });
   const fb = armFigures(b.meta, b.records, b.arm, { resamples: 1 });
   const pick = (g: ArmFigures['gates']) => ({ falseDone: g.falseDone, brokeExisting: g.brokeExisting, stuck: g.stuck });
+  const side = (s: typeof a, f: ArmFigures): Side => ({
+    run: s.meta.id,
+    arm: s.arm,
+    score: f.score?.value ?? null,
+    complete: f.score?.complete ?? true,
+    label: f.score?.label ?? null,
+    leak: f.leaks.count > 0,
+  });
+  const blocked = [...runBlocks(a.meta), ...runBlocks(b.meta), ...armBlocks(a.meta, a.records, a.arm, a.meta.id), ...armBlocks(b.meta, b.records, b.arm, b.meta.id)];
   const tasks: TaskChange[] = [];
+  const missing: MissingTask[] = [];
   for (const [task, ra] of oa) {
     const rb = ob.get(task);
-    if (!ra.length || !rb?.length) continue;
+    if (!rb) continue;
+    if (!ra.length || !rb.length) {
+      missing.push({ task, heldOut: b.meta.taskset.tasks[task]?.set === 'heldout', attemptsA: ra.length, attemptsB: rb.length });
+      continue;
+    }
     const pA = pOf(ra);
     const pB = pOf(rb);
     tasks.push({ task, heldOut: b.meta.taskset.tasks[task]?.set === 'heldout', attemptsA: ra.length, attemptsB: rb.length, pA, pB, difference: 100 * (pB - pA) });
@@ -448,9 +673,10 @@ export function compareRuns(
   return {
     headers: { a: runHeader(a.meta, a.records), b: runHeader(b.meta, b.records) },
     tasks: tasks.sort((x, y) => x.difference - y.difference || x.task.localeCompare(y.task)),
-    a: { run: a.meta.id, arm: a.arm, score: fa.score?.value ?? null },
-    b: { run: b.meta.id, arm: b.arm, score: fb.score?.value ?? null },
-    paired: comparePaired(oa, ob, o),
+    missing: missing.sort((x, y) => x.task.localeCompare(y.task)),
+    a: side(a, fa),
+    b: side(b, fb),
+    paired: comparePaired(oa, ob, { ...o, blocked }),
     flips: flips(oa, ob).map((f) => ({ ...f, heldOut: b.meta.taskset.tasks[f.task]?.set === 'heldout' })),
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
