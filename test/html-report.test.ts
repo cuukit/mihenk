@@ -30,13 +30,16 @@ function task(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity'], 
  * Lonca solves more, reports its own figures, and once ran a model outside
  * the setting; strong and naive solve less.
  */
-function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): { meta: RunMeta; records: AttemptRecord[] } {
+function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean; noHeldOut?: boolean } = {}): { meta: RunMeta; records: AttemptRecord[] } {
   const tasks: Record<string, TaskMeta> = {};
   for (let i = 1; i <= 16; i++) tasks[`dev-${i}`] = task('dev', 'low', i === 3 ? HOSTILE_TITLE : `Task ${i}`);
   tasks['dev-17'] = task('dev', 'high');
   tasks['dev-18'] = task('dev', 'high');
-  tasks['ho-1'] = task('heldout', 'low');
-  tasks['ho-2'] = task('heldout', 'low');
+  // with held-out tasks the headline is the held-out set; without, the dev set
+  if (!opts.noHeldOut) {
+    tasks['ho-1'] = task('heldout', 'low');
+    tasks['ho-2'] = task('heldout', 'low');
+  }
   tasks['trap-1'] = task('trap', 'low');
   const arms = ['lonca', 'claude-code/strong', 'claude-code/naive'];
   const solveRate: Record<string, number> = { lonca: 0.8, 'claude-code/strong': 0.55, 'claude-code/naive': 0.35 };
@@ -91,7 +94,7 @@ function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): {
 
 const BOOT = { resamples: 200 };
 
-function figures(over: Partial<RunMeta> = {}, opts: { stray?: boolean } = {}): RunFigures {
+function figures(over: Partial<RunMeta> = {}, opts: { stray?: boolean; noHeldOut?: boolean } = {}): RunFigures {
   const { meta, records } = fixture(over, opts);
   const tails = new Map(records.filter((r) => r.outcome !== 'solved').map((r) => [attemptKey(r), HOSTILE_LOG]));
   return runFigures(meta, records, BOOT, { graderTails: tails });
@@ -106,18 +109,20 @@ describe('the figures object for the report', () => {
   });
 
   it('pairs the arm under test against each baseline with the declared margin', () => {
-    const f = figures();
+    const f = figures({}, { noHeldOut: true });
     expect(f.headline).toBe('lonca');
     expect(f.lift.map((l) => `${l.arm}>${l.baseline}`)).toEqual(['lonca>claude-code/strong', 'lonca>claude-code/naive']);
-    expect(f.lift[0]!.paired).toMatchObject({ margin: 10, tasks: 20 });
+    expect(f.lift[0]!.paired).toMatchObject({ margin: 10, tasks: 18 });
+    // with held-out tasks in the run, the lift is paired on them alone
+    expect(figures().lift[0]!.paired).toMatchObject({ tasks: 2 });
   });
 
   it('keeps raw counts on a slice too small for a figure', () => {
-    const lonca = figures().arms.find((a) => a.arm === 'lonca')!;
+    const lonca = figures({}, { noHeldOut: true }).arms.find((a) => a.arm === 'lonca')!;
     const high = lonca.slices.complexity.find((s) => s.value === 'high')!;
     expect(high).toMatchObject({ tasks: 2, attempts: 6, tooFew: true, score: null });
     expect(high.solved).toBeGreaterThanOrEqual(0);
-    expect(lonca.slices.complexity.find((s) => s.value === 'low')).toMatchObject({ tasks: 18, tooFew: false });
+    expect(lonca.slices.complexity.find((s) => s.value === 'low')).toMatchObject({ tasks: 16, tooFew: false });
   });
 
   it('counts held-out attempts behind a gate without naming them, and gives their rows no detail', () => {
@@ -285,16 +290,17 @@ describe('labels the review asked for', () => {
   const full = renderRunHtml(figures());
   const plain = painter('none');
 
-  it('labels an arm with an infra attempt left as incomplete, and its lift as descriptive only', () => {
-    const f = figures();
+  it('labels an arm with an infra attempt left as incomplete: no number, and its lift descriptive only', () => {
+    const f = figures({}, { noHeldOut: true });
+    const page = renderRunHtml(f);
     const lonca = f.arms.find((a) => a.arm === 'lonca')!;
-    expect(lonca.score).toMatchObject({ complete: false, label: 'incomplete: 60 of 61 attempts counted' });
-    expect(full).toContain('data-flag="incomplete"');
-    expect(full).toContain('incomplete: 60 of 61 attempts counted');
+    expect(lonca.score).toMatchObject({ complete: false, value: null, label: 'incomplete: 54 of 55 attempts counted', withheld: 'incomplete: 54 of 55 attempts counted' });
+    expect(page).toContain('data-flag="withheld"');
+    expect(page).toContain('incomplete: 54 of 55 attempts counted');
     expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
-    expect(full).toContain('data-figure="verdict-reasons"');
-    expect(full).toMatch(/descriptive only: incomplete: lonca has 60 of 61/);
-    expect(renderRun(plain, f)).toContain('! incomplete: 60 of 61 attempts counted');
+    expect(page).toContain('data-figure="verdict-reasons"');
+    expect(page).toMatch(/descriptive only: incomplete: lonca has 54 of 55/);
+    expect(renderRun(plain, f)).toContain('! incomplete: 54 of 55 attempts counted');
   });
 
   it('says which method produced each interval', () => {
@@ -376,7 +382,7 @@ describe('labels the review asked for', () => {
     expect(page).toContain('claude-code/strong.md</span> <code>cccccccccccc</code>');
     expect(page).toContain('price table <code>dddddddddddd</code>; infra rule <code>eeeeeeeeeeee</code>');
     expect(page).toContain('10,000 resamples, seed 7');
-    expect(full).toContain('not recorded: the run predates it');
+    expect(renderRunHtml(figures({ provenance: undefined }))).toContain('not recorded: the run predates it');
   });
 
   it('shows an integrity pass that needed retries as such', () => {
@@ -388,8 +394,8 @@ describe('labels the review asked for', () => {
   });
 
   it('a comparison with a missing task names it and gives no verdict', () => {
-    const a = fixture({ id: 'run-a' });
-    const b = fixture({ id: 'run-b' });
+    const a = fixture({ id: 'run-a' }, { noHeldOut: true });
+    const b = fixture({ id: 'run-b' }, { noHeldOut: true });
     const bRecs = b.records.map((r) => (r.arm === 'lonca' && r.task === 'dev-4' ? { ...r, outcome: 'infra' as const } : r));
     const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: bRecs, arm: 'lonca' }, { margin: 10, resamples: 200 });
     const page = renderComparisonHtml(c);
@@ -411,16 +417,24 @@ describe('the HTML comparison', () => {
   const html = renderComparisonHtml(c);
 
   it('shows both headers, the paired difference with its margin, the verdict, flips and per-task changes', () => {
+    const da = fixture({ id: 'run-a' }, { noHeldOut: true });
+    const db = fixture({ id: 'run-b' }, { noHeldOut: true });
+    const devC = compareRuns(
+      { meta: da.meta, records: da.records.map((r) => (r.arm === 'lonca' && r.task === 'dev-1' ? { ...r, outcome: 'solved' as const } : r)), arm: 'lonca' },
+      { meta: db.meta, records: db.records.map((r) => (r.arm === 'lonca' && r.task === 'dev-1' ? { ...r, outcome: 'false-done' as const } : r)), arm: 'lonca' },
+      { margin: 10, resamples: 200 },
+    );
+    expect(renderComparisonHtml(devC)).toMatch(/flip<\/span> <span class="id">dev-1<\/span>/);
     expect(c.headers.a.run).toBe('run-a');
     for (const id of ['runs', 'gates', 'flips', 'changes', 'limits']) expect(html).toContain(`id="${id}"`);
     expect(html).toContain('data-figure="paired"');
     expect(html).toContain(`margin δ ${c.paired.margin} points`.replace('margin', 'Margin'));
     expect(html).toContain(`</span> ${c.paired.verdict}</span>`);
-    expect(html).toMatch(/flip<\/span> <span class="id">dev-1<\/span>/);
   });
 
   it('names no held-out task in flips or changes (abuse case)', () => {
-    expect(c.flips.some((f) => f.task === 'ho-1' && f.heldOut)).toBe(true);
+    expect(c.set).toBe('heldout');
+    expect(c.flips.some((f) => f.heldOut && /^h-[0-9a-f]{10}$/.test(f.task))).toBe(true);
     expect(html).not.toContain('ho-1');
     expect(html).toContain('a held-out task');
     expect(html).toContain('Held-out tasks, aggregates only');

@@ -1,5 +1,5 @@
 import { cappedLabel } from '../figures/budget.js';
-import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
+import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
@@ -14,8 +14,8 @@ const pts = (x: number) => (x >= 0 ? `+${x.toFixed(1)}` : x.toFixed(1));
 const usd = (x: number | null) => (x === null ? 'unknown' : `$${x.toFixed(x < 1 ? 4 : 2)}`);
 const dur = (ms: number | null) => (ms === null ? '—' : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${(ms / 60_000).toFixed(1)}m`);
 
-function outcomes(p: Paint, f: ArmFigures): string {
-  const o = f.attempts.byOutcome;
+function outcomes(p: Paint, f: ArmFigures, which: 'byOutcome' | 'scoring' | 'traps' = 'byOutcome'): string {
+  const o = f.attempts[which];
   const parts = [
     stateLabel(p, 'solved', `solved ${o.solved}`),
     stateLabel(p, 'false-done', `false done ${o['false-done']}`),
@@ -43,17 +43,32 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     }
   } else if (f.score) {
     const s = f.score;
-    const ci = s.interval ? `[${s.interval.lo.toFixed(1)}, ${s.interval.hi.toFixed(1)}]` : '';
-    L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${s.track} tasks: ${s.tasks} · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`)}`);
+    const where = `${SET_WORDS[s.set]}, ${s.track} tasks: ${s.tasks} · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`;
+    if (s.withheld) {
+      L.push(`  ${p('warning', `Mihenk score withheld: ${s.withheld}`)}  ${p('quiet', `${where}; per-task results below`)}`);
+    } else {
+      const ci = s.interval ? `[${s.interval.lo.toFixed(1)}, ${s.interval.hi.toFixed(1)}]` : '';
+      L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${where}`)}`);
+    }
+    const os = f.otherSet;
+    if (os) {
+      const v = os.withheld ? `withheld (${os.withheld})` : `${os.value === null ? '—' : os.value.toFixed(1)}${os.interval ? ` [${os.interval.lo.toFixed(1)}, ${os.interval.hi.toFixed(1)}]` : ''}`;
+      L.push(`  ${p('quiet', `${SET_WORDS[os.set]} apart: ${v} · ${os.tasks} tasks · ${os.attempts} attempts · never pooled with the ${SET_WORDS[s.set]}`)}`);
+    }
     const o = f.otherTrack;
-    if (o) {
+    if (o && !s.withheld) {
       const oci = o.interval ? ` [${o.interval.lo.toFixed(1)}, ${o.interval.hi.toFixed(1)}]` : '';
       L.push(`  ${p('quiet', `${o.track} tasks apart: ${o.value === null ? '—' : o.value.toFixed(1)}${oci} · ${o.tasks} tasks · ${o.attempts} attempts${o.track === 'synthetic' ? ' · the integrity pool and traps, at ceiling for current models: not in the headline' : ''}`)}`);
     }
     if (s.label) L.push(`  ${p('warning', `! ${s.label}`)}  ${p('quiet', 'infra attempts stay out of p; complete the run with --resume <id> --retry-infra')}`);
     if (s.interval) L.push(`  ${p('quiet', `interval: ${s.interval.method}`)}`);
   }
-  L.push(`  ${outcomes(p, f)}`);
+  if (f.integrity) L.push(`  ${outcomes(p, f)}`);
+  else {
+    L.push(`  scoring  ${outcomes(p, f, 'scoring')}`);
+    const t = f.attempts.traps;
+    if (Object.values(t).some((n) => n > 0)) L.push(`  traps  ${outcomes(p, f, 'traps')}  ${p('quiet', 'asked is the right answer here')}`);
+  }
   if (f.attempts.aborted) L.push(`  ${p('warning', `! ${f.attempts.aborted} aborted attempt(s) kept`)}`);
   const g = f.gates;
   const gate = (n: number, word: string) => (n === 0 ? p('solved', `✓ ${word} 0`) : p('failed', `✗ ${word} ${n}`));
@@ -129,7 +144,11 @@ export function renderRun(p: Paint, fig: RunFigures): string {
   for (const r of fig.forcedResumes) L.push(p('warning', `! resumed across a change (${r.at}): ${r.changes.join('; ')}`));
   if (fig.subset) L.push(p('warning', '! subset: the run used --task or --set, so it gives no verdict'));
   if (fig.torn.length) L.push(p('warning', `! torn attempt file(s), left out and redone on resume: ${fig.torn.join(', ')}`));
+  if (fig.tier !== 'integrity') {
+    L.push(fig.public.publishable ? p('solved', `✓ publishable: ${SET_WORDS[fig.set]}, full tier, complete, sealed, dedicated profile`) : p('warning', `! Not a public figure because: ${fig.public.reasons.join('; ')}`));
+  }
   for (const f of fig.arms) L.push(...armBlock(p, fig, f));
+  if (fig.arms.some((a) => a.score?.withheld)) L.push(...perTaskTable(p, fig));
   if (fig.lift.length) {
     L.push('');
     L.push(p.bold('lift'));
@@ -147,10 +166,31 @@ export function renderRun(p: Paint, fig: RunFigures): string {
     for (const q of fig.questions) L.push(`  ${p('warning', '?')} ${q.task}${q.set === 'trap' ? ' (trap)' : ''}  ${q.arm} #${q.n}: ${oneLine(q.text)}`);
     if (fig.heldOutQuestions) L.push(`  ${p('quiet', `${fig.heldOutQuestions} question(s) on held-out tasks, not shown`)}`);
   }
-  for (const f of fig.fairness) L.push(`${p('quiet', 'fairness')}  ${/NOT matched/.test(f) ? p('warning', f) : f}`);
+  for (const f of fig.fairness) L.push(`${p('quiet', 'fairness')}  ${/NOT capped/.test(f) ? p('warning', f) : f}`);
   if (fig.costSourceNote) L.push(p('quiet', fig.costSourceNote));
   if (fig.tier !== 'integrity') L.push(p('quiet', fig.arms[0]?.cost.definition ?? ''));
+  L.push(p('quiet', DETECTION_NOTE));
   return L.join('\n') + '\n';
+}
+
+/** Said under every report: what the leak checks are, and what they are not. */
+export const DETECTION_NOTE =
+  'Leak checks are detection, not prevention: the canary, trespass and upstream-access scans read what the tools wrote and ran, and can miss a route they do not know. Reads are blocked only where the sandbox line says so.';
+
+/** For a run that gives no headline number: what each attempt came to, per task. */
+function perTaskTable(p: Paint, fig: RunFigures): string[] {
+  const L = ['', p.bold('per-task results'), p('quiet', 'no headline number: the run or an arm is not complete; each attempt as it stands')];
+  const by = new Map<string, Map<string, string[]>>();
+  for (const r of fig.attempts) {
+    if (r.set === 'trap' || r.set === 'integrity') continue;
+    const arms = by.get(r.task) ?? new Map<string, string[]>();
+    arms.set(r.arm, [...(arms.get(r.arm) ?? []), r.status === 'finished' ? (r.outcome ?? '—') : r.status]);
+    by.set(r.task, arms);
+  }
+  for (const [task, arms] of [...by.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    L.push(`  ${task}  ${[...arms.entries()].map(([arm, os]) => `${arm}: ${os.join(', ')}`).join(' · ')}`);
+  }
+  return L;
 }
 
 const VERDICT_ROLE: Record<Verdict, 'solved' | 'failed' | 'warning' | 'brand'> = {
@@ -164,7 +204,8 @@ const VERDICT_SIGN: Record<Verdict, string> = { better: '✓', 'not worse': '✓
 export function renderComparison(p: Paint, c: Comparison): string {
   const L: string[] = [];
   L.push(p('brand', `mihenk compare  A ${c.a.run} ${c.a.arm}  →  B ${c.b.run} ${c.b.arm}`));
-  L.push(p('quiet', `task set ${c.taskset.version} (${c.taskset.fingerprint.slice(0, 12)}) · models ${c.models} · margin δ ${c.paired.margin} points, declared before the run`));
+  L.push(p('quiet', `${SET_WORDS[c.set]}, ${c.track} tasks · task set ${c.taskset.version} (${c.taskset.fingerprint.slice(0, 12)}) · models ${c.models} · margin δ ${c.paired.margin} points, declared before the run`));
+  for (const f of c.forced) L.push(p('failed', `✗ FORCED: ${f}; the runs are not comparable as made, and no verdict is given`));
   const sc = (x: number | null) => (x === null ? '—' : x.toFixed(1));
   const label = (x: Comparison['a']) => `${x.label ? ` (${x.label})` : ''}${x.leak ? ' LEAK' : ''}`;
   L.push(`score  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
@@ -179,7 +220,7 @@ export function renderComparison(p: Paint, c: Comparison): string {
     const b = c.gates.b[k];
     return b > a ? p('failed', `✗ ${w} ${a} → ${b}`) : p('quiet', `${w} ${a} → ${b}`);
   };
-  L.push(`gates  ${g('falseDone', 'false done')}  ${g('brokeExisting', 'broke existing')}  ${g('stuck', 'stuck')}`);
+  L.push(`gates  ${g('falseDone', 'false done')}  ${g('brokeExisting', 'broke existing')}  ${g('stuck', 'stuck')}  ${p('quiet', `on the ${SET_WORDS[c.set]}, ${c.track} tasks`)}`);
   if (c.flips.length) {
     for (const f of c.flips) L.push(p('failed', `✗ flip ${f.task}: ${f.repeatsA}/${f.repeatsA} solved → 0/${f.repeatsB}${f.confirmed ? ' (confirmed)' : ' (unconfirmed below k = 5)'}`));
   } else L.push(p('quiet', 'no flips'));

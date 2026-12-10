@@ -1,6 +1,6 @@
-import { sandboxLine } from '../terminal.js';
+import { DETECTION_NOTE, sandboxLine } from '../terminal.js';
 import { cappedLabel } from '../../figures/budget.js';
-import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
+import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { BASELINE_ARMS, MIN_SLICE_TASKS } from '../../figures/index.js';
 import { OUTCOMES } from '../../grader/outcome.js';
@@ -118,16 +118,34 @@ function verdict(fig: RunFigures): Raw {
   }
   const s = f.score;
   const { domain, ticks } = scoreDomain();
-  const title = s && s.value !== null ? `Mihenk score ${score(s.value)}, 95% interval ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
+  const title = s?.withheld ? `no score: ${s.withheld}` : s && s.value !== null ? `Mihenk score ${score(s.value)}, 95% interval ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
+  const setWords = SET_WORDS[s?.set ?? fig.set];
   return html`<div class="stone" data-figure="score">
-<p class="label">Mihenk score of <span class="id">${f.arm}</span> on the <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
-<p class="big">${score(s?.value)}<span class="ci">${interval(s?.interval ?? null)}</span></p>
-${s?.label ? html`<p class="flag" data-flag="incomplete">${badge('warn', '!', s.label)}: infra attempts stay out of p, so the score is shown but no verdict rests on it. <code>mihenk run --resume ${fig.run} --retry-infra</code> completes it.</p>` : ''}
-<div class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, axis: true, title, size: 'hero' })}</div>
-<p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
+<p class="label">Mihenk score of <span class="id">${f.arm}</span> on the <span data-figure="set">${setWords}</span>, <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
+${
+  s?.withheld
+    ? html`<p class="big" data-figure="withheld">—</p><p class="flag" data-flag="withheld">${badge('warn', '!', 'no headline number')}: ${s.withheld}. Only the per-task results below are shown.${s.label ? html` <code>mihenk run --resume ${fig.run} --retry-infra</code> completes it.` : ''}</p>`
+    : html`<p class="big">${score(s?.value)}<span class="ci">${interval(s?.interval ?? null)}</span></p>
+<div class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, axis: true, title, size: 'hero' })}</div>`
+}
+<p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks of the ${setWords} × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
+${otherSetLine(f)}
 ${otherTrackLine(f)}
-${fig.tier === 'pilot' ? html`<p><span class="pilot">pilot — not a public figure</span></p>` : ''}
+${publicLine(fig)}
 </div>`;
+}
+
+/** Publishable, or every condition the figure misses. */
+function publicLine(fig: RunFigures): Raw {
+  if (fig.public.publishable) return html`<p data-figure="public">${badge('ok', '✓', 'publishable')}: held-out set, full tier, complete run, sealed tasks, dedicated profile, ${PUBLIC_MIN_PAIRED} or more paired tasks.</p>`;
+  return html`<div data-figure="public"><p><span class="pilot">Not a public figure because…</span></p><ul class="plain">${fig.public.reasons.map((r) => html`<li>${r}</li>`)}</ul></div>`;
+}
+
+/** The other scoring set on the headline's track, never pooled with it. */
+function otherSetLine(f: ArmFigures): Raw {
+  const o = f.otherSet;
+  if (!o) return html``;
+  return html`<p class="facts" data-figure="other-set">The ${SET_WORDS[o.set]} apart: ${o.withheld ? `withheld (${o.withheld})` : html`${score(o.value)} ${interval(o.interval)}`} on ${o.tasks} tasks, ${o.attempts} counted attempts. Never pooled with the headline.</p>`;
 }
 
 /** The other track's score, apart: synthetic tasks beside a real headline are the integrity pool and traps, at ceiling for current models. */
@@ -249,20 +267,21 @@ ${
 
 function outcomes(fig: RunFigures): Raw {
   return html`<section id="outcomes"><h2>Outcomes</h2>
-<p>Every finished attempt by outcome. Infra attempts are shown here and left out of every rate; a leak counts as a failure.</p>
+<p>Finished attempts by outcome, the headline's scoring tasks (the ${SET_WORDS[fig.set]}, ${fig.track} tasks) and the traps on rows of their own: an <em>asked</em> is the right answer on a trap and a stop on a scoring task. Infra attempts are shown here and left out of every rate; a leak counts as a failure.</p>
 ${outcomeLegend()}
 <div class="mixes">${fig.arms.map(
-    (f) => html`<span class="id">${f.arm}</span>${outcomeBar(f.attempts.byOutcome, `${f.arm}: ${OUTCOME_ORDER.map((o) => `${outcomeState(o).word} ${f.attempts.byOutcome[o]}`).join(', ')}`)}`,
+    (f) => html`<span class="id">${f.arm}</span>${outcomeBar(f.attempts.scoring, `${f.arm}, scoring: ${OUTCOME_ORDER.map((o) => `${outcomeState(o).word} ${f.attempts.scoring[o]}`).join(', ')}`)}`,
   )}</div>
-<div class="scroll"><table><thead><tr><th scope="col">Arm</th>${OUTCOME_ORDER.map((o) => {
+<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col">Tasks</th>${OUTCOME_ORDER.map((o) => {
     const s = outcomeState(o);
     return html`<th scope="col" class="num"><span aria-hidden="true">${s.sign}</span> ${s.word}</th>`;
-  })}<th scope="col" class="num">Aborted</th></tr></thead><tbody>${fig.arms.map(
-    (f) =>
-      html`<tr><th scope="row"><span class="id">${f.arm}</span></th>${OUTCOME_ORDER.map(
-        (o) => html`<td class="num">${f.attempts.byOutcome[o]}</td>`,
-      )}<td class="num">${f.attempts.aborted}</td></tr>`,
-  )}</tbody></table></div>
+  })}<th scope="col" class="num">Aborted</th></tr></thead><tbody>${fig.arms.map((f) => {
+    const row = (which: 'scoring' | 'traps' | 'byOutcome', label: string, extra: Raw | string) =>
+      html`<tr data-row="${which}"><th scope="row"><span class="id">${f.arm}</span></th><td>${label}</td>${OUTCOME_ORDER.map((o) => html`<td class="num">${f.attempts[which][o]}</td>`)}<td class="num">${extra}</td></tr>`;
+    if (f.integrity) return row('byOutcome', 'all', String(f.attempts.aborted));
+    const trapRow = Object.values(f.attempts.traps).some((n) => n > 0) ? row('traps', 'traps', '') : '';
+    return html`${row('scoring', 'scoring', String(f.attempts.aborted))}${trapRow}`;
+  })}</tbody></table></div>
 </section>`;
 }
 
@@ -372,6 +391,11 @@ ${withDetails.map(
     : ''
 }
 </section>`;
+}
+
+/** Said under every report page: the leak checks detect, they do not prevent. */
+function detectionNote(): Raw {
+  return html`<p class="quiet small" data-figure="detection">${DETECTION_NOTE}</p>`;
 }
 
 function profileCell(f: ArmFigures): Raw {
@@ -509,7 +533,8 @@ ${history(fig)}
 ${limits(
   fig.arms.map((f) => ({ arm: f.arm, reasons: f.infra.reasons })),
   fig.arms.map((f) => ({ arm: f.arm, attempts: f.leaks.attempts })),
-)}`;
+)}
+${detectionNote()}`;
   return page({
     title: `Mihenk report ${fig.run}`,
     heading: 'Mihenk report',

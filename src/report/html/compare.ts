@@ -1,5 +1,5 @@
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
-import type { Comparison } from '../../figures/index.js';
+import { SET_WORDS, type Comparison } from '../../figures/index.js';
 import { diffDomain, intervalStrip, axisRow } from './charts.js';
 import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
 import { html } from './html.js';
@@ -27,7 +27,8 @@ export function renderComparisonHtml(c: Comparison): string {
   };
   const title = `B minus A: ${pts(p.difference)} ${interval(p.interval, true)}, margin ${p.margin}`;
   const body = html`<section class="first" id="runs"><h2>The two runs</h2>
-<p>A comparison is made only between runs on the same task set and model setting; Mihenk refuses any other.</p>
+<p>A comparison is made only between runs on the same task set and model setting, made by the same Mihenk build, prompts, prices, infra rule and sealed state; Mihenk refuses any other unless forced. It reads the <span data-figure="set">${SET_WORDS[c.set]}</span>, ${c.track} tasks.</p>
+${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad', '✗', 'FORCED')}: ${f}. The runs are not comparable as made; no verdict is given.</p>`)}
 <div class="side">
 <div><h3>A: <span class="id">${c.a.run}</span>, arm <span class="id">${c.a.arm}</span></h3>${conditions(c.headers.a, [c.a.arm])}</div>
 <div><h3>B: <span class="id">${c.b.run}</span>, arm <span class="id">${c.b.arm}</span></h3>${conditions(c.headers.b, [c.b.arm])}</div>

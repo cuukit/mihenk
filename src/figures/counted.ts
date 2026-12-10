@@ -29,11 +29,30 @@ export function headlineTrack(meta: RunMeta): Track {
   return Object.values(meta.taskset.tasks).some((t) => isScoringTask(t) && trackOf(t) === 'real') ? 'real' : 'synthetic';
 }
 
-/** A scoring task of the headline's track: what the score, its completeness, lift and comparisons read. */
-export function headlinePredicate(meta: RunMeta): (task: string) => boolean {
+export type ScoringSet = 'dev' | 'heldout';
+
+/**
+ * The set the headline is computed on: the held-out set when the run has a
+ * scoring task of the headline's track in it, else the dev set. The two are
+ * never pooled: a dev figure, on tasks the tools may have been tuned on, is
+ * never read as a held-out one (docs/design.md, "Task sets").
+ */
+export function headlineSet(meta: RunMeta): ScoringSet {
   const track = headlineTrack(meta);
+  return Object.values(meta.taskset.tasks).some((t) => isScoringTask(t) && trackOf(t) === track && t.set === 'heldout') ? 'heldout' : 'dev';
+}
+
+/** The scoring tasks of one set on one track. */
+export function setPredicate(meta: RunMeta, set: ScoringSet, track: Track = headlineTrack(meta)): (task: string) => boolean {
   return (id) => {
     const t = meta.taskset.tasks[id];
-    return !!t && isScoringTask(t) && trackOf(t) === track;
+    return !!t && isScoringTask(t) && trackOf(t) === track && t.set === set;
   };
 }
+
+/** A scoring task of the headline's track and set: what the score, its completeness, gates, cost, lift and comparisons read. */
+export function headlinePredicate(meta: RunMeta): (task: string) => boolean {
+  return setPredicate(meta, headlineSet(meta));
+}
+
+export const SET_WORDS: Record<ScoringSet, string> = { dev: 'dev set', heldout: 'held-out set' };

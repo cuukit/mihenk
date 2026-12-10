@@ -227,7 +227,8 @@ describe('a full run with a fake adapter', () => {
     const fig = runFigures(meta, records, { resamples: 500 });
     const one = fig.arms.find((a) => a.arm === 'fake/one')!;
     // counted on the scoring task: solved, false-done, broke-existing, asked, stuck, and the leak as a failure
-    expect(one.score).toMatchObject({ value: expect.closeTo(100 / 6, 6), tasks: 1, attempts: 6, planned: 7, counted: 6, complete: false });
+    // the infra attempt left the arm incomplete: no number, only the reason
+    expect(one.score).toMatchObject({ value: null, withheld: 'incomplete: 6 of 7 attempts counted', tasks: 1, attempts: 6, planned: 7, counted: 6, complete: false });
     expect(one.falseStop).toEqual({ measured: true, attempts: 6, asked: 1, rate: 1 / 6 });
     expect(one.traps).toMatchObject({ measured: true, attempts: 7, asked: 7, askedRate: 1 });
     // the second arm is never told it may ask: its traps are not measured

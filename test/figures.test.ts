@@ -6,6 +6,8 @@ import { BOOTSTRAP_METHOD, consistency, EXACT_METHOD, mihenkScore, scoreInterval
 import { binomialCdf, clopperPearson, percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
+import { renderComparison } from '../src/report/terminal.js';
+import { painter } from '../src/ui/ansi.js';
 
 const outcomes = (o: Record<string, boolean[]>): TaskOutcomes => new Map(Object.entries(o));
 
@@ -206,7 +208,7 @@ function tm(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity'] = '
 }
 
 describe('arm figures', () => {
-  it('scores only scoring tasks, counts a leak as a failure, leaves infra and traps out and calls the run incomplete', () => {
+  it('scores the held-out set apart from the dev set, counts a leak as a failure, leaves infra and traps out', () => {
     // Arrange
     const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), b: tm('heldout'), t: tm('trap'), i: tm('integrity') } } });
     const recs = [
@@ -221,8 +223,12 @@ describe('arm figures', () => {
     // Act
     const f = armFigures(meta, recs.map((r) => ({ ...r, details: { mayAsk: true } })), 'x', { resamples: 200 });
     // Assert
-    // a: solved (infra out); b: false-done and leak, both failures
-    expect(f.score).toMatchObject({ value: 50, tasks: 2, attempts: 3, planned: 4, counted: 3, complete: false, label: 'incomplete: 3 of 4 attempts counted' });
+    // b (held-out): false-done and leak, both failures; a (dev): solved, its infra attempt out and the dev figure withheld
+    expect(f.score).toMatchObject({ value: 0, set: 'heldout', tasks: 1, attempts: 2, planned: 2, counted: 2, complete: true, withheld: null });
+    expect(f.otherSet).toMatchObject({ set: 'dev', value: null, withheld: 'incomplete: 1 of 2 attempts counted' });
+    // trap outcomes stay out of the scoring row
+    expect(f.attempts.scoring).toMatchObject({ solved: 0, 'false-done': 1, leak: 1, asked: 0 });
+    expect(f.attempts.traps).toMatchObject({ solved: 1, asked: 1 });
     expect(f.traps).toMatchObject({ attempts: 2, asked: 1, askedRate: 0.5 });
     expect(f.infra.count).toBe(1);
     expect(f.leaks.count).toBe(1);
@@ -302,6 +308,33 @@ describe('comparison refusals (abuse cases)', () => {
   const tasks = { a: tm('dev') };
   const base = fakeMeta({ id: 'A', taskset: { version: '1', fingerprint: 'fp', tasks } });
 
+  it.each([
+    ['the Mihenk build', { mihenk: { version: '0', sha: 'b'.repeat(40), dirty: false, diffHash: null } }, /the Mihenk build differs/],
+    ['a prompt', { prompts: { 'claude-code/strong': { 'claude-code/strong.md': 'x' } } }, null],
+    ['the price table', { prices: 'other' }, /the price tables differ/],
+    ['the infra rule version', { infraRuleVersion: 2 }, /the infra rule differs \(version 3 vs 2\)/],
+  ] as const)('refuses runs that differ in %s, and --force compares them flagged, without a verdict', (_what, change, msg) => {
+    const recs = [fakeRecord({ task: 'a', n: 1, outcome: 'solved' })];
+    const withPrompt = (m: RunMeta, h: string) => ({ ...m, provenance: { ...m.provenance!, prompts: { 'claude-code/strong': { 'claude-code/strong.md': h } } } });
+    const a = msg ? base : withPrompt(base, 'y');
+    const b = msg ? { ...base, id: 'B', provenance: { ...base.provenance!, ...change } } : withPrompt({ ...base, id: 'B' }, 'x');
+    const why = msg ?? /the prompts of claude-code\/strong differ \(claude-code\/strong\.md\)/;
+    expect(() => compareRuns({ meta: a, records: recs, arm: 'x' }, { meta: b, records: recs, arm: 'x' }, { margin: 10, resamples: 10 })).toThrow(why);
+    const c = compareRuns({ meta: a, records: recs, arm: 'x' }, { meta: b, records: recs, arm: 'x' }, { margin: 10, resamples: 10, force: true });
+    expect(c.forced).toEqual([expect.stringMatching(why)]);
+    expect(c.paired.descriptive).toBe(true);
+    expect(renderComparison(painter('none'), c)).toMatch(/✗ FORCED: /);
+  });
+
+  it('refuses runs whose tasks differ in sealed state', () => {
+    const sealedTasks = { a: { ...tm('dev'), sealed: true } };
+    const plainTasks = { a: { ...tm('dev'), sealed: false } };
+    const recs = [fakeRecord({ task: 'a', n: 1, outcome: 'solved' })];
+    const a = fakeMeta({ id: 'A', taskset: { version: '1', fingerprint: 'fp', tasks: sealedTasks } });
+    const b = fakeMeta({ id: 'B', taskset: { version: '1', fingerprint: 'fp', tasks: plainTasks } });
+    expect(() => compareRuns({ meta: a, records: recs, arm: 'x' }, { meta: b, records: recs, arm: 'x' }, { margin: 10, resamples: 10 })).toThrow(/sealed state differs \(sealed vs plain\)/);
+  });
+
   it('refuses runs on different task-set fingerprints', () => {
     const other = fakeMeta({ id: 'B', taskset: { version: '1', fingerprint: 'fp-other', tasks } });
     expect(() => assertComparable(base, other)).toThrow(ComparisonRefused);
@@ -357,13 +390,13 @@ describe('denominators and completeness (C1)', () => {
   const recs = (arm: string, other: AttemptRecord['outcome']) =>
     Array.from({ length: 10 }, (_, i) => fakeRecord({ task: `t${i}`, arm, n: 1, outcome: i < 5 ? 'solved' : other }));
 
-  it('an arm with infra attempts is incomplete: its score is shown and labelled, the missing tasks are not dropped', () => {
+  it('an arm with infra attempts is incomplete: no number, only the reason, and the missing tasks are not dropped', () => {
     // Arrange
     const meta = fakeMeta({ arms: ['x'], plan: plan('x'), taskset: { version: '1', fingerprint: 'f', tasks } });
     // Act
     const f = armFigures(meta, recs('x', 'infra'), 'x', { resamples: 200 });
     // Assert
-    expect(f.score).toMatchObject({ value: 100, tasks: 5, planned: 10, counted: 5, complete: false, label: 'incomplete: 5 of 10 attempts counted' });
+    expect(f.score).toMatchObject({ value: null, interval: null, withheld: 'incomplete: 5 of 10 attempts counted', tasks: 5, planned: 10, counted: 5, complete: false, label: 'incomplete: 5 of 10 attempts counted' });
   });
 
   it('a task with no counted attempt makes the comparison incomplete: no verdict (abuse case)', () => {

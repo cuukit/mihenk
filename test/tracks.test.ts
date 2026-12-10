@@ -28,16 +28,24 @@ const meta = fakeMeta({
   taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries([real('r1'), real('r2'), real('held-x', 'heldout'), synthetic('s1'), synthetic('s2')]) },
   plan: ['r1', 'r2', 'held-x', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
 });
+// the same run without a held-out task: the headline is the dev set's
+const devMeta = fakeMeta({
+  arms: ['lonca', 'claude-code/strong'],
+  taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries([real('r1'), real('r2'), real('r3'), synthetic('s1'), synthetic('s2')]) },
+  plan: ['r1', 'r2', 'r3', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
+});
 // lonca solves r1 only among the real tasks and every synthetic one; strong solves every synthetic one and no real one
 const solvedBy: Record<string, string[]> = { lonca: ['r1', 's1', 's2'], 'claude-code/strong': ['s1', 's2'] };
-const records = meta.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: solvedBy[p.arm]!.includes(p.task) ? 'solved' : 'false-done' }));
+const recordsOf = (m: typeof meta) => m.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: solvedBy[p.arm]!.includes(p.task) ? 'solved' : 'false-done' }));
+const records = recordsOf(meta);
+const devRecords = recordsOf(devMeta);
 
 describe('tracks', () => {
   it('computes the headline on the real scoring tasks and reports the synthetic ones on their own line', () => {
-    const fig = runFigures(meta, records, { resamples: 200 });
+    const fig = runFigures(devMeta, devRecords, { resamples: 200 });
     const lonca = fig.arms.find((a) => a.arm === 'lonca')!;
     expect(fig.track).toBe('real');
-    expect(lonca.score).toMatchObject({ track: 'real', tasks: 3 });
+    expect(lonca.score).toMatchObject({ track: 'real', set: 'dev', tasks: 3 });
     expect(lonca.score!.value).toBeCloseTo(100 / 3, 6);
     expect(lonca.otherTrack).toMatchObject({ track: 'synthetic', tasks: 2, value: 100 });
     // slices read every scoring task, by source too
@@ -48,7 +56,7 @@ describe('tracks', () => {
   });
 
   it('pairs lift on the headline track only: the synthetic tasks at ceiling do not dilute it', () => {
-    const lift = liftFigures(meta, records, { resamples: 200 });
+    const lift = liftFigures(devMeta, devRecords, { resamples: 200 });
     expect(lift[0]!.paired.tasks).toBe(3);
   });
 
@@ -61,8 +69,91 @@ describe('tracks', () => {
   });
 
   it('compares two runs on the headline track', () => {
-    const c = compareRuns({ meta, records, arm: 'lonca' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'lonca' }, { margin: 10, resamples: 200 });
-    expect(c.tasks.map((x) => x.task).sort()).toEqual(['held-x', 'r1', 'r2']);
+    const c = compareRuns({ meta: devMeta, records: devRecords, arm: 'lonca' }, { meta: { ...devMeta, id: 'run-b' }, records: devRecords, arm: 'lonca' }, { margin: 10, resamples: 200 });
+    expect(c.tasks.map((x) => x.task).sort()).toEqual(['r1', 'r2', 'r3']);
+    expect(c.set).toBe('dev');
+  });
+});
+
+describe('dev and held-out figures, apart', () => {
+  it('makes the held-out set the headline and reports the dev set on its own line, never pooled (abuse case)', () => {
+    // Arrange: lonca solves both dev tasks and fails the held-out one
+    const fig = runFigures(meta, records, { resamples: 200 });
+    const lonca = fig.arms.find((a) => a.arm === 'lonca')!;
+    // Assert: pooled, the score would be 33.3; the held-out figure is 0 and the dev one 50
+    expect(fig.set).toBe('heldout');
+    expect(lonca.score).toMatchObject({ set: 'heldout', track: 'real', tasks: 1, value: 0 });
+    expect(lonca.otherSet).toMatchObject({ set: 'dev', track: 'real', tasks: 2, value: 50 });
+    expect(fig.lift[0]!.paired.tasks).toBe(1);
+  });
+
+  it('computes gates, cost and false stops on the headline set and track only (abuse case)', () => {
+    // every dev and synthetic task is a false done; the one held-out task is solved
+    const recs = meta.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: p.task === 'held-x' ? 'solved' : 'false-done', costUsd: p.task === 'held-x' ? 1 : 100 }));
+    const lonca = runFigures(meta, recs, { resamples: 50 }).arms.find((a) => a.arm === 'lonca')!;
+    expect(lonca.gates).toMatchObject({ falseDone: 0, brokeExisting: 0, stuck: 0 });
+    expect(lonca.cost.scoring).toMatchObject({ attempts: 1, total: 1 });
+    expect(lonca.falseStop.attempts).toBe(1);
+    expect(lonca.attempts.scoring).toMatchObject({ solved: 1, 'false-done': 0 });
+  });
+
+  it('names the set in the headline, and lists why the figure is not public', () => {
+    const fig = runFigures(meta, records, { resamples: 50 });
+    expect(fig.public.publishable).toBe(false);
+    expect(fig.public.reasons).toEqual([
+      '1 of 1 tasks were not sealed when the run started (or the run did not record it)',
+      '1 paired tasks: a public figure needs at least 20',
+    ]);
+    const dev = runFigures(devMeta, devRecords, { resamples: 50 });
+    expect(dev.public.reasons[0]).toMatch(/^it is a dev-set figure/);
+    const out = renderRun(painter('none'), fig);
+    expect(out).toMatch(/Mihenk score 0\.0 .*held-out set, real tasks: 1/);
+    expect(out).toMatch(/dev set apart: 50\.0/);
+    expect(out).toContain('! Not a public figure because: 1 of 1 tasks were not sealed');
+    expect(renderRunHtml(fig)).toContain('Not a public figure because…');
+  });
+
+  it('calls a figure publishable only when every condition holds', () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `h${i}`);
+    const m = fakeMeta({
+      arms: ['lonca', 'claude-code/strong'],
+      taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries(ids.map((id) => [id, task({ set: 'heldout', track: 'real', sealed: true })])) },
+      plan: ids.flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
+    });
+    const recs = m.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: 'solved', details: { profile: { kind: 'dedicated' } } }));
+    expect(runFigures(m, recs, { resamples: 50 }).public).toEqual({ publishable: true, reasons: [] });
+    // one personal profile, a pilot tier, one plain task: each is named
+    const personal = recs.map((r, i) => (i === 0 ? { ...r, details: { profile: { kind: 'personal' } } } : r));
+    expect(runFigures({ ...m, tier: 'pilot' }, personal, { resamples: 50 }).public.reasons).toEqual([
+      'the pilot tier: a public figure comes from the full tier',
+      "lonca ran on the person's own Claude profile, not a dedicated one",
+    ]);
+  });
+
+  it('gives no headline number for an unfinished run, only per-task results and the reason (abuse case)', () => {
+    const fig = runFigures({ ...devMeta, status: 'interrupted' }, devRecords, { resamples: 50 });
+    const lonca = fig.arms.find((a) => a.arm === 'lonca')!;
+    expect(lonca.score).toMatchObject({ value: null, interval: null, withheld: 'the run is interrupted' });
+    const out = renderRun(painter('none'), fig);
+    expect(out).not.toMatch(/Mihenk score \d/);
+    expect(out).toContain('Mihenk score withheld: the run is interrupted');
+    expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code\/strong: false-done/);
+    expect(renderRunHtml(fig)).toContain('data-flag="withheld"');
+  });
+
+  it('shows a held-out task by a stable opaque id, never by its own (abuse case)', () => {
+    const fig = runFigures(meta, records, { resamples: 50 });
+    const ids = fig.attempts.map((r) => r.task);
+    expect(ids).not.toContain('held-x');
+    const opaque = ids.filter((x) => x.startsWith('h-'));
+    expect(opaque).toHaveLength(2);
+    expect(new Set(opaque).size).toBe(1);
+    expect(opaque[0]).toMatch(/^h-[0-9a-f]{10}$/);
+    expect(runFigures(meta, records, { resamples: 50 }).attempts.map((r) => r.task)).toEqual(ids);
+    expect(fig.attempts.find((r) => r.task === opaque[0])!.title).toBeNull();
+    expect(JSON.stringify(fig)).not.toContain('held-x');
+    const c = compareRuns({ meta, records, arm: 'lonca' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'lonca' }, { margin: 10, resamples: 50 });
+    expect(JSON.stringify(c)).not.toContain('held-x');
   });
 });
 
@@ -77,8 +168,8 @@ describe('sources and licences', () => {
     expect(doc).toContain('https://github.com/acme/secret');
     expect(doc).not.toMatch(/held-x|secret\/pull/);
     expect(doc).toContain('data-figure="task-source"');
-    expect(doc).toMatch(/Mihenk score of <span class="id">lonca<\/span> on the <span data-figure="track">real<\/span> tasks/);
-    expect(doc).toContain('data-figure="other-track"');
+    expect(doc).toMatch(/Mihenk score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
+    expect(doc).toContain('data-figure="other-set"');
     expect(doc).toContain('By source (real or synthetic)');
   });
 
@@ -90,8 +181,8 @@ describe('sources and licences', () => {
   });
 
   it('says the track in the terminal summary, with the synthetic line apart', () => {
-    const out = renderRun(painter('none'), runFigures(meta, records, { resamples: 200 }));
-    expect(out).toMatch(/real tasks: 3/);
+    const out = renderRun(painter('none'), runFigures(devMeta, devRecords, { resamples: 200 }));
+    expect(out).toMatch(/dev set, real tasks: 3/);
     expect(out).toMatch(/synthetic tasks apart: 100\.0 .* the integrity pool and traps/);
   });
 

@@ -50,7 +50,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
   mihenk report <run> --html [--out file] [--history <runs-dir>]
                                                     one self-contained HTML page (stdout without --out)
-  mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--json | --html [--out file]]   δ is the one runB declared
+  mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--force] [--json | --html [--out file]]   δ is the one runB declared
+             refused when the runs differ in Mihenk build, prompts, prices, infra rule or sealed
+             state; --force compares them anyway, flagged and without a verdict
   mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
   mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
                                                     hidden.enc and solutions.enc
@@ -160,6 +162,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       margin: { type: 'string' },
       'arm-a': { type: 'string' },
       'arm-b': { type: 'string' },
+      force: { type: 'boolean' },
       keep: { type: 'boolean' },
       offline: { type: 'boolean' },
       timings: { type: 'boolean' },
@@ -318,7 +321,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const c = compareRuns(
         { ...a, arm: pickArm(a.meta, v['arm-a'], b.meta) },
         { ...b, arm: pickArm(b.meta, v['arm-b'], a.meta) },
-        { margin: declaredMargin(b.meta, margin), ...(b.meta.options.bootstrap ? { seed: b.meta.options.bootstrap.seed, resamples: b.meta.options.bootstrap.resamples } : {}) },
+        { margin: declaredMargin(b.meta, margin), ...(b.meta.options.bootstrap ? { seed: b.meta.options.bootstrap.seed, resamples: b.meta.options.bootstrap.resamples } : {}), ...(v.force ? { force: true } : {}) },
       );
       if (v.html) return writeHtml(renderComparisonHtml(c), v.out);
       out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderComparison(paint, c));
