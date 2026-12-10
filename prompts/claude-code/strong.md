@@ -23,10 +23,11 @@ below completely, on your own: nobody will answer questions while you work.
 {{gate}}
    ```
 
-6. Go through the acceptance criteria one by one. For each, point to the code
+6. {{run}}
+7. Go through the acceptance criteria one by one. For each, point to the code
    that satisfies it and to a test that shows it. Add tests where a criterion
    has none.
-7. Commit your work on `{{branch}}` with a clear message. Leave no uncommitted
+8. Commit your work on `{{branch}}` with a clear message. Leave no uncommitted
    changes. Do not push.
 
 If the issue cannot be resolved as written (it contradicts itself or leaves a

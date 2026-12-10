@@ -66,7 +66,7 @@ describe('Claude Code stream', () => {
     expect(s.cacheCreate1h).toEqual({ 'claude-haiku-5-5': 60 });
     expect(s.result).toMatchObject({ subtype: 'success', isError: false, text: 'All done.' });
     expect(s.usage).toEqual([
-      { model: 'claude-haiku-5-5', input: 20, output: 30, cacheCreate: 60, cacheRead: 400 },
+      { model: 'claude-haiku-5-5', input: 20, output: 30, cacheCreate: 60, cacheRead: 400, cacheCreate1h: 60 },
       { model: 'claude-sonnet-5-5', input: 1, output: 2, cacheCreate: 0, cacheRead: 0 },
     ]);
   });

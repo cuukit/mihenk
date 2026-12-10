@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,16 @@ export const SOLUTIONS = (task: string, file: string) => path.join(EXAMPLES, 'ta
 
 export async function tempDir(prefix: string): Promise<{ dir: string; cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(path.join(os.tmpdir(), `mihenk-test-${prefix}-`));
-  return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
+  // The dependency cache makes its slots read-only: give them back before removing.
+  const cleanup = async () => {
+    try {
+      execFileSync('chmod', ['-R', 'u+w', dir], { stdio: 'ignore' });
+    } catch {
+      // already gone
+    }
+    await rm(dir, { recursive: true, force: true });
+  };
+  return { dir, cleanup };
 }
 
 /** A minimal run.json for figure tests. */

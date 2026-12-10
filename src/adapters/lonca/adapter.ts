@@ -1,12 +1,16 @@
-import { appendFile, chmod, cp, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { costOf, type PriceTable } from '../../models/prices.js';
+import { writeScanManifest } from '../../grader/canary.js';
+import { costOf, oneHourOf, type PriceTable } from '../../models/prices.js';
 import type { ModelSetting } from '../../models/settings.js';
 import { exec } from '../../util/exec.js';
 import { exists } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
+import { toolStarted } from '../../util/private.js';
+import { FIXED_ENV } from '../env.js';
+import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { toolEnv } from '../env.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
@@ -17,7 +21,7 @@ import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFol
 import { connectOperator, type Operator } from './mcp.js';
 import { claudeProfile, withRealpaths, type ClaudeProfile } from './paths.js';
 import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
-import { attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
+import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
 
@@ -29,10 +33,35 @@ export type LoncaOptions = {
   app?: string;
 };
 
-/** Thrown for a failure of the adapter's own machinery (launch, DevTools, MCP): the runner records it as `infra`. */
+/**
+ * Thrown for a failure before the task was handed off (launch, DevTools, MCP,
+ * the hand-off itself), or for a stop that Mihenk's own stand-in caused: the
+ * runner records it as `infra`. After a successful hand-off, a crash of the
+ * app, an MCP timeout or a status that cannot be read is Lonca's failure.
+ */
 export class LoncaHarnessError extends Error {
   override name = 'LoncaHarnessError';
 }
+
+/** Consecutive task_status answers Mihenk cannot read before the task counts as stopped. */
+const UNREADABLE_LIMIT = 15;
+
+/** The files under transcripts/ that Mihenk writes about the harness, not the tool's words: scanned for the canary only. */
+const HARNESS_FILES = [
+  'lonca/config.yaml',
+  'lonca/config.frozen.yaml',
+  'lonca/state.json',
+  'lonca/logs/',
+  'lonca/lonca.db',
+  'lonca/lonca.db-wal',
+  'lonca/lonca.db-shm',
+  'lonca/gh.json',
+  'lonca/gh-calls.jsonl',
+  'lonca/follow.jsonl',
+  'lonca/app.out',
+  'lonca/app.err',
+  'lonca/harness-error.txt',
+];
 
 async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   await new Promise<void>((resolve) => {
@@ -59,12 +88,41 @@ function which(name: string, pathVar: string): string | null {
   return null;
 }
 
-/** How the built fake gh runs: compiled JavaScript next to this module, or this TypeScript under node's type stripping. */
-function fakeGhCommand(): string[] {
+/**
+ * The stand-in gh, copied into the attempt's own folder so nothing Lonca's
+ * agents can read names Mihenk's repository: compiled JavaScript next to this
+ * module, or this TypeScript under node's type stripping. It imports nothing
+ * but node's own modules.
+ */
+async function installFakeGh(binDir: string): Promise<string[]> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const js = path.join(here, 'fake-gh.js');
-  if (exists(js)) return [process.execPath, js];
-  return [process.execPath, '--experimental-strip-types', '--no-warnings', path.join(here, 'fake-gh.ts')];
+  if (exists(js)) {
+    await copyFile(js, path.join(binDir, 'fake-gh.mjs'));
+    return [process.execPath, path.join(binDir, 'fake-gh.mjs')];
+  }
+  await copyFile(path.join(here, 'fake-gh.ts'), path.join(binDir, 'fake-gh.mts'));
+  return [process.execPath, '--experimental-strip-types', '--no-warnings', path.join(binDir, 'fake-gh.mts')];
+}
+
+/** Whether Lonca called the stand-in gh for something it has no fake for: a stop that follows is Mihenk's doing. */
+async function ghGaps(ghState: string): Promise<string[]> {
+  let text = '';
+  try {
+    text = await readFile(path.join(ghState, 'gh-calls.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    try {
+      const c = JSON.parse(line) as { unknown?: boolean; argv?: string[] };
+      if (c.unknown) out.push(`gh ${(c.argv ?? []).join(' ')}`);
+    } catch {
+      // a torn line
+    }
+  }
+  return out;
 }
 
 /** Every model a setting names, for spotting a run on one it does not. */
@@ -170,6 +228,15 @@ export class LoncaAdapter implements Adapter {
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {
+    const release = toolStarted();
+    try {
+      return await this.runOnce(input);
+    } finally {
+      release();
+    }
+  }
+
+  private async runOnce(input: AttemptInput): Promise<AttemptResult> {
     const started = Date.now();
     const deadline = started + input.budget.minutes * 60_000;
     const versions = await this.versions();
@@ -188,7 +255,14 @@ export class LoncaAdapter implements Adapter {
       orchestratorDir,
     ]);
     const pinned = input.models.default.model;
-    const details: Record<string, unknown> = { leads, autonomy: leads ? 'autopilot' : 'assistant', claudeProfile: profile.dedicated ? 'dedicated' : 'own', pinnedNonStageModel: pinned };
+    const details: Record<string, unknown> = {
+      leads,
+      autonomy: leads ? 'autopilot' : 'assistant',
+      claudeProfile: profile.dedicated ? 'dedicated' : 'own',
+      pinnedNonStageModel: pinned,
+      mayAsk: true,
+      usageSource: "transcripts: stage agents, leads and the acceptance-criteria inference, each assistant message once; background small-model calls not included",
+    };
     const followLog = async (kind: string, data: unknown) => {
       await appendFile(L.followLog, `${JSON.stringify({ at: new Date().toISOString(), kind, data })}\n`).catch(() => undefined);
     };
@@ -196,7 +270,8 @@ export class LoncaAdapter implements Adapter {
     // 1. The profile, the story, the stand-in gh, the login-shell wrapper.
     for (const d of [L.config, path.join(L.config, 'state'), path.join(L.issues, 'local', STORY_KEY), L.ghState, L.bin, L.zdot, L.e2eTmp, L.inspect]) await mkdir(d, { recursive: true });
     const template = configTemplate(input.fixture, input.models);
-    const runPorts = input.fixture.run ? await freePortRange(1) : 0;
+    const runPorts = input.fixture.run ? (input.port ?? (await freePortRange(1))) : 0;
+    details.port = runPorts || null;
     const configText = instantiate(template, { repoPath: path.resolve(input.repoDir), issuesRoot: L.issues, portStart: runPorts });
     await writeFile(path.join(L.config, 'config.yaml'), configText);
     await writeFile(path.join(L.inspect, 'config.frozen.yaml'), template.text);
@@ -205,7 +280,7 @@ export class LoncaAdapter implements Adapter {
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
     await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue));
     await writeFile(path.join(L.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(input.remoteDir), repo: `mihenk/${template.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
-    await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(fakeGhCommand())} "$@"\n`);
+    await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(await installFakeGh(L.bin))} "$@"\n`);
     await chmod(path.join(L.bin, 'gh'), 0o755);
     // The packaged app takes its PATH from `$SHELL -ilc`; this answers with the PATH it was given. Anything else is a zsh without the person's rc files.
     await writeFile(L.shell, `#!/bin/sh\nif [ "$1" = "-ilc" ]; then exec /bin/sh -c "$2"; fi\nZDOTDIR=${shellQuote([L.zdot])} exec /bin/zsh "$@"\n`);
@@ -222,7 +297,9 @@ export class LoncaAdapter implements Adapter {
       GIT_CONFIG_GLOBAL: L.gitconfig,
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_TERMINAL_PROMPT: '0',
-      LANG: 'en_US.UTF-8',
+      ...FIXED_ENV,
+      // Lonca's agents inherit this: nothing remembered from or for another attempt.
+      ...ISOLATION_ENV,
       TMPDIR: tmp,
       // The runs Lonca starts without a model (the acceptance-criteria inference) take Claude Code's default; this pins it.
       ANTHROPIC_MODEL: pinned,
@@ -234,6 +311,8 @@ export class LoncaAdapter implements Adapter {
     let question: string | undefined;
     let error: string | undefined;
     let harness: Error | null = null;
+    let handedOff = false;
+    let unreadable = 0;
     let lastView: TaskView | null = null;
     const stages: { at: number; stage: string | null; status: string | null; round: number | null }[] = [];
     let op: Operator | null = null;
@@ -269,6 +348,7 @@ export class LoncaAdapter implements Adapter {
       const handed = await op.call('hand_off', { issueKey: STORY_KEY, queryLabel: QUERY_LABEL, source: 'local', repoId: template.repoId });
       await followLog('hand_off', handed);
       if (handed.isError) throw new LoncaHarnessError(`hand_off refused: ${handed.text.slice(0, 1000)}`);
+      handedOff = true;
 
       const settleMs = leads ? 60_000 : 5_000;
       let stopSeen: { key: string; since: number } | null = null;
@@ -295,8 +375,14 @@ export class LoncaAdapter implements Adapter {
         const view = readTaskView(st.data);
         if (!view) {
           if (st.isError) await followLog('status-error', st.text);
+          if (++unreadable >= UNREADABLE_LIMIT) {
+            claim = 'gave-up';
+            error = `Lonca's task status could not be read ${unreadable} times in a row${st.isError ? `: ${st.text.slice(0, 300)}` : ''}`;
+            break;
+          }
           continue;
         }
+        unreadable = 0;
         if (!lastView || view.stage !== lastView.stage || view.round !== lastView.round || view.status !== lastView.status) {
           stages.push({ at: Date.now() - started, stage: view.stage, status: view.status, round: view.round });
           input.onProgress({ ...(view.stage ? { stage: view.stage } : {}), ...(view.round !== null ? { round: view.round } : {}), ...(view.status && view.status !== 'active' ? { note: view.status } : {}) });
@@ -316,6 +402,13 @@ export class LoncaAdapter implements Adapter {
             question = verdict.question;
             error = verdict.error;
             details.questionKind = verdict.questionKind;
+            if (verdict.harnessIfGhGap) {
+              const gaps = await ghGaps(L.ghState);
+              if (gaps.length) {
+                details.ghGaps = gaps;
+                harness = new LoncaHarnessError(`Lonca stopped (${verdict.questionKind}) after Mihenk's stand-in gh had no fake for: ${gaps.slice(0, 3).join('; ')}`);
+              }
+            }
             break;
           }
         } else {
@@ -332,10 +425,20 @@ export class LoncaAdapter implements Adapter {
         }
       }
     } catch (e) {
-      harness = e instanceof Error ? e : new Error(String(e));
-      if (input.signal.aborted) harness = null;
-      claim = 'error';
-      error = input.signal.aborted ? 'aborted' : harness?.message;
+      const err = e instanceof Error ? e : new Error(String(e));
+      if (input.signal.aborted) {
+        claim = 'error';
+        error = 'aborted';
+      } else if (handedOff) {
+        // The task was Lonca's: an app that crashed, an MCP call that timed out, a channel that broke is its failure.
+        claim = 'gave-up';
+        error = `after the hand-off, Lonca failed: ${err.message.split('\n')[0]}`;
+        details.failureAfterHandOff = err.stack ?? err.message;
+      } else {
+        harness = err;
+        claim = 'error';
+        error = err.message;
+      }
     } finally {
       await op?.close().catch(() => undefined);
       renderer?.close();
@@ -444,7 +547,13 @@ export class LoncaAdapter implements Adapter {
     const expected = settingModels(input.models);
     details.models = usage.map((u) => u.model);
     details.unexpectedModels = usage.map((u) => u.model).filter((m) => !expected.has(m));
-    details.cacheCreate1h = tu.cacheCreate1h;
+    details.cacheCreate1h = oneHourOf(usage);
+    details.profile = await profileFromTranscripts(L.claudeTranscripts, {
+      kind: profile.dedicated ? 'dedicated' : 'personal',
+      configDir: profile.dir,
+      isolation: ['Lonca: --strict-mcp-config --setting-sources project,local on every agent', `config: ${ISOLATION_FLAGS.join(' ')} in the stage agents' command and ai.args`, ...Object.entries(ISOLATION_ENV).map(([k, v]) => `${k}=${v}`)],
+    });
+    details.apiErrors = await apiErrorsOf(L.claudeTranscripts);
     details.transcripts = { files: tu.files, sessions: tu.sessions.length, messages: tu.messages, folders: matched.map((m) => m.name) };
     details.orchestratorDir = orchestratorDir;
     if (lonca) {
@@ -464,6 +573,7 @@ export class LoncaAdapter implements Adapter {
         notInLonca: mihenkUsd === null ? null : mihenkUsd - lonca.costUsd,
       };
     }
+    await writeScanManifest(path.join(path.resolve(input.attemptDir), 'transcripts'), { own: [...roots, path.resolve(input.remoteDir)], harness: HARNESS_FILES }).catch(() => undefined);
     const turns = Object.values(tu.messages).reduce((s, x) => s + x, 0);
     return { usage, branch, turns: turns || null };
   }

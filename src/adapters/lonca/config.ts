@@ -140,11 +140,13 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
         label: 'Claude Code (stage agent)',
         kind: 'claude',
         status: 'hook',
-        command: 'claude --permission-mode auto {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}',
+        // Lonca appends the same isolation flags itself; written here too so the config says what runs.
+        command: 'claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}',
       },
       { id: LEAD_AGENT_ID, label: 'Claude Code (leads)', kind: 'claude', command: 'claude' },
     ],
-    ai: { command: 'claude', args: ['-p', '{{model}}', '{{readDirs}}', '{{tools}}', '--output-format', 'stream-json', '--verbose'], timeout_ms: 120000 },
+    // The headless runs (the acceptance-criteria inference) get the isolation flags here: Lonca adds them only where it passes an isolation.
+    ai: { command: 'claude', args: ['-p', '--setting-sources', 'project,local', '--strict-mcp-config', '{{model}}', '{{readDirs}}', '{{tools}}', '--output-format', 'stream-json', '--verbose'], timeout_ms: 120000 },
     orchestration: {
       concurrency: 1,
       workspace_lead: { agent: LEAD_AGENT_ID, model: lead.model, effort: lead.effort, transport: 'cli' },

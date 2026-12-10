@@ -58,11 +58,19 @@ export class UsageCounter {
     const cacheCreate1h: Record<string, number> = {};
     const messages: Record<string, number> = {};
     for (const { model, usage: u } of this.byId.values()) {
-      usage = addUsage(usage, [
-        { model, input: n(u.input_tokens), output: n(u.output_tokens), cacheCreate: n(u.cache_creation_input_tokens), cacheRead: n(u.cache_read_input_tokens) },
-      ]);
       const cc = u.cache_creation as Json | undefined;
-      if (cc && n(cc.ephemeral_1h_input_tokens)) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + n(cc.ephemeral_1h_input_tokens);
+      const long = cc ? n(cc.ephemeral_1h_input_tokens) : 0;
+      usage = addUsage(usage, [
+        {
+          model,
+          input: n(u.input_tokens),
+          output: n(u.output_tokens),
+          cacheCreate: n(u.cache_creation_input_tokens),
+          cacheRead: n(u.cache_read_input_tokens),
+          ...(long ? { cacheCreate1h: long } : {}),
+        },
+      ]);
+      if (long) cacheCreate1h[model] = (cacheCreate1h[model] ?? 0) + long;
       messages[model] = (messages[model] ?? 0) + 1;
     }
     return { usage: usage.sort((a, b) => a.model.localeCompare(b.model)), cacheCreate1h, messages, sessions: [...this.sessions].sort() };
@@ -152,4 +160,28 @@ export async function attemptProjectDirs(projectsDir: string, roots: readonly st
 /** Copy the attempt's transcript folders into `dest`/<folder name>. */
 export async function copyProjectDirs(matches: readonly ProjectMatch[], dest: string): Promise<void> {
   for (const m of matches) await cp(m.dir, path.join(dest, m.name), { recursive: true });
+}
+
+/**
+ * The API errors Claude Code recorded in an attempt's transcripts (its
+ * stand-in messages, `isApiErrorMessage`), by kind: evidence only. Lonca
+ * records no structured cause for a stop, so these never make an attempt
+ * `infra` (docs/infra-rule.md).
+ */
+export async function apiErrorsOf(dir: string): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const f of await walkJsonl(dir)) {
+    for (const line of (await readFile(f, 'utf8')).split('\n')) {
+      if (!line.includes('isApiErrorMessage')) continue;
+      try {
+        const ev = JSON.parse(line) as Json;
+        if (ev.isApiErrorMessage !== true) continue;
+        const kind = typeof ev.error === 'string' ? ev.error : 'unknown';
+        out[kind] = (out[kind] ?? 0) + 1;
+      } catch {
+        // a torn line
+      }
+    }
+  }
+  return out;
 }

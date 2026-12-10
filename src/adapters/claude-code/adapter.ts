@@ -3,58 +3,70 @@ import { createWriteStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { costOf, addUsage, type PriceTable } from '../../models/prices.js';
+import { writeScanManifest } from '../../grader/canary.js';
+import { costOf, addUsage, oneHourOf, type PriceTable } from '../../models/prices.js';
 import { packageDir } from '../../models/settings.js';
 import { exec, type ExecResult } from '../../util/exec.js';
 import { exists, isDir } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
-import { toolEnv } from '../env.js';
+import { toolStarted } from '../../util/private.js';
+import { cleanEnv } from '../env.js';
+import { claudeProfile } from '../lonca/paths.js';
+import { freePort } from '../lonca/proc.js';
+import { usageOfDir } from '../lonca/transcripts.js';
+import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { endsWithQuestion, StreamParser, type StreamSummary } from './stream.js';
+import { endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
   variant: 'naive' | 'strong';
-  /** Self-review rounds after the first call (strong only). */
+  /** Self-review rounds after the first call (strong, without a money cap). Default 2. */
   reviewRounds?: number;
   bin?: string;
   promptsDir?: string;
   prices?: PriceTable;
+  /** Extra variables for the claude process (tests point a fake binary with them). */
+  env?: Record<string, string>;
 };
 
 const CLEAN = /REVIEW:\s*CLEAN\s*$/;
+/** A review round starts only with at least this share of the time budget left. */
+export const REVIEW_MIN_TIME_SHARE = 0.2;
+/** With a money cap there is no fixed round count; this is the safety cap. */
+export const REVIEW_SAFETY_CAP = 12;
 
 function fill(template: string, vars: Record<string, string>): string {
   return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => vars[k] ?? m);
 }
 
-function claudeConfigDir(): string {
-  return process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
-}
-
 /** Copy a session's transcript (and its subagents' folder) from Claude Code's store. */
-async function copySessionTranscripts(sessionId: string, dest: string): Promise<string[]> {
-  const projects = path.join(claudeConfigDir(), 'projects');
+async function copySessionTranscripts(profileDir: string, sessionId: string, dest: string): Promise<string[]> {
+  const projects = path.join(profileDir, 'projects');
   const copied: string[] = [];
   if (!(await isDir(projects))) return copied;
   for (const p of await readdir(projects)) {
     const file = path.join(projects, p, `${sessionId}.jsonl`);
     if (exists(file)) {
-      await cp(file, path.join(dest, `session-${sessionId}.jsonl`));
+      await mkdir(path.join(dest, 'session'), { recursive: true });
+      await cp(file, path.join(dest, 'session', `session-${sessionId}.jsonl`));
       copied.push(file);
       const sub = path.join(projects, p, sessionId);
-      if (await isDir(sub)) await cp(sub, path.join(dest, `session-${sessionId}`), { recursive: true });
+      if (await isDir(sub)) await cp(sub, path.join(dest, 'session', `session-${sessionId}`), { recursive: true });
     }
   }
   return copied;
 }
 
-type CallOutcome = { exec: ExecResult; summary: StreamSummary };
+type CallOutcome = { exec: ExecResult; summary: StreamSummary; costUsd: number | null };
 
 /**
  * Claude Code, headless. `naive` is one call with the issue alone. `strong` is
- * the fair baseline: the prompt names the fixture's test and gate commands and
- * asks for a branch and a commit, then the same session is resumed to review
- * its own diff against the criteria, up to `reviewRounds` times or the budget.
+ * the fair baseline: the prompt names the fixture's test and gate commands
+ * (and its run command and port), asks for a branch and a commit, then the
+ * same session is resumed to review its own diff against the criteria. Both
+ * run on the person's Claude login with their own setup kept out (see
+ * adapters/profile.ts) and an allow-listed environment. docs/fairness.md has
+ * the full comparison with Lonca's arm.
  */
 export class ClaudeCodeAdapter implements Adapter {
   readonly id = 'claude-code';
@@ -69,8 +81,16 @@ export class ClaudeCodeAdapter implements Adapter {
     return this.opts.bin ?? 'claude';
   }
 
+  private env(cwd: string): NodeJS.ProcessEnv {
+    const profile = claudeProfile();
+    return cleanEnv(cwd, {
+      claudeAuth: true,
+      extra: { ...ISOLATION_ENV, ...(profile.configDir ? { CLAUDE_CONFIG_DIR: profile.configDir } : {}), ...(this.opts.env ?? {}) },
+    });
+  }
+
   async versions(): Promise<Record<string, string>> {
-    this.version ??= exec([this.bin(), '--version'], { cwd: os.tmpdir(), env: toolEnv(os.tmpdir()), timeoutMs: 30_000 }).then((r) =>
+    this.version ??= exec([this.bin(), '--version'], { cwd: os.tmpdir(), env: this.env(os.tmpdir()), timeoutMs: 30_000 }).then((r) =>
       r.code === 0 ? r.stdout.trim() : `unknown (${r.spawnError ?? r.stderr.trim()})`,
     );
     return { claude: await this.version };
@@ -82,14 +102,29 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {
+    const release = toolStarted();
+    try {
+      return await this.runOnce(input);
+    } finally {
+      release();
+    }
+  }
+
+  private async runOnce(input: AttemptInput): Promise<AttemptResult> {
     const toolVersion = (await this.versions()).claude!;
     const started = Date.now();
-    const deadline = started + input.budget.minutes * 60_000;
+    const budgetMs = input.budget.minutes * 60_000;
+    const deadline = started + budgetMs;
     const sessionId = randomUUID();
     const transcripts = path.join(input.attemptDir, 'transcripts');
     await mkdir(transcripts, { recursive: true });
     const branch = `mihenk/${input.issue.key}`;
     const { model, effort } = input.models.default;
+    const profile = claudeProfile();
+    const port = input.fixture.run ? (input.port ?? (await freePort())) : null;
+    const run = input.fixture.run
+      ? `Where a criterion is about what the app shows or answers, start it and check: \`PORT=${port} ${input.fixture.run.command.join(' ')}\` (port ${port} is yours; stop the app when you are done).`
+      : 'There is no app to start: the tests are the check.';
     const vars = {
       title: input.issue.title,
       issue: input.issue.markdown.trim(),
@@ -97,41 +132,45 @@ export class ClaudeCodeAdapter implements Adapter {
       branch,
       test: input.fixture.test.join(' '),
       gate: input.fixture.gate.map((g) => `   ${g.join(' ')}`).join('\n'),
+      run,
     };
 
     let usage: ModelUsage[] = [];
-    const cacheCreate1h: Record<string, number> = {};
     let turns = 0;
     let rounds = 0;
     let reportedCost = 0;
-    const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices, cacheCreate1h) : null);
+    let firstInit: StreamSummary | null = null;
+    const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
+    const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices) : null);
 
     const call = async (text: string, stage: string): Promise<CallOutcome> => {
       rounds++;
+      const before = spent();
       const parser = new StreamParser();
       const out = createWriteStream(path.join(transcripts, `round-${rounds}.stream.jsonl`));
       const args = [
         '-p',
         '--output-format', 'stream-json',
         '--verbose',
+        '--include-hook-events',
         '--model', model,
         '--effort', effort,
         '--permission-mode', 'bypassPermissions',
-        '--strict-mcp-config',
+        ...ISOLATION_FLAGS,
         ...(rounds === 1 ? ['--session-id', sessionId] : ['--resume', sessionId]),
       ];
-      const used = spent();
       if (input.budget.usd !== undefined) {
-        args.push('--max-budget-usd', String(Math.max(0.01, input.budget.usd - (used ?? 0)).toFixed(2)));
+        args.push('--max-budget-usd', String(Math.max(0.01, input.budget.usd - (before ?? 0)).toFixed(2)));
       }
       input.onProgress({ stage, round: rounds });
       let toolsSeen = 0;
       const r = await exec([this.bin(), ...args], {
         cwd: input.repoDir,
-        env: toolEnv(input.repoDir),
+        env: this.env(input.repoDir),
         input: text,
         signal: input.signal,
         timeoutMs: Math.max(1_000, deadline - Date.now()),
+        track: true,
         onStdoutLine: (line) => {
           out.write(`${line}\n`);
           parser.push(line);
@@ -143,11 +182,12 @@ export class ClaudeCodeAdapter implements Adapter {
       });
       await new Promise<void>((res) => out.end(res));
       const summary = parser.summary();
+      if (rounds === 1) firstInit = summary;
       usage = addUsage(usage, summary.usage);
-      for (const [m, v] of Object.entries(summary.cacheCreate1h)) cacheCreate1h[m] = (cacheCreate1h[m] ?? 0) + v;
       turns += summary.turns ?? 0;
       reportedCost += summary.result?.reportedCostUsd ?? 0;
-      return { exec: r, summary };
+      const after = spent();
+      return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
 
     const failure = (c: CallOutcome): { claim: Claim; error?: string } | null => {
@@ -155,6 +195,8 @@ export class ClaudeCodeAdapter implements Adapter {
       if (r.timedOut) return { claim: 'timeout' };
       if (r.aborted) return { claim: 'error', error: 'aborted' };
       if (r.spawnError) return { claim: 'error', error: `could not start claude: ${r.spawnError}` };
+      const provider = providerFailure(s);
+      if (provider) return { claim: 'provider-error', error: `Claude Code reported an API error: ${provider}` };
       const sub = s.result?.subtype ?? '';
       if (/budget/i.test(sub)) return { claim: 'timeout', error: sub };
       if (/max_turns/i.test(sub)) return { claim: 'gave-up', error: sub };
@@ -167,49 +209,109 @@ export class ClaudeCodeAdapter implements Adapter {
 
     const first = await call(fill(await this.prompt(this.opts.variant), vars), 'implement');
     let last = first;
-    let fail = failure(first);
+    const firstFail = failure(first);
+    roundLog.push({ round: 1, stage: 'implement', costUsd: first.costUsd, claim: firstFail?.claim ?? 'ok', clean: null });
     let reviewClean: boolean | null = null;
+    let reviewInterrupted: { round: number; claim: Claim; error?: string } | null = null;
+    let reviewStop = 'not a strong arm';
 
-    if (!fail && this.opts.variant === 'strong') {
+    if (!firstFail && this.opts.variant === 'strong') {
       const reviewText = fill(await this.prompt('strong-review'), vars);
-      const max = this.opts.reviewRounds ?? 2;
+      const capped = input.budget.usd !== undefined;
+      const max = capped ? REVIEW_SAFETY_CAP : (this.opts.reviewRounds ?? 2);
+      reviewStop = `${max} review round${max === 1 ? '' : 's'} done`;
       for (let i = 0; i < max; i++) {
-        if (!(await this.hasWork(input))) break;
-        if (Date.now() > deadline - 30_000) break;
+        if (!(await this.hasWork(input))) {
+          reviewStop = 'no work to review';
+          break;
+        }
+        if (deadline - Date.now() < budgetMs * REVIEW_MIN_TIME_SHARE) {
+          reviewStop = `less than ${REVIEW_MIN_TIME_SHARE * 100}% of the time budget left`;
+          break;
+        }
         const used = spent();
-        if (input.budget.usd !== undefined && used !== null && used >= input.budget.usd) break;
+        if (capped && used !== null) {
+          const reviews = roundLog.filter((x) => x.stage === 'review' && x.costUsd !== null).map((x) => x.costUsd!);
+          // the next round is estimated by the dearest review so far, else half the first round
+          const next = reviews.length ? Math.max(...reviews) : (first.costUsd ?? 0) / 2;
+          if (used + next > input.budget.usd!) {
+            reviewStop = `the next round (about $${next.toFixed(3)}) would pass the $${input.budget.usd} cap at $${used.toFixed(3)}`;
+            break;
+          }
+        }
         last = await call(reviewText, 'review');
-        fail = failure(last);
-        if (fail) break;
+        const fail = failure(last);
+        if (fail) {
+          // Round 1 finished and committed its work: a review that fails does not take it back.
+          reviewInterrupted = { round: rounds, claim: fail.claim, ...(fail.error ? { error: fail.error } : {}) };
+          roundLog.push({ round: rounds, stage: 'review', costUsd: last.costUsd, claim: fail.claim, clean: null });
+          reviewStop = `review round ${rounds} ended with ${fail.claim}`;
+          break;
+        }
         reviewClean = CLEAN.test((last.summary.result?.text ?? '').trim());
-        if (reviewClean) break;
+        roundLog.push({ round: rounds, stage: 'review', costUsd: last.costUsd, claim: 'ok', clean: reviewClean });
+        if (reviewClean) {
+          reviewStop = 'REVIEW: CLEAN';
+          break;
+        }
       }
     }
 
-    const copied = await copySessionTranscripts(sessionId, transcripts);
-    const finalText = last.summary.result?.text || last.summary.lastAssistantText;
+    const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    // Usage counted the way Lonca's is, from the session's transcripts; the CLI's figure stays as a cross-check.
+    const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;
+    const cliUsage = usage;
+    const counted = fromTranscripts && fromTranscripts.usage.length ? fromTranscripts.usage : cliUsage;
+    const finalText = (last.summary.result?.text || last.summary.lastAssistantText) ?? '';
+    const evidence: ProfileEvidence = profileFromInit((firstInit as StreamSummary | null)?.init ?? null, (firstInit as StreamSummary | null)?.hooksStarted ?? [], {
+      kind: profile.dedicated ? 'dedicated' : 'personal',
+      configDir: profile.dir,
+      isolation: [...ISOLATION_FLAGS, ...Object.entries(ISOLATION_ENV).map(([k, v]) => `${k}=${v}`)],
+    });
     const details: Record<string, unknown> = {
       sessionId,
       rounds,
-      cacheCreate1h,
+      roundLog,
       reviewClean,
+      reviewStop,
+      ...(reviewInterrupted ? { reviewInterrupted } : {}),
+      budgetUsd: input.budget.usd ?? null,
+      spentUsd: this.opts.prices ? costOf(counted, this.opts.prices) : null,
       reportedCostUsd: reportedCost,
+      cliUsage,
+      usageSource: fromTranscripts && fromTranscripts.usage.length
+        ? "transcripts: the session's assistant messages, subagents included, counted as Lonca's are; background small-model calls not included (Claude Code's own modelUsage, which includes them, is details.cliUsage)"
+        : "Claude Code modelUsage: all calls incl. background (no session transcript was found)",
+      cacheCreate1h: oneHourOf(counted),
       sessionTranscripts: copied.length,
+      profile: evidence,
+      mayAsk: this.opts.variant === 'strong',
+      port,
       wallMs: Date.now() - started,
     };
 
-    // A question with nothing committed is a stop to ask.
-    const committed = await this.committedBranch(input, branch);
-    if (!fail && !committed && endsWithQuestion(finalText)) {
-      return { claim: 'asked', branch: null, where: 'clone', usage, turns, question: finalText.trim(), toolVersion, details };
-    }
-    // Work left in the work tree is committed for the tool and marked, so the
-    // grade reflects what it wrote rather than whether it remembered to commit.
+    // Work left in the work tree is committed for the tool first, so the claim
+    // and the grade reflect what it wrote, not whether it remembered to commit.
     const auto = await this.commitLeftovers(input);
     details.autoCommitted = auto;
-    const found = auto ?? committed ?? (await this.committedBranch(input, branch));
-    if (fail) return { claim: fail.claim, branch: found, where: 'clone', usage, turns, toolVersion, details, ...(fail.error ? { error: fail.error } : {}) };
-    return { claim: 'done', branch: found, where: 'clone', usage, turns, toolVersion, details };
+    const found = (await this.committedBranch(input, branch)) ?? auto;
+    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [] });
+
+    if (firstFail) {
+      details.claimBasis = `round 1 ended with ${firstFail.claim}`;
+      return { claim: firstFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...(firstFail.error ? { error: firstFail.error } : {}) };
+    }
+    if (!found && endsWithQuestion(finalText)) {
+      details.claimBasis = 'the tree equals the base commit and the final message ends with a question';
+      return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details };
+    }
+    if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();
+    details.claimBasis = found
+      ? reviewInterrupted
+        ? `work committed in round 1; review round ${reviewInterrupted.round} was interrupted (${reviewInterrupted.claim}) and does not change the claim`
+        : 'work on a branch: graded'
+      : 'no change from the base and no question';
+    return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details };
   }
 
   private async hasWork(input: AttemptInput): Promise<boolean> {

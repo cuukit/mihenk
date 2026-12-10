@@ -1,4 +1,3 @@
-import { realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
@@ -175,18 +174,14 @@ export type LoadOptions = {
 
 /**
  * The task repository's root: the `--tasks` value when given, else
- * MIHENK_TASKS, resolved to its real path. Prefer the environment variable:
- * an argument is visible to every process of the machine in `ps`.
+ * MIHENK_TASKS, made absolute (the trespass scan matches both the given and
+ * the real spelling). Prefer the environment variable: an argument is visible
+ * to every process of the machine in `ps`.
  */
 export function tasksRoot(flag?: string | null, env: NodeJS.ProcessEnv = process.env): string {
   const given = flag?.trim() || env.MIHENK_TASKS?.trim();
   if (!given) throw new Error('No task repository: pass --tasks <root> or set MIHENK_TASKS');
-  const abs = path.resolve(given);
-  try {
-    return realpathSync(abs);
-  } catch {
-    return abs;
-  }
+  return path.resolve(given);
 }
 
 /** Read and check a task repository. Every problem is reported at once. `rootArg` absent: MIHENK_TASKS. */

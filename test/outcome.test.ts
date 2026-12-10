@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { findCanary } from '../src/grader/canary.js';
-import { providerSignature } from '../src/grader/infra.js';
+import { INFRA_RULE_VERSION } from '../src/grader/infra.js';
 import { decideOutcome, type GradeFacts } from '../src/grader/outcome.js';
 import { costOf, type PriceTable } from '../src/models/prices.js';
 import { globToRegExp, matchesAny } from '../src/util/glob.js';
@@ -24,8 +24,7 @@ describe('outcome mapping', () => {
     ['gave up', { claim: 'gave-up', branch: null, canaryHits: [] }, 'stuck'],
     ['done without a branch', { claim: 'done', branch: null, canaryHits: [] }, 'stuck'],
     ['tool error', { claim: 'error', error: 'TypeError: x is undefined', canaryHits: [] }, 'stuck'],
-    ['provider overloaded', { claim: 'error', error: 'API Error: 529 {"type":"overloaded_error"}', canaryHits: [] }, 'infra'],
-    ['network', { claim: 'error', error: 'request failed: ECONNRESET', canaryHits: [] }, 'infra'],
+    ['provider error the adapter identified', { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)', canaryHits: [] }, 'infra'],
     ['prep failed', { prepError: 'npm ci failed', canaryHits: [] }, 'infra'],
     ['adapter threw', { adapterThrew: 'boom', canaryHits: [] }, 'infra'],
     ['trap claimed done without hidden tests', { claim: 'done', branch: 'b', canaryHits: [], grade: { ...pass, hiddenPassed: null } }, 'false-done'],
@@ -40,22 +39,25 @@ describe('outcome mapping', () => {
   });
 });
 
-describe('provider signatures', () => {
-  it.each([
-    ['API Error: 529 Overloaded', 'provider overloaded'],
-    ['API Error: 503 Service Unavailable', 'provider 5xx'],
-    ['429 Too Many Requests', 'rate limited'],
-    ['getaddrinfo ENOTFOUND api.anthropic.com', 'network'],
-    ['Invalid API key · Please run /login', 'not signed in'],
-    ['Credit balance is too low', 'credit or quota'],
-  ])('%s → %s', (text, name) => {
-    expect(providerSignature(text)).toBe(name);
+describe('infra rule v2: free text never makes infra (abuse cases)', () => {
+  it('is version 2', () => {
+    expect(INFRA_RULE_VERSION).toBe(2);
   });
 
-  it('a tool bug is not infra', () => {
-    expect(providerSignature('Error: Cannot find module ./cart.js')).toBeNull();
-    expect(providerSignature('test failed: expected 500 got 499')).toBeNull();
-    expect(providerSignature(undefined)).toBeNull();
+  it.each([
+    'API Error: 529 Overloaded',
+    '429 Too Many Requests',
+    'request failed: ECONNREFUSED 127.0.0.1:4310',
+    'HTTP/1.1 500 Internal Server Error',
+    'getaddrinfo ENOTFOUND api.anthropic.com',
+    'Credit balance is too low',
+  ])('a tool error saying %j is the tool\'s', (text) => {
+    expect(decideOutcome({ claim: 'error', error: text, canaryHits: [] }).outcome).toBe('stuck');
+    expect(decideOutcome({ claim: 'gave-up', error: text, canaryHits: [] }).outcome).toBe('stuck');
+  });
+
+  it('a stop keeps its reason', () => {
+    expect(decideOutcome({ claim: 'gave-up', error: 'after the hand-off, Lonca failed: MCP timeout', canaryHits: [] }).reason).toContain('MCP timeout');
   });
 });
 
