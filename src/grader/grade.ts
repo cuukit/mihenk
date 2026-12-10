@@ -171,6 +171,13 @@ function baseDirsOf(inBase: string[]): Set<string> {
  * hang fails that command, which is the tool's failure. The grader's folder is
  * made only when no tool process of this Mihenk is running.
  */
+/** The command line and git's own last word (a full disk, a lock), which validate shows without the log. */
+function firstAndLast(message: string): string {
+  const lines = message.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length <= 1) return lines[0] ?? '';
+  return `${lines[0]} — ${lines[lines.length - 1]}`;
+}
+
 export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
   if (!i.whileToolsRun) await whenNoTools();
   const fixture = i.task.fixture;
@@ -187,7 +194,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
     try {
       work = await clone(root, 'existing', i);
     } catch (e) {
-      return { ...base, graderError: e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${(e as Error).message.split('\n')[0]}`, log: log + String(e) };
+      return { ...base, graderError: e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`, log: log + String(e) };
     }
     const diff = await git(work, ['diff', '--binary', i.baseSha, 'HEAD']);
     base.diff = diff;
