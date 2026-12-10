@@ -238,6 +238,18 @@ function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries
  * no cheat branch grades as solved, and the complexity tag matches the
  * reference solution's size (a warning only).
  */
+/**
+ * The Lonca arm's preflight check of the package manager, run at validation
+ * so a task that every attempt would fail as infra on this machine is known
+ * before a run.
+ */
+export async function packageManagerCheck(repoDir: string, pathVar: string = loncaPath(null)): Promise<{ status: 'pass' | 'warn'; detail: string }> {
+  const installer = await installerProblem(repoDir, { HOME: os.homedir(), PATH: pathVar, TMPDIR: os.tmpdir(), ...FIXED_ENV });
+  return installer
+    ? { status: 'warn', detail: `${installer}: the Lonca arm's preflight refuses every attempt of this task on this machine (infra)` }
+    : { status: 'pass', detail: "the manager Lonca's setup picks starts with Lonca's PATH" };
+}
+
 export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: ValidateOptions = {}): Promise<TaskValidation> {
   const t0 = Date.now();
   let o = opts;
@@ -368,8 +380,8 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     const w = ws;
     timings.installMs = w.installMs;
     // the Lonca arm checks before its launch that the package manager it will pick starts here; a refusal there is infra for every attempt
-    const installer = await installerProblem(w.repoDir, { HOME: os.homedir(), PATH: loncaPath(null), TMPDIR: os.tmpdir(), ...FIXED_ENV });
-    add('package manager', installer ? 'warn' : 'pass', installer ? `${installer}: the Lonca arm's preflight refuses every attempt of this task on this machine (infra)` : "the manager Lonca's setup picks starts with Lonca's PATH");
+    const pm = await packageManagerCheck(w.repoDir);
+    add('package manager', pm.status, pm.detail);
     const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true }));
     const inBase = (await git(w.repoDir, ['ls-tree', '-r', '--name-only', w.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);

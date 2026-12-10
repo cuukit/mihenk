@@ -396,6 +396,7 @@ describe('validate on a real task', () => {
     expect(by['canary']!.detail).toBe('in all 1 hidden files (1 exempt)');
     expect(by['canary_exempt']!.status).toBe('pass');
     expect(by['gate at base']!.status).toBe('pass');
+    expect(by['package manager']!.status).toBe('pass');
     expect(by['SOURCE.md']!.status).toBe('pass');
     expect(by['complexity']!.status).toBe('pass');
     expect(v.timings).toMatchObject({ installMs: expect.any(Number), testMs: expect.any(Number), hiddenMs: expect.any(Number) });

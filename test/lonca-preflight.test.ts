@@ -2,6 +2,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { installerProblem, loncaManager } from '../src/adapters/lonca/preflight.js';
+import { packageManagerCheck } from '../src/validate.js';
 import { tempDir } from './helpers/env.js';
 
 let t: Awaited<ReturnType<typeof tempDir>>;
@@ -69,5 +70,18 @@ describe("the check of Lonca's install step before the launch", () => {
 
   it('has nothing to check in a repository without a package.json', async () => {
     expect(await installerProblem(repo, env())).toBeNull();
+  });
+});
+
+describe('the same check in validate', () => {
+  it('warns that every Lonca attempt would be infra when the manager does not start (abuse case)', async () => {
+    await writeFile(path.join(repo, 'package.json'), '{}');
+    await writeFile(path.join(repo, 'pnpm-lock.yaml'), '');
+    await fakeTool('pnpm', 'echo "ERR_PNPM_BAD_PM_VERSION error: this project wants pnpm 99" >&2; exit 1');
+    const bad = await packageManagerCheck(repo, `${bin}:/usr/bin:/bin`);
+    expect(bad.status).toBe('warn');
+    expect(bad.detail).toMatch(/"pnpm --version" fails there .*ERR_PNPM_BAD_PM_VERSION.*preflight refuses every attempt/);
+    await fakeTool('pnpm', 'echo 9.0.0');
+    expect((await packageManagerCheck(repo, `${bin}:/usr/bin:/bin`)).status).toBe('pass');
   });
 });
