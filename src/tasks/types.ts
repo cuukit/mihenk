@@ -139,6 +139,8 @@ export type TaskRepo = {
   fixtures: Map<string, LoadedFixture>;
   /** Hash of the version and every task's id and hash. */
   fingerprint: string;
+  /** Tasks held out of the set for a reason of substance (taskset.yaml `quarantine:`): listed, never loaded or run. */
+  quarantine: { id: string; reason: string }[];
 };
 
 /** The sets that count toward the Mihenk score. */

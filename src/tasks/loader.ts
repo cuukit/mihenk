@@ -345,10 +345,16 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   if (!Array.isArray(o.tasks)) c.fail('tasks', 'must be a list of task ids');
   const dup = ids.filter((x, i) => ids.indexOf(x) !== i);
   if (dup.length) c.fail('tasks', `lists ${[...new Set(dup)].join(', ')} more than once`);
+  const quarantine = parseQuarantine(o.quarantine, c);
+  for (const q of quarantine) if (ids.includes(q.id)) c.fail('quarantine', `"${q.id}" is also listed in tasks: a quarantined task is never run, list it in one place`);
   problems.push(...c.errors);
 
   const wanted = opts.only?.length ? opts.only : ids;
-  for (const w of wanted) if (!ids.includes(w)) problems.push(`${tsFile}: tasks: "${w}" is not listed`);
+  for (const w of wanted) {
+    if (ids.includes(w)) continue;
+    const q = quarantine.find((x) => x.id === w);
+    problems.push(q ? `${tsFile}: "${w}" is quarantined (${q.reason}): it is listed, never run` : `${tsFile}: tasks: "${w}" is not listed`);
+  }
 
   const fixtures = new Map<string, LoadedFixture>();
   const tasks = new Map<string, LoadedTask>();
@@ -434,7 +440,33 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
   // the fingerprint always covers the whole listed set, even for a partial load
   const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
-  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint };
+  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine };
+}
+
+/**
+ * `quarantine:` in taskset.yaml: tasks that failed admission for a reason of
+ * substance, kept on record with the reason, never loaded or run. Each entry
+ * is `{ id, reason }` (or a bare id, whose reason then reads "no reason given").
+ */
+function parseQuarantine(v: unknown, c: Checker): { id: string; reason: string }[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) {
+    c.fail('quarantine', 'must be a list of { id, reason }');
+    return [];
+  }
+  const out: { id: string; reason: string }[] = [];
+  for (const [i, e] of v.entries()) {
+    const id = typeof e === 'string' ? e : e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string' ? (e as { id: string }).id : null;
+    const reason = e && typeof e === 'object' && typeof (e as { reason?: unknown }).reason === 'string' ? (e as { reason: string }).reason.trim() : '';
+    if (!id || !ID.test(id)) {
+      c.fail(`quarantine[${i}]`, 'must name a task id: { id: <task>, reason: <why> }');
+      continue;
+    }
+    if (e && typeof e === 'object') for (const k of Object.keys(e)) if (!['id', 'reason'].includes(k)) c.fail(`quarantine[${i}].${k}`, 'is not a quarantine key (id, reason)');
+    if (out.some((q) => q.id === id)) c.fail('quarantine', `lists "${id}" more than once`);
+    out.push({ id, reason: reason || 'no reason given' });
+  }
+  return out;
 }
 
 export function fingerprintOf(version: string, entries: [string, string][]): string {

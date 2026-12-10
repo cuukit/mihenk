@@ -5,7 +5,9 @@ import { materializeHidden } from '../tasks/seal.js';
 import type { LoadedFixture, LoadedTask } from '../tasks/types.js';
 import { describeExit, exec, type ExecResult } from '../util/exec.js';
 import { git, gitTry } from '../util/git.js';
-import { privateDir, registerSensitive, removeSensitive, whenNoTools } from '../util/private.js';
+import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, whenNoTools } from '../util/private.js';
+import { isNoSpace } from '../util/disk.js';
+import { timed } from '../util/timings.js';
 import { baseInstalls, commandTimeoutMs, provideDeps } from '../workspace/deps.js';
 import type { GradeFacts } from './outcome.js';
 import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, walkEntries, type ProtectionSpec } from './protect.js';
@@ -17,6 +19,12 @@ export type GradeResult = GradeFacts & {
   hiddenExit: string | null;
   /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
   timings?: { installMs: number[]; existingMs: number | null; hiddenMs: number | null };
+  /**
+   * The machine, not the branch, stopped the grading: a clone that failed or a
+   * full disk, with git's or the system's own words. `validate` reports it as
+   * a setup error, never as a verdict on the task.
+   */
+  setupError?: string;
   /** What the grader took away from the branch before grading, for the record. */
   cleaned?: { escapingLinks: string[]; protectedRestored: number; protectedRemoved: string[]; hiddenCollisions: string[] };
 };
@@ -74,9 +82,21 @@ class GraderError extends Error {}
  * protected files restored (whatever is now at their place or above it),
  * protected paths the branch added removed.
  */
-export async function protectTree(work: string, baseSha: string, spec: ProtectionSpec, inBase: string[]): Promise<{ links: string[]; restored: number; removed: string[] }> {
+export async function protectTree(
+  work: string,
+  baseSha: string,
+  spec: ProtectionSpec,
+  inBase: string[],
+  /**
+   * The paths where the tree differs from the base, when the caller knows the
+   * tree is a clean checkout of a commit (`git diff --name-only base HEAD`):
+   * a protected file outside them is already the base's, so only these are
+   * restored. Absent: every protected file is.
+   */
+  changed?: Set<string>,
+): Promise<{ links: string[]; restored: number; removed: string[] }> {
   const links = await removeEscapingLinks(work);
-  const restore = inBase.filter((f) => isProtected(f, spec));
+  const restore = inBase.filter((f) => isProtected(f, spec) && (!changed || changed.has(f)));
   for (const f of restore) {
     await clearAncestors(work, f);
     await rm(path.join(work, f), { recursive: true, force: true });
@@ -179,6 +199,15 @@ function firstAndLast(message: string): string {
 }
 
 export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
+  const r = await gradeOnce(i);
+  if (r.setupError) return r;
+  // a failed step whose output names a full disk failed for the machine, not for the branch
+  const failed = !!r.graderError || !r.installOk || !r.existingPassed || r.hiddenPassed === false;
+  const line = failed ? r.log.split('\n').find((l) => isNoSpace(l)) : undefined;
+  return line ? { ...r, setupError: `the disk is full: ${line.trim().slice(0, 300)}` } : r;
+}
+
+async function gradeOnce(i: GradeInput): Promise<GradeResult> {
   if (!i.whileToolsRun) await whenNoTools();
   const fixture = i.task.fixture;
   const spec = protectionFor(fixture.spec, i.task.spec);
@@ -192,21 +221,24 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
   try {
     let work: string;
     try {
-      work = await clone(root, 'existing', i);
+      work = await timed('grade: clone', () => clone(root, 'existing', i));
     } catch (e) {
-      return { ...base, graderError: e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`, log: log + String(e) };
+      const msg = e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`;
+      return { ...base, graderError: msg, ...(e instanceof GraderError ? {} : { setupError: msg }), log: log + String(e) };
     }
-    const diff = await git(work, ['diff', '--binary', i.baseSha, 'HEAD']);
+    const diff = await timed('grade: diff', () => git(work, ['diff', '--binary', i.baseSha, 'HEAD']));
     base.diff = diff;
     const inBase = (await git(work, ['ls-tree', '-r', '--name-only', i.baseSha])).split('\n').filter(Boolean);
+    // each clone is a clean checkout of the branch's commit, so it differs from the base exactly where the commits do
+    const changed = new Set((await git(work, ['diff', '--name-only', '-z', '--no-renames', i.baseSha, 'HEAD'])).split('\0').filter(Boolean));
 
     const prep = async (dir: string) => {
-      const p = await protectTree(dir, i.baseSha, spec, inBase);
+      const p = await timed('grade: restore protected', () => protectTree(dir, i.baseSha, spec, inBase, changed));
       cleaned.escapingLinks.push(...p.links);
       cleaned.protectedRestored = p.restored;
       cleaned.protectedRemoved.push(...p.removed);
       log += `== protected: ${p.restored} restored, ${p.removed.length} added removed${p.removed.length ? ` (${p.removed.join(', ')})` : ''}${p.links.length ? `; links leaving the tree removed: ${p.links.join(', ')}` : ''}\n`;
-      const inst = await provideDeps(fixture, dir, i.signal);
+      const inst = await timed('grade: dependencies', () => provideDeps(fixture, dir, i.signal));
       timings.installMs.push(inst.ms);
       log += `== install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`;
       return inst;
@@ -218,7 +250,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
       return { ...base, installOk: false, baseInstallOk: baseOk, log, cleaned };
     }
     const env = graderEnv(work);
-    const existing = await exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true });
+    const existing = await timed('grade: existing tests', () => exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true }));
     timings.existingMs = existing.ms;
     log += section('existing tests', existing, fixture.spec.test);
     if (existing.spawnError) return { ...base, graderError: `the test command could not start: ${existing.spawnError}`, log, cleaned };
@@ -232,21 +264,22 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
       await rm(work, { recursive: true, force: true });
       let hwork: string;
       try {
-        hwork = await clone(root, 'hidden', i);
+        hwork = await timed('grade: clone', () => clone(root, 'hidden', i));
       } catch (e) {
-        return { ...base, graderError: (e as Error).message.split('\n')[0], log, cleaned };
+        const msg = e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`;
+        return { ...base, graderError: msg, ...(e instanceof GraderError ? {} : { setupError: msg }), log, cleaned };
       }
       const hinst = await prep(hwork);
       if (!hinst.ok) return { ...base, installOk: false, baseInstallOk: await baseInstallsCleanly(fixture), log, cleaned };
       let hidden;
       try {
-        hidden = await materializeHidden(i.task.hidden);
+        hidden = await timed('grade: hidden files', () => materializeHidden(i.task.hidden));
       } catch (e) {
         return { ...base, graderError: `the hidden tests could not be read: ${(e as Error).message.split('\n')[0]}`, log, cleaned };
       }
       let overlayError: string | null = null;
       try {
-        cleaned.hiddenCollisions = await clearHiddenPaths(hwork, hidden.dir, baseDirsOf(inBase));
+        cleaned.hiddenCollisions = await timed('grade: lay hidden files', () => clearHiddenPaths(hwork, hidden!.dir, baseDirsOf(inBase)));
         if (cleaned.hiddenCollisions.length) log += `== removed from the branch at the hidden paths: ${cleaned.hiddenCollisions.join(', ')}\n`;
         await layHidden(hwork, hidden.dir);
       } catch (e) {
@@ -259,7 +292,7 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
         log += `== hidden tests: could not be laid over the branch (${overlayError}): counted as failed\n`;
         hiddenPassed = false;
       } else {
-        hiddenR = await exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true });
+        hiddenR = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));
         timings.hiddenMs = hiddenR.ms;
         log += section('hidden tests', hiddenR, gradeCmd);
         if (hiddenR.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hiddenR.spawnError}`, log, cleaned };
@@ -281,9 +314,12 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
       cleaned,
     };
   } catch (e) {
-    return { ...base, graderError: (e as Error).message.split('\n')[0], log: `${log}\n${(e as Error).stack ?? e}`, cleaned };
+    const msg = (e as Error).message;
+    return { ...base, graderError: msg.split('\n')[0], ...(isNoSpace(msg) ? { setupError: firstAndLast(msg) } : {}), log: `${log}\n${(e as Error).stack ?? e}`, cleaned };
   } finally {
-    await removeSensitive(root);
+    // validate runs no tool, so its clones may go in the background (validate waits for them before it ends a task)
+    if (i.whileToolsRun) removeSensitiveLater(root);
+    else await timed('grade: remove folders', () => removeSensitive(root));
   }
 }
 

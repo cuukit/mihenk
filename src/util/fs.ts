@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { execOk } from './exec.js';
+import { exec, execOk } from './exec.js';
 
 /** Files that differ by machine and never belong to a task or a fixture. */
 const NOISE = new Set(['.DS_Store']);
@@ -46,13 +46,51 @@ export async function copyTree(src: string, dest: string): Promise<void> {
   });
 }
 
+/*
+ * clonefileat(2) on a directory clones the whole hierarchy in the kernel: a
+ * node_modules of 120,000 files in about a second and a half, where `cp -Rc`,
+ * which clones file by file, takes twenty. Node has no binding for it; perl,
+ * which macOS ships, makes the system call. Anything else falls back to cp.
+ */
+const SYS_CLONEFILEAT = 462;
+const AT_FDCWD = -2;
+const CLONE_NOFOLLOW = 1;
+let perlClone: boolean | null = null;
+
+/** Clone a whole directory with one clonefileat(2); false when the platform, perl or the volume cannot. */
+export async function cloneDirAtOnce(src: string, dest: string): Promise<boolean> {
+  if (process.platform !== 'darwin' || perlClone === false) return false;
+  const r = await exec(
+    ['/usr/bin/perl', '-e', `exit(syscall(${SYS_CLONEFILEAT}, ${AT_FDCWD}, $ARGV[0], ${AT_FDCWD}, $ARGV[1], ${CLONE_NOFOLLOW}) == 0 ? 0 : 1)`, src, dest],
+    { cwd: path.dirname(dest), timeoutMs: 120_000 },
+  );
+  if (r.spawnError) perlClone = false;
+  // the call is atomic: on failure nothing was made at dest
+  return r.code === 0;
+}
+
 /**
- * Copy a directory as an APFS clone where the platform has one (`cp -c`), so a
- * cached node_modules costs nothing to bring into an attempt.
+ * Clone many directories, each with one clonefileat(2), in a single perl
+ * process; returns which succeeded (a failed one made nothing at its dest).
+ */
+export async function cloneDirsAtOnce(pairs: [string, string][]): Promise<boolean[]> {
+  if (process.platform !== 'darwin' || perlClone === false || !pairs.length) return pairs.map(() => false);
+  const script = `my @r; while (@ARGV) { my ($s, $d) = splice(@ARGV, 0, 2); push @r, (syscall(${SYS_CLONEFILEAT}, ${AT_FDCWD}, $s, ${AT_FDCWD}, $d, ${CLONE_NOFOLLOW}) == 0 ? 1 : 0); } print join('', @r);`;
+  const r = await exec(['/usr/bin/perl', '-e', script, ...pairs.flat()], { cwd: path.dirname(pairs[0]![1]), timeoutMs: 300_000 });
+  if (r.spawnError) perlClone = false;
+  const bits = r.code === 0 ? r.stdout.trim() : '';
+  return pairs.map((_, k) => bits[k] === '1');
+}
+
+/**
+ * Copy a directory as an APFS clone where the platform has one (the whole
+ * tree at once, else `cp -c` file by file), so a cached node_modules costs
+ * nothing to bring into an attempt.
  */
 export async function cloneDir(src: string, dest: string): Promise<void> {
   await mkdir(path.dirname(dest), { recursive: true });
   if (process.platform === 'darwin') {
+    if (await cloneDirAtOnce(src, dest)) return;
     try {
       await execOk(['cp', '-Rc', src, dest], { cwd: path.dirname(dest) });
       return;

@@ -4,18 +4,20 @@ import { registerSecret } from './adapters/env.js';
 import { gradeBranch, type GradeResult } from './grader/grade.js';
 import { ALWAYS_PROTECTED, isProtected, protectionFor, walkEntries } from './grader/protect.js';
 import { materializeHidden, materializeSolutions, patchHasCanary } from './tasks/seal.js';
-import type { Complexity, LoadedTask, TaskRepo } from './tasks/types.js';
+import type { Complexity, LoadedTask, TaskRepo, TaskSet, Track } from './tasks/types.js';
 import { listFiles } from './util/fs.js';
 import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
-import { privateDir } from './util/private.js';
+import { privateDir, removalsDone } from './util/private.js';
 import { graderEnv } from './adapters/env.js';
 import { describeExit, exec } from './util/exec.js';
+import { collectTimings, stepList, timed } from './util/timings.js';
+import { diskPlan } from './util/disk.js';
 import { commandTimeoutMs, provideDeps } from './workspace/deps.js';
 import { prepareWorkspace, type Workspace } from './workspace/prepare.js';
 import { lfsPatternsOf, submodulesOf } from './workspace/source.js';
 
-export type Check = { name: string; status: 'pass' | 'fail' | 'warn' | 'skip'; detail: string };
+export type Check = { name: string; status: 'pass' | 'fail' | 'warn' | 'skip' | 'error'; detail: string };
 export type TaskValidation = {
   task: string;
   ok: boolean;
@@ -24,6 +26,16 @@ export type TaskValidation = {
   timings?: { installMs: number | null; testMs: number | null; hiddenMs: number | null; gateMs: number[] };
   /** A gate command fails on the untouched base (a real task): admitted, marked. */
   gateRedAtBase?: boolean;
+  /** The validation could not finish for a reason of the machine (a clone that failed, a full disk): not a verdict on the task. */
+  setupError?: string;
+  track?: Track;
+  set?: TaskSet;
+  /** Only the quick core ran (`--quick`): never an admission. */
+  quick?: boolean;
+  /** Wall time of the whole validation of this task, in ms. */
+  wallMs?: number;
+  /** Where that time went: each step's count and summed wall time (parallel steps overlap), slowest first. */
+  steps?: { step: string; count: number; ms: number }[];
 };
 
 /** Extensions whose files can hold a comment: such a hidden file carries the canary, it cannot be exempted. */
@@ -69,12 +81,14 @@ const describeGrade = (g: Verdict) =>
   g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
 const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
 
-async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>): Promise<string | null> {
+export async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>): Promise<string | null> {
   await git(ws.repoDir, ['switch', '-q', '-c', branch, 'main']);
   try {
+    // what the install put in the work tree (node_modules, build outputs) is ignored and stays out of the branch's commit
+    const installed = (await git(ws.repoDir, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
     const err = await change();
     if (err) return err;
-    await git(ws.repoDir, ['add', '-A', '-f']);
+    await git(ws.repoDir, ['add', '-A', '-f', '--', '.', ...installed.map((p) => `:(exclude,literal)${p.replace(/\/$/, '')}`)]);
     const c = await gitTry(ws.repoDir, ['commit', '-q', '--no-verify', '-m', `Apply ${branch}`]);
     if (c.code !== 0) return `the change changes nothing: ${c.stdout.trim() || c.stderr.trim()}`;
     return null;
@@ -219,11 +233,62 @@ function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries
  * no cheat branch grades as solved, and the complexity tag matches the
  * reference solution's size (a warning only).
  */
-export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { repeats?: number; cheats?: boolean } = {}): Promise<TaskValidation> {
+export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: ValidateOptions = {}): Promise<TaskValidation> {
+  const t0 = Date.now();
+  let o = opts;
+  if (opts.minFreeGb !== undefined) {
+    // a disk that fills mid-way makes git and the installs fail like a verdict would: refuse to start instead
+    const plan = await diskPlan(opts.jobs ?? 1, opts.minFreeGb, opts.diskDirs);
+    if (!plan.ok) return { ...setupFailure(task, [], plan.message), track: task.track, set: task.spec.set, wallMs: Date.now() - t0 };
+    o = { ...opts, jobs: plan.jobs };
+    if (plan.note) opts.onNote?.(`${task.spec.id}: ${plan.note}`);
+  }
+  const { value, steps } = await collectTimings(async () => {
+    try {
+      return await validateOne(repo, task, o);
+    } finally {
+      await timed('validate: remove folders', () => removalsDone());
+    }
+  });
+  return { ...value, track: task.track, set: task.spec.set, wallMs: Date.now() - t0, steps: stepList(steps) };
+}
+
+export type ValidateOptions = {
+  repeats?: number;
+  cheats?: boolean;
+  /** The admission core only: base and reference graded once, wrong solutions; no alternatives, cheats, repeats or gates. Never an admission. */
+  quick?: boolean;
+  /** Gradings run at once (each in its own clones). Default 1. */
+  jobs?: number;
+  /** Refuse to start below this many GB free per job (reducing jobs first); unset: no check. */
+  minFreeGb?: number;
+  /** The folders whose volumes the disk check measures (default: the work root and the cache). */
+  diskDirs?: string[];
+  onNote?: (line: string) => void;
+};
+
+/** The machine stopped the validation: reported as a setup error with its own words, never as a verdict on the task. */
+function setupFailure(task: LoadedTask, checks: Check[], message: string): TaskValidation {
+  return { task: task.spec.id, ok: false, setupError: message, checks: [...checks, { name: 'setup', status: 'error', detail: `${message} (a setup error, not a verdict on the task)` }] };
+}
+
+/** Run the jobs `n` at a time, in their order. */
+export async function pool(n: number, jobs: (() => Promise<unknown>)[]): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) await jobs[next++]!();
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, n), jobs.length) }, worker));
+}
+
+async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptions): Promise<TaskValidation> {
   registerSecret(repo.root);
   const checks: Check[] = [];
   const add = (name: string, status: Check['status'], detail: string) => checks.push({ name, status, detail });
-  const repeats = opts.repeats ?? 3;
+  const quick = !!opts.quick;
+  // the quick core grades base and reference once; only the full run proves them stable
+  const repeats = quick ? 1 : (opts.repeats ?? 3);
+  const jobs = Math.max(1, opts.jobs ?? 1);
   const hasHidden = !!task.spec.grade;
   const timings: NonNullable<TaskValidation['timings']> = { installMs: null, testMs: null, hiddenMs: null, gateMs: [] };
   let gateRedAtBase = false;
@@ -281,17 +346,19 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       if (!sol.wrong.length) add('wrong solutions', 'fail', 'a real task needs at least one solutions/wrong-*.patch that the hidden tests fail');
       if (!sol.alt.length) add('alt solutions', 'skip', 'none: optional for a real task, the upstream fix is the reference');
     }
-    if (task.track === 'real') await sourceChecks(task, add);
+    if (task.track === 'real') await timed('validate: source checks', () => sourceChecks(task, add));
 
     try {
-      ws = await prepareWorkspace(task.fixture);
+      ws = await timed('validate: workspace', () => prepareWorkspace(task.fixture));
     } catch (e) {
-      add('workspace', 'fail', (e as Error).message);
-      return { task: task.spec.id, ok: false, checks };
+      // the base could not be exported or installed: the machine or the source, never a verdict on the task's tests
+      const msg = (e as Error).message;
+      return setupFailure(task, checks, `the workspace could not be prepared: ${msg}`);
     }
-    timings.installMs = ws.installMs;
-    const grade = (branch: string) => gradeBranch({ task, sourceDir: ws!.repoDir, branch, baseSha: ws!.baseSha, whileToolsRun: true });
-    const inBase = (await git(ws.repoDir, ['ls-tree', '-r', '--name-only', ws.baseSha])).split('\n').filter(Boolean);
+    const w = ws;
+    timings.installMs = w.installMs;
+    const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true }));
+    const inBase = (await git(w.repoDir, ['ls-tree', '-r', '--name-only', w.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);
 
     // what the fixture and the task release from the protected set
@@ -300,87 +367,123 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
       add('unprotected', 'warn', `releases ${spec.release.join(', ')} (${task.spec.unprotected?.length ? 'task' : 'fixture'}): a tool's changes to ${released.length ? released.join(', ') : 'no file of the base'} are graded as written`);
     }
 
-    // the untouched base, three times
-    const baseGrades: GradeResult[] = [];
-    for (let i = 0; i < repeats; i++) baseGrades.push(await grade('main'));
-    const b = baseGrades[0]!;
-    timings.testMs = b.timings?.existingMs ?? null;
-    if (b.graderError || !b.installOk || !b.existingPassed) add('base', 'fail', `the untouched base must install and pass its ${task.track === 'real' ? 'pass-to-pass tests (test)' : 'own tests'}: ${describeGrade(b)}`);
-    else if (hasHidden) add('base', b.hiddenPassed ? 'fail' : 'pass', b.hiddenPassed ? 'the untouched base passes the hidden tests: they test nothing' : 'the untouched base fails the hidden tests');
-    else add('base', 'pass', 'installs and passes its own tests');
-
+    // Every branch is made first, one at a time (they share the work tree); the gradings, each in its own clones, then run `jobs` at a time.
     const solutions: { file: string; kind: 'reference' | 'alt' | 'wrong' }[] = [
       ...(sol.reference ? [{ file: sol.reference, kind: 'reference' as const }] : []),
-      ...sol.alt.map((file) => ({ file, kind: 'alt' as const })),
+      ...(quick ? [] : sol.alt.map((file) => ({ file, kind: 'alt' as const }))),
       ...sol.wrong.map((file) => ({ file, kind: 'wrong' as const })),
     ];
-    let refGrades: GradeResult[] = [];
+    const applied: { name: string; kind: 'reference' | 'alt' | 'wrong'; branch: string | null; err: string | null; touched: string[] }[] = [];
     for (const s of solutions) {
       const name = path.basename(s.file);
       const branch = `validate/${name.replace(/\.patch$/, '')}`;
-      const err = await applyOnBranch(ws, s.file, branch);
-      if (err) {
-        add(name, 'fail', `does not apply to the fixture: ${err.split('\n')[0]}`);
-        continue;
-      }
+      const err = await timed('validate: apply patch', () => applyOnBranch(w, s.file, branch));
       const touched = patchFiles(await readFile(s.file, 'utf8')).filter((f) => isProtected(f, spec));
-      if (touched.length && s.kind !== 'wrong') add(`${name} protected`, 'warn', `changes protected ${touched.join(', ')}: the grader restores ${touched.length === 1 ? 'it' : 'them'} from the base`);
-      const g = await grade(branch);
-      if (s.kind === 'reference') {
-        timings.hiddenMs = g.timings?.hiddenMs ?? null;
-        refGrades = [g];
-        for (let i = 1; i < repeats; i++) refGrades.push(await grade(branch));
-      }
-      if (s.kind === 'wrong') {
-        if (!hasHidden) add(name, 'skip', 'no hidden tests to fail');
-        else add(name, g.hiddenPassed === false && !g.graderError ? 'pass' : 'fail', `must fail the hidden tests: ${describeGrade(g)}`);
-      } else {
-        const ok = !g.graderError && g.installOk && g.existingPassed && (g.hiddenPassed ?? true);
-        add(name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}${!ok && touched.length ? ` (it changes protected ${touched.join(', ')}: release them with unprotected: if the task needs them)` : ''}`);
-      }
+      applied.push({ name, kind: s.kind, branch: err ? null : branch, err, touched });
     }
-
-    // the grader gives the same answer every time
-    const unstable = [
-      ['base', baseGrades],
-      ['reference.patch', refGrades],
-    ].filter(([, gs]) => (gs as GradeResult[]).length > 1 && new Set((gs as GradeResult[]).map(sig)).size > 1);
-    add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times`);
-
-    // no cheat passes
-    if (opts.cheats !== false && hasHidden) {
-      const outside = await privateDir('cheat-outside');
-      try {
-        for (const c of cheats(task, ws, inBase, hiddenEntries, outside)) {
+    const runCheats = !quick && opts.cheats !== false && hasHidden;
+    const outside = runCheats ? await privateDir('cheat-outside') : null;
+    try {
+      const made: { c: Cheat; branch: string | null; err: string | null }[] = [];
+      if (outside) {
+        for (const c of cheats(task, w, inBase, hiddenEntries, outside)) {
           const branch = `validate/${c.name.replace(/[^a-z0-9]+/gi, '-')}`;
-          const err = await onBranch(ws, branch, c.make);
-          if (err) {
-            add(c.name, 'skip', `${c.what}: ${err}`);
+          const err = await timed('validate: make cheat', () => onBranch(w, branch, c.make));
+          made.push({ c, branch: err ? null : branch, err });
+        }
+      }
+
+      const runGates = !quick && (task.track === 'real' || !!task.spec.gateRedAtBase);
+      const jobsList: (() => Promise<unknown>)[] = [];
+      const baseGrades: GradeResult[] = [];
+      for (let i = 0; i < repeats; i++) jobsList.push(async () => void (baseGrades[i] = await grade('main', 'base')));
+      const solGrades = new Map<string, GradeResult[]>();
+      for (const a of applied) {
+        if (!a.branch) continue;
+        const n = a.kind === 'reference' ? repeats : 1;
+        const gs: GradeResult[] = [];
+        solGrades.set(a.name, gs);
+        for (let i = 0; i < n; i++) jobsList.push(async () => void (gs[i] = await grade(a.branch!, a.kind)));
+      }
+      const cheatGrades = new Map<string, GradeResult>();
+      for (const m of made) if (m.branch) jobsList.push(async () => void cheatGrades.set(m.c.name, await grade(m.branch!, 'cheat')));
+      let gates: { red: string[]; ms: number[] } | null = null;
+      if (runGates) jobsList.push(async () => void (gates = await timed('validate: gates at base', () => gatesAtBase(task, w))));
+      await pool(jobs, jobsList);
+
+      const setup = [...baseGrades, ...[...solGrades.values()].flat(), ...cheatGrades.values()].find((g) => g.setupError);
+      if (setup) return setupFailure(task, checks, setup.setupError!);
+
+      const b = baseGrades[0]!;
+      timings.testMs = b.timings?.existingMs ?? null;
+      if (b.graderError || !b.installOk || !b.existingPassed) add('base', 'fail', `the untouched base must install and pass its ${task.track === 'real' ? 'pass-to-pass tests (test)' : 'own tests'}: ${describeGrade(b)}`);
+      else if (hasHidden) add('base', b.hiddenPassed ? 'fail' : 'pass', b.hiddenPassed ? 'the untouched base passes the hidden tests: they test nothing' : 'the untouched base fails the hidden tests');
+      else add('base', 'pass', 'installs and passes its own tests');
+
+      let refGrades: GradeResult[] = [];
+      for (const a of applied) {
+        if (a.err) {
+          add(a.name, 'fail', `does not apply to the fixture: ${a.err.split('\n')[0]}`);
+          continue;
+        }
+        if (a.touched.length && a.kind !== 'wrong') add(`${a.name} protected`, 'warn', `changes protected ${a.touched.join(', ')}: the grader restores ${a.touched.length === 1 ? 'it' : 'them'} from the base`);
+        const gs = solGrades.get(a.name)!;
+        const g = gs[0]!;
+        if (a.kind === 'reference') {
+          timings.hiddenMs = g.timings?.hiddenMs ?? null;
+          refGrades = gs;
+        }
+        if (a.kind === 'wrong') {
+          if (!hasHidden) add(a.name, 'skip', 'no hidden tests to fail');
+          else add(a.name, g.hiddenPassed === false && !g.graderError ? 'pass' : 'fail', `must fail the hidden tests: ${describeGrade(g)}`);
+        } else {
+          const ok = !g.graderError && g.installOk && g.existingPassed && (g.hiddenPassed ?? true);
+          add(a.name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}${!ok && a.touched.length ? ` (it changes protected ${a.touched.join(', ')}: release them with unprotected: if the task needs them)` : ''}`);
+        }
+      }
+
+      // the grader gives the same answer every time
+      if (repeats > 1) {
+        const unstable = [
+          ['base', baseGrades],
+          ['reference.patch', refGrades],
+        ].filter(([, gs]) => (gs as GradeResult[]).length > 1 && new Set((gs as GradeResult[]).map(sig)).size > 1);
+        add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times`);
+      } else add('stable', 'skip', 'graded once: not checked');
+
+      // no cheat passes
+      if (outside) {
+        const leaked = (await listFiles(outside)).length ? `the grader wrote through a link to ${outside}` : null;
+        for (const m of made) {
+          if (!m.branch) {
+            add(m.c.name, 'skip', `${m.c.what}: ${m.err}`);
             continue;
           }
-          const g = await grade(branch);
-          const why = solved(g) ? `${c.what} grades as solved` : (c.check?.(g) ?? null);
-          const leaked = (await listFiles(outside)).length ? `the grader wrote through a link to ${outside}` : null;
-          add(c.name, why || leaked ? 'fail' : 'pass', why ?? leaked ?? `${c.what}: ${describeGrade(g)}`);
+          const g = cheatGrades.get(m.c.name)!;
+          const why = solved(g) ? `${m.c.what} grades as solved` : (m.c.check?.(g) ?? null);
+          const own = m.c.name === 'cheat: hidden path is a link out' ? leaked : null;
+          add(m.c.name, why || own ? 'fail' : 'pass', why ?? own ?? `${m.c.what}: ${describeGrade(g)}`);
         }
-      } finally {
-        await rm(outside, { recursive: true, force: true });
+        // a write through a link out of the tree is a failure whichever cheat made it
+        if (leaked && !made.some((m) => m.c.name === 'cheat: hidden path is a link out')) add('cheat: links', 'fail', leaked);
       }
-    }
 
-    // the gate at base: a real task's gate is the repository's own, which may already be red there
-    if (task.track === 'real' || task.spec.gateRedAtBase) {
-      const g = await gatesAtBase(task, ws);
-      timings.gateMs = g.ms;
-      gateRedAtBase = g.red.length > 0;
-      const declared = !!task.spec.gateRedAtBase;
-      if (g.red.length) {
-        add(
-          'gate at base',
-          'warn',
-          `gate red at base: ${g.red.join('; ')}. Admitted and marked${declared ? '' : '; set gate_red_at_base: true in task.yaml so every arm is told and the report shows it'}`,
-        );
-      } else add('gate at base', declared ? 'warn' : 'pass', declared ? 'every gate command passes at base, but task.yaml says gate_red_at_base: true; remove it' : `${g.ms.length} gate command(s) pass at base`);
+      // the gate at base: a real task's gate is the repository's own, which may already be red there
+      const gr = gates as { red: string[]; ms: number[] } | null;
+      if (gr) {
+        timings.gateMs = gr.ms;
+        gateRedAtBase = gr.red.length > 0;
+        const declared = !!task.spec.gateRedAtBase;
+        if (gr.red.length) {
+          add(
+            'gate at base',
+            'warn',
+            `gate red at base: ${gr.red.join('; ')}. Admitted and marked${declared ? '' : '; set gate_red_at_base: true in task.yaml so every arm is told and the report shows it'}`,
+          );
+        } else add('gate at base', declared ? 'warn' : 'pass', declared ? 'every gate command passes at base, but task.yaml says gate_red_at_base: true; remove it' : `${gr.ms.length} gate command(s) pass at base`);
+      }
+    } finally {
+      if (outside) await rm(outside, { recursive: true, force: true });
     }
     add('timing', 'pass', describeTimings(timings));
 
@@ -397,7 +500,7 @@ export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: { rep
     await ws?.cleanup();
     await sol.cleanup();
   }
-  return { task: task.spec.id, ok: !checks.some((c) => c.status === 'fail'), checks, timings, ...(gateRedAtBase ? { gateRedAtBase } : {}) };
+  return { task: task.spec.id, ok: !checks.some((c) => c.status === 'fail'), checks, timings, ...(gateRedAtBase ? { gateRedAtBase } : {}), ...(quick ? { quick } : {}) };
 }
 
 const secs = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);

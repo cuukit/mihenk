@@ -22,7 +22,7 @@ import { INFRA_RULE_VERSION } from '../src/grader/infra.js';
 import { costOf } from '../src/models/prices.js';
 import { chmodSync, readdirSync } from 'node:fs';
 import { validateTask } from '../src/validate.js';
-import { baseDeps, provideDeps } from '../src/workspace/deps.js';
+import { baseDeps, trustCheckedSlots, provideDeps } from '../src/workspace/deps.js';
 import { FakeAdapter, type FakeScript } from './helpers/fake-adapter.js';
 import { EXAMPLES, PATCHES, SOLUTIONS, tempDir } from './helpers/env.js';
 
@@ -771,5 +771,44 @@ describe('dependency cache', () => {
       expect(r.log).toMatch(/rejected \(content digest/);
       expect(await readFile(path.join(d, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
       expect(await readFile(counter, 'utf8')).toBe('ii');
+    }));
+
+  it('within validate, checks a slot once and gives every tree its own writable copy', () =>
+    withCache(async () => {
+      // Arrange
+      const { fixture, work } = await setup('trusted');
+      const a = await work('dep-ta');
+      const b = await work('dep-tb');
+      trustCheckedSlots(true);
+      try {
+        // Act
+        await provideDeps(fixture, a);
+        await writeFile(path.join(a, 'node_modules/dep/index.js'), 'changed by a branch');
+        await provideDeps(fixture, b);
+        // Assert: what one tree wrote is not in the next copy
+        expect(await readFile(path.join(b, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
+        await writeFile(path.join(b, 'node_modules/dep/index.js'), 'writable');
+      } finally {
+        trustCheckedSlots(false);
+      }
+    }));
+
+  it('outside validate, a slot changed after its first check is still caught (abuse case)', () =>
+    withCache(async () => {
+      // Arrange: checked once with trust on, then trust off (a run) and the slot planted
+      const { fixture, work } = await setup('untrusted');
+      trustCheckedSlots(true);
+      await provideDeps(fixture, await work('dep-u1'));
+      trustCheckedSlots(false);
+      const slot = (await baseDeps(fixture)).slot!;
+      await chmod(path.join(slot, 'tree/node_modules/dep'), 0o755);
+      await chmod(path.join(slot, 'tree/node_modules/dep/index.js'), 0o644);
+      await writeFile(path.join(slot, 'tree/node_modules/dep/index.js'), 'planted');
+      const d = await work('dep-u2');
+      // Act
+      const r = await provideDeps(fixture, d);
+      // Assert
+      expect(r.log).toMatch(/rejected \(content digest/);
+      expect(await readFile(path.join(d, 'node_modules/dep/index.js'), 'utf8')).toBe('x');
     }));
 });

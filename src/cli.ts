@@ -23,11 +23,20 @@ import { fetchAll, setSourceOptions } from './workspace/source.js';
 import { detectColor, painter } from './ui/ansi.js';
 import { LiveView, PlainView } from './ui/live.js';
 import { validateTask } from './validate.js';
+import { DEFAULT_MIN_FREE_GB } from './util/disk.js';
+import { trustCheckedSlots } from './workspace/deps.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
-  mihenk validate [task...] [--tasks <root>] [--offline] [--json]
+  mihenk validate [task...] [--tasks <root>] [--offline] [--json] [--timings]
+                  [--jobs n] [--min-free GB] [--quick]
                                                     prove tasks before they are admitted
+                                                    --jobs: gradings at once (default 2), lowered when the
+                                                    disk has less than --min-free GB (default 5) per job;
+                                                    refuses to start a task below one job's worth
+                                                    --quick: base, reference once, wrong solutions only:
+                                                    a fast check, never an admission
+                                                    --timings: where each task's time went
   mihenk fetch [task...] [--tasks <root>]           mirror every upstream commit the real tasks need,
                                                     so that runs and validate need no network
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
@@ -73,6 +82,22 @@ export function parseRepeats(v: string): number {
 export function parseConcurrency(v: string): number {
   const n = Number(v);
   if (!/^\d+$/.test(v.trim()) || !Number.isInteger(n) || n < 1) throw new UsageError(`--concurrency must be an integer of at least 1, not "${v}"`);
+  return n;
+}
+
+const DEFAULT_JOBS = 2;
+
+/** --jobs: gradings at once in validate, each with its own clones; the disk check may lower it. */
+function parseJobs(v: string): number {
+  const n = Number(v);
+  if (!/^\d+$/.test(v.trim()) || !Number.isInteger(n) || n < 1 || n > 16) throw new UsageError(`--jobs must be an integer from 1 to 16, not "${v}"`);
+  return n;
+}
+
+/** --min-free: GB that must stay free per job; 0 turns the check off. */
+function parseMinFree(v: string): number {
+  const n = Number(v);
+  if (v.trim() === '' || !Number.isFinite(n) || n < 0 || n > 1000) throw new UsageError(`--min-free must be a number of GB from 0 to 1000, not "${v}"`);
   return n;
 }
 
@@ -137,6 +162,10 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       'arm-b': { type: 'string' },
       keep: { type: 'boolean' },
       offline: { type: 'boolean' },
+      timings: { type: 'boolean' },
+      quick: { type: 'boolean' },
+      jobs: { type: 'string' },
+      'min-free': { type: 'string' },
       'no-color': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -155,22 +184,31 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
   const repeats = v.repeats !== undefined ? parseRepeats(v.repeats) : undefined;
   const concurrency = v.concurrency !== undefined ? parseConcurrency(v.concurrency) : undefined;
   const margin = v.margin !== undefined ? parseMargin(v.margin) : undefined;
+  const jobs = v.jobs !== undefined ? parseJobs(v.jobs) : DEFAULT_JOBS;
+  const minFreeGb = v['min-free'] !== undefined ? parseMinFree(v['min-free']) : DEFAULT_MIN_FREE_GB;
   if ((v['retry-infra'] || v['force-resume']) && !v.resume) throw new UsageError('--retry-infra and --force-resume go with --resume <id>');
   if (v['match-budget'] !== undefined && v.resume) throw new UsageError('--match-budget goes with a new run: a resumed run keeps the caps it started with');
 
   if (v.offline && !['run', 'validate'].includes(cmd)) throw new UsageError('--offline goes with run or validate');
+  for (const k of ['quick', 'jobs', 'min-free', 'timings'] as const) if (v[k] !== undefined && cmd !== 'validate') throw new UsageError(`--${k} goes with validate`);
   setSourceOptions({ offline: !!v.offline, log: (line) => process.stderr.write(paint('quiet', `${line}\n`)) });
 
   switch (cmd) {
     case 'validate': {
       const repo = await loadTaskRepo(v.tasks, { only: pos });
       await prefetch(repo, !!v.offline, paint);
+      // no tool runs in validate: a dependency slot checked once stays good for the process
+      trustCheckedSlots(true);
+      const started = Date.now();
       const results = [];
       for (const id of repo.taskIds) {
-        process.stderr.write(paint('quiet', `validating ${id}…\n`));
-        results.push(await validateTask(repo, repo.tasks.get(id)!));
+        process.stderr.write(paint('quiet', `validating ${id}${v.quick ? ' (quick: not an admission)' : ''}…\n`));
+        results.push(
+          await validateTask(repo, repo.tasks.get(id)!, { jobs, minFreeGb, ...(v.quick ? { quick: true } : {}), onNote: (l) => process.stderr.write(paint('warning', `${l}\n`)) }),
+        );
       }
-      out(v.json ? JSON.stringify(results, null, 2) + '\n' : renderValidation(paint, results));
+      const quarantine = v.json ? undefined : repo.quarantine.filter((q) => !pos.length || pos.includes(q.id));
+      out(v.json ? JSON.stringify(results, null, 2) + '\n' : renderValidation(paint, results, { timings: !!v.timings, wallMs: Date.now() - started, ...(quarantine?.length ? { quarantine } : {}) }));
       return results.every((r) => r.ok) ? 0 : 1;
     }
     case 'fetch': {

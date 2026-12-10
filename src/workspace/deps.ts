@@ -5,8 +5,9 @@ import { graderEnv } from '../adapters/env.js';
 import { walkEntries } from '../grader/protect.js';
 import type { Fixture, LoadedFixture } from '../tasks/types.js';
 import { exec, describeExit } from '../util/exec.js';
-import { cloneDir, isDir, sha256 } from '../util/fs.js';
+import { cloneDir, cloneDirsAtOnce, isDir, sha256 } from '../util/fs.js';
 import { privateDir } from '../util/private.js';
+import { timed } from '../util/timings.js';
 import { cacheRoot } from './cache.js';
 import { materializeBase, readBlob, treeEntries } from './source.js';
 
@@ -57,9 +58,23 @@ async function manifestsOfDir(root: string): Promise<[string, string][]> {
   return out.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+/** A commit's manifests never change: read once per process. */
+const baseManifests = new Map<string, Promise<[string, string][]>>();
+
 /** The base's manifests: from repo/, or read from the mirror at the base commit without exporting it. */
 async function manifestsOfBase(fixture: LoadedFixture): Promise<[string, string][]> {
   if (fixture.repoDir) return manifestsOfDir(fixture.repoDir);
+  const key = `${fixture.spec.source!.git}\0${fixture.base}`;
+  let p = baseManifests.get(key);
+  if (!p) {
+    p = manifestsOfCommit(fixture);
+    p.catch(() => baseManifests.delete(key));
+    baseManifests.set(key, p);
+  }
+  return p;
+}
+
+async function manifestsOfCommit(fixture: LoadedFixture): Promise<[string, string][]> {
   const src = fixture.spec.source!;
   const out: [string, string][] = [];
   for (const e of await treeEntries(src.git, fixture.base!)) {
@@ -115,13 +130,32 @@ async function runInstall(fixture: Fixture, dir: string, signal?: AbortSignal): 
   return { ok: true, log };
 }
 
-async function setWritable(dir: string, writable: boolean): Promise<void> {
-  await exec(['chmod', '-R', writable ? 'u+w' : 'a-w', dir], { cwd: path.dirname(dir), timeoutMs: 120_000 });
+async function setWritable(dirs: string | string[], writable: boolean): Promise<void> {
+  const list = typeof dirs === 'string' ? [dirs] : dirs;
+  await exec(['chmod', '-R', writable ? 'u+w' : 'a-w', ...list], { cwd: path.dirname(list[0]!), timeoutMs: 300_000 });
 }
 
 const DIGEST_FILE = 'digest';
 /** What this process recorded at population, per slot: a digest file rewritten on disk does not pass either. */
 const recorded = new Map<string, string>();
+/** Slots whose content this process has checked (or made) and found good. */
+const verified = new Set<string>();
+let trustVerified = false;
+
+/**
+ * Within `validate` no tool runs and every branch graded is Mihenk's or the
+ * task author's, so nothing can change a slot between two gradings: a slot
+ * checked once in the process is not read again. A run never sets this: the
+ * code it grades is a tool's, and a tool's tests run where they could reach
+ * the cache.
+ */
+export function trustCheckedSlots(on: boolean): void {
+  trustVerified = on;
+  if (!on) {
+    verified.clear();
+    masters.clear();
+  }
+}
 const populating = new Map<string, Promise<{ slot: string | null; log: string }>>();
 
 async function slotIsGood(slot: string): Promise<{ ok: boolean; why: string }> {
@@ -134,29 +168,35 @@ async function slotIsGood(slot: string): Promise<{ ok: boolean; why: string }> {
   }
   const mine = recorded.get(slot);
   if (mine && mine !== want) return { ok: false, why: 'the digest file changed since this process populated the slot' };
+  if (trustVerified && verified.has(slot)) return { ok: true, why: '' };
   const got = await slotDigest(slot);
-  return got === want ? { ok: true, why: '' } : { ok: false, why: `content digest ${got.slice(0, 12)} differs from the recorded ${want.slice(0, 12)}` };
+  if (got !== want) return { ok: false, why: `content digest ${got.slice(0, 12)} differs from the recorded ${want.slice(0, 12)}` };
+  verified.add(slot);
+  return { ok: true, why: '' };
 }
 
 /**
  * The cache slot for a fixture's untouched base, populated from the base tree
  * alone (never from a tool's branch), made read-only and recorded by a
- * content digest. Before each use the digest is checked; a slot that changed
- * is removed and populated again, and the log says so.
+ * content digest. Before each use the digest is checked (within `validate`,
+ * once per process: `trustCheckedSlots`); a slot that changed is removed and
+ * populated again, and the log says so.
  */
 export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Promise<{ slot: string | null; key: string | null; log: string; manifests: string | null }> {
-  const manifests = await manifestsOfBase(fixture);
+  const manifests = await timed('deps: manifests of the base', () => manifestsOfBase(fixture));
   const key = slotKey(fixture, manifests);
   if (!key) return { slot: null, key: null, log: '', manifests: null };
   const slot = path.join(cacheRoot(), 'deps', fixture.spec.id, key);
   let log = '';
-  const check = await slotIsGood(slot);
+  const check = await timed('deps: slot digest check', () => slotIsGood(slot));
   if (check.ok) return { slot, key, log, manifests: manifestsDigest(manifests) };
   if (check.why !== 'absent') {
     log += `== dependency cache ${key.slice(0, 12)} rejected (${check.why}): populating it again\n`;
     await setWritable(slot, true).catch(() => undefined);
     await rm(slot, { recursive: true, force: true });
     recorded.delete(slot);
+    verified.delete(slot);
+    masters.delete(slot);
   }
   let p = populating.get(slot);
   if (!p) {
@@ -166,7 +206,7 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
         const repo = path.join(work, 'repo');
         await materializeBase(fixture, repo);
         const before = await walkEntries(repo);
-        const inst = await runInstall(fixture.spec, repo, signal);
+        const inst = await timed('deps: populate the slot (install)', () => runInstall(fixture.spec, repo, signal));
         if (!inst.ok) return { slot: null, log: inst.log };
         const outputs = await installOutputs(repo, before);
         const staging = path.join(path.dirname(slot), `.staging-${path.basename(work)}`);
@@ -179,14 +219,18 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
         const digest = await slotDigest(staging);
         await writeFile(path.join(staging, DIGEST_FILE), `${digest}\n`);
         await setWritable(staging, false);
+        let ours = true;
         try {
           await rename(staging, slot);
         } catch {
           // another process filled the slot first
+          ours = false;
           await setWritable(staging, true);
           await rm(staging, { recursive: true, force: true });
         }
         recorded.set(slot, (await readFile(path.join(slot, DIGEST_FILE), 'utf8')).trim());
+        // the digest was taken from the very tree now in the slot; another process's slot is read at the next check
+        if (ours) verified.add(slot);
         return { slot, log: `${inst.log}dependencies of the untouched base cached as ${key.slice(0, 12)} (${outputs.join(', ') || 'nothing new'})\n` };
       } finally {
         await rm(work, { recursive: true, force: true });
@@ -235,21 +279,54 @@ async function slotDigest(slot: string): Promise<string> {
 
 /** A writable copy (an APFS clone where there is one) of what the slot holds into `repoDir`; never a link to the slot. */
 async function copyFromSlot(slot: string, repoDir: string): Promise<void> {
-  const outputs = JSON.parse(await readFile(path.join(slot, OUTPUTS_FILE), 'utf8')) as string[];
+  const outputs = (JSON.parse(await readFile(path.join(slot, OUTPUTS_FILE), 'utf8')) as string[]).filter((rel) => !rel.split('/').includes('..') && !path.isAbsolute(rel));
+  // within validate the copies come from a writable clone of the slot made once, so none needs its modes changed
+  const master = trustVerified ? await writableMaster(slot, outputs) : null;
+  const from = master ?? path.join(slot, 'tree');
+  const dirs: [string, string][] = [];
   for (const rel of outputs) {
-    if (rel.split('/').includes('..') || path.isAbsolute(rel)) continue;
-    const src = path.join(slot, 'tree', rel);
+    const src = path.join(from, rel);
     const dest = path.join(repoDir, rel);
     await rm(dest, { recursive: true, force: true });
     await mkdir(path.dirname(dest), { recursive: true });
     const st = await lstat(src);
-    if (st.isSymbolicLink()) {
-      await symlink(await readlink(src), dest);
-    } else {
-      await cloneDir(src, dest);
-      await setWritable(dest, true);
-    }
+    if (st.isSymbolicLink()) await symlink(await readlink(src), dest);
+    else dirs.push([src, dest]);
   }
+  await cloneAll(dirs);
+  if (!master && dirs.length) await timed('deps: chmod u+w', () => setWritable(dirs.map(([, d]) => d), true));
+}
+
+/** Clone every pair, all in one process where it can, file by file where it cannot. */
+async function cloneAll(pairs: [string, string][]): Promise<void> {
+  const done = await timed('deps: clone', () => cloneDirsAtOnce(pairs));
+  for (const [k, [src, dest]] of pairs.entries()) if (!done[k]) await timed('deps: cp', () => cloneDir(src, dest));
+}
+
+const masters = new Map<string, Promise<string>>();
+
+/** A writable clone of the slot's outputs in a private folder, made once per slot and process. */
+function writableMaster(slot: string, outputs: string[]): Promise<string> {
+  let p = masters.get(slot);
+  if (!p) {
+    p = (async () => {
+      const dir = path.join(await privateDir('deps-master'), 'tree');
+      const pairs: [string, string][] = [];
+      for (const rel of outputs) {
+        const src = path.join(slot, 'tree', rel);
+        const dest = path.join(dir, rel);
+        await mkdir(path.dirname(dest), { recursive: true });
+        if ((await lstat(src)).isSymbolicLink()) await symlink(await readlink(src), dest);
+        else pairs.push([src, dest]);
+      }
+      await cloneAll(pairs);
+      await timed('deps: chmod u+w', () => setWritable([dir], true));
+      return dir;
+    })();
+    p.catch(() => masters.delete(slot));
+    masters.set(slot, p);
+  }
+  return p;
 }
 
 /**
@@ -261,16 +338,16 @@ async function copyFromSlot(slot: string, repoDir: string): Promise<void> {
 export async function provideDeps(fixture: LoadedFixture, repoDir: string, signal?: AbortSignal): Promise<InstallResult> {
   const started = Date.now();
   if (!fixture.spec.install.length) return { ok: true, cached: false, log: '(no install commands)\n', ms: 0 };
-  const mine = await manifestsOfDir(repoDir);
+  const mine = await timed('deps: manifests of the tree', () => manifestsOfDir(repoDir));
   const key = slotKey(fixture, mine);
   const base = key ? await baseDeps(fixture, signal) : null;
   if (base && base.manifests === manifestsDigest(mine)) {
     if (!base.slot) return { ok: false, cached: false, log: base.log, ms: Date.now() - started };
-    await copyFromSlot(base.slot, repoDir);
+    await timed('deps: copy from the slot', () => copyFromSlot(base.slot!, repoDir));
     const ms = Date.now() - started;
     return { ok: true, cached: true, log: `${base.log}dependencies copied from the base's cache ${base.key!.slice(0, 12)} in ${ms} ms\n`, ms };
   }
-  const inst = await runInstall(fixture.spec, repoDir, signal);
+  const inst = await timed('deps: install in place', () => runInstall(fixture.spec, repoDir, signal));
   const ms = Date.now() - started;
   return { ok: inst.ok, cached: false, log: `${key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}installed in ${ms} ms\n`, ms };
 }

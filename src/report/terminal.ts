@@ -184,16 +184,40 @@ export function renderComparison(p: Paint, c: Comparison): string {
   return L.join('\n') + '\n';
 }
 
-export function renderValidation(p: Paint, results: TaskValidation[]): string {
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+export type ValidationRender = { timings?: boolean; quarantine?: { id: string; reason: string }[]; wallMs?: number };
+
+export function renderValidation(p: Paint, results: TaskValidation[], o: ValidationRender = {}): string {
   const L: string[] = [];
   for (const r of results) {
-    L.push(`${r.ok ? p('solved', '✓') : p('failed', '✗')} ${p.bold(r.task)}${r.gateRedAtBase ? ` ${p('warning', '(gate red at base)')}` : ''}`);
+    const where = r.track ? p('quiet', ` (${r.track}, ${r.set})`) : '';
+    const head = r.setupError ? p('failed', '✗') : r.ok ? p('solved', '✓') : p('failed', '✗');
+    const tag = r.setupError ? ` ${p('failed', 'setup error: not a verdict on the task')}` : r.quick && r.ok ? ` ${p('warning', 'passes the quick check (not an admission)')}` : '';
+    L.push(`${head} ${p.bold(r.task)}${where}${tag}${r.gateRedAtBase ? ` ${p('warning', '(gate red at base)')}` : ''}${r.wallMs !== undefined ? p('quiet', ` in ${secs(r.wallMs)}`) : ''}`);
     for (const c of r.checks) {
-      const mark = c.status === 'pass' ? p('solved', '✓') : c.status === 'fail' ? p('failed', '✗') : c.status === 'warn' ? p('warning', '!') : p('quiet', '·');
+      const mark = c.status === 'pass' ? p('solved', '✓') : c.status === 'fail' || c.status === 'error' ? p('failed', '✗') : c.status === 'warn' ? p('warning', '!') : p('quiet', '·');
       L.push(`    ${mark} ${c.name.padEnd(22)} ${c.status === 'pass' ? p('quiet', c.detail) : c.detail}`);
     }
+    if (o.timings && r.steps?.length) {
+      L.push(p('quiet', '    where the time went (steps overlap when run in parallel):'));
+      for (const s of r.steps) L.push(p('quiet', `      ${secs(s.ms).padStart(9)}  ${String(s.count).padStart(3)}×  ${s.step}`));
+    }
   }
-  const bad = results.filter((r) => !r.ok).length;
-  L.push(bad ? p('failed', `✗ ${bad} of ${results.length} task(s) not admissible`) : p('solved', `✓ ${results.length} task(s) admissible`));
+  for (const q of o.quarantine ?? []) L.push(`${p('quiet', '·')} ${p.bold(q.id)} ${p('warning', 'quarantined')}, not run: ${q.reason}`);
+  const counts = new Map<string, number>();
+  for (const r of results) if (r.track) counts.set(`${r.track} ${r.set}`, (counts.get(`${r.track} ${r.set}`) ?? 0) + 1);
+  if (counts.size) L.push(p('quiet', `tasks: ${[...counts].sort().map(([k, n]) => `${k} ${n}`).join(', ')}${o.quarantine?.length ? `; quarantined ${o.quarantine.length}` : ''}`));
+  const setup = results.filter((r) => r.setupError).length;
+  const bad = results.filter((r) => !r.ok && !r.setupError).length;
+  const good = results.length - setup - bad;
+  const quick = results.some((r) => r.quick);
+  const parts = [
+    quick ? `${good} of ${results.length} task(s) pass the quick check: NOT an admission, run validate without --quick to admit` : `${good} of ${results.length} task(s) admissible`,
+    ...(bad ? [`${bad} not admissible`] : []),
+    ...(setup ? [`${setup} not validated (setup error)`] : []),
+  ];
+  const line = parts.join('; ') + (o.wallMs !== undefined ? ` in ${secs(o.wallMs)}` : '');
+  L.push(bad || setup ? p('failed', `✗ ${line}`) : quick ? p('warning', `! ${line}`) : p('solved', `✓ ${line}`));
   return L.join('\n') + '\n';
 }

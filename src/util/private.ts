@@ -90,6 +90,29 @@ export async function removeSensitive(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true });
 }
 
+const pending = new Set<Promise<void>>();
+
+/**
+ * Remove a sensitive folder in the background: a grader's clones hold a
+ * hundred thousand dependency files that take seconds to delete. Only for
+ * `validate`, where no tool runs that could read what is left meanwhile; the
+ * folder stays registered (swept on exit) until it is gone.
+ */
+export function removeSensitiveLater(dir: string): void {
+  const p: Promise<void> = rm(dir, { recursive: true, force: true })
+    .catch(() => undefined)
+    .then(() => {
+      sensitive.delete(dir);
+      pending.delete(p);
+    });
+  pending.add(p);
+}
+
+/** Wait until every background removal finished. */
+export async function removalsDone(): Promise<void> {
+  while (pending.size) await Promise.all([...pending]);
+}
+
 /** Remove the run's parent and everything below (the end of a run). */
 export async function removeRunParent(): Promise<void> {
   if (!parent) return;
