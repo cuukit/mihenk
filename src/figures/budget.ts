@@ -14,6 +14,11 @@ export function budgetMatchedFor(meta: RunMeta, arm: string): { matched: boolean
   return { matched: uncapped.length === 0, uncapped };
 }
 
+/** What a cap from `--match-budget` is called everywhere: what it is, not a claim that the two arms spent alike. */
+export function cappedLabel(arm: string): string {
+  return `capped at ${arm}'s median cost per tier`;
+}
+
 const money = (x: number) => `$${x.toFixed(x < 1 ? 4 : 2)}`;
 
 /**
@@ -25,12 +30,12 @@ export function fairnessLines(meta: RunMeta): string[] {
   const b = meta.budget?.match ?? null;
   const tiersUsed = new Set(Object.values(meta.taskset.tasks).filter(isScoringTask).map((t) => t.tags.complexity));
   return Object.entries(honours).map(([arm, unmatched]) => {
-    if (!b || !b.arms.includes(arm)) return `${arm}: ${unmatched}, budget NOT matched`;
+    if (!b || !b.arms.includes(arm)) return `${arm}: ${unmatched}, NOT capped at another arm's median cost`;
     const caps = COMPLEXITIES.filter((c) => tiersUsed.has(c)).map((c) => {
       const t = b.tiers[c];
       return `${c} ${t.usd === null ? 'no cap' : money(t.usd)}${t.from === 'overall' ? ' (overall median)' : ''}`;
     });
     const { matched, uncapped } = budgetMatchedFor(meta, arm);
-    return `${arm}: budget matched to ${b.arm}'s median per tier from run ${b.run} (${caps.join(', ') || 'no scoring tier'})${matched ? '' : `; NOT matched on ${uncapped.join(', ')}: no cost to match`}`;
+    return `${arm}: ${cappedLabel(b.arm)} from run ${b.run} (${caps.join(', ') || 'no scoring tier'})${matched ? '' : `; NOT capped on ${uncapped.join(', ')}: no cost to cap at`}`;
   });
 }

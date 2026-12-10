@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
-import type { Adapter, AttemptResult } from '../adapters/types.js';
+import type { Adapter, AttemptInput, AttemptResult } from '../adapters/types.js';
 import { findCanary } from '../grader/canary.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { gradeDeferred, type GradeInput, type GradeResult } from '../grader/grade.js';
@@ -232,6 +232,7 @@ type ToolTry = {
   startedAt: Date;
   graderLog: string;
   prepError?: string;
+  preflightError?: string;
   adapterThrew?: string;
   result?: AttemptResult;
   diff: string;
@@ -293,6 +294,25 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     t.graderLog += `== workspace: base ${ws.baseSha}${ws.upstreamSha ? ` (exported from upstream ${ws.upstreamSha})` : ''}${ws.installCached ? ', dependencies from cache' : ''}, install ${ws.installMs} ms\n${ws.installLog}`;
     const adapter = ctx.adapters.get(a.arm);
     if (!adapter) throw new Error(`no adapter for arm ${a.arm}`);
+    const input: AttemptInput = {
+      attemptDir: ws.attemptDir,
+      repoDir: ws.repoDir,
+      remoteDir: ws.remoteDir,
+      baseSha: ws.baseSha,
+      issue: { key: a.task, title: task.spec.title, markdown: task.issue },
+      fixture: task.fixture.spec,
+      models: ctx.setting,
+      budget: t.budget,
+      ...(t.port !== undefined ? { port: t.port } : {}),
+      signal: ctx.signal,
+      onProgress: (ev) => ctx.view.progress(a, ev),
+    };
+    const pre = adapter.preflight ? await adapter.preflight(input).catch((e: unknown) => `the preflight itself failed: ${(e as Error).message}`) : null;
+    if (pre) {
+      t.preflightError = pre;
+      t.graderLog += `== preflight failed: the tool cannot start here (infra, before the task)\n${pre}\n`;
+      return t;
+    }
     const ac = new AbortController();
     const onRunAbort = () => ac.abort();
     ctx.signal.addEventListener('abort', onRunAbort, { once: true });
@@ -303,19 +323,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     // marked here as well as in the adapters: the grader never starts while this tool works, whatever the adapter does
     const release = toolStarted();
     try {
-      t.result = await adapter.run({
-        attemptDir: ws.attemptDir,
-        repoDir: ws.repoDir,
-        remoteDir: ws.remoteDir,
-        baseSha: ws.baseSha,
-        issue: { key: a.task, title: task.spec.title, markdown: task.issue },
-        fixture: task.fixture.spec,
-        models: ctx.setting,
-        budget: t.budget,
-        ...(t.port !== undefined ? { port: t.port } : {}),
-        signal: ac.signal,
-        onProgress: (ev) => ctx.view.progress(a, ev),
-      });
+      t.result = await adapter.run({ ...input, signal: ac.signal });
       t.resultBeforeStop = !ctx.signal.aborted;
     } catch (e) {
       t.adapterThrew = (e as Error).message;
@@ -363,6 +371,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
   const graderLog = t.graderLog + (grade?.log ?? '');
   const decision = decideOutcome({
     prepError: t.prepError,
+    preflightError: t.preflightError,
     adapterThrew: t.adapterThrew,
     claim: result?.claim,
     error: result?.error,

@@ -70,38 +70,40 @@ describe('the fairness line and the lift label', () => {
   }
   const honours = { 'claude-code/strong': 'fixed 2 review rounds' };
 
-  it('says when the strong arm ran without a matched budget, and the lift is not labelled budget-matched', () => {
+  it('says when the strong arm ran without a cap, and the lift is not labelled capped', () => {
     const { meta, records } = run({ honours, match: null });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.fairness).toEqual(['claude-code/strong: fixed 2 review rounds, budget NOT matched']);
+    expect(fig.fairness).toEqual(["claude-code/strong: fixed 2 review rounds, NOT capped at another arm's median cost"]);
     expect(fig.lift.map((l) => [l.baseline, l.budget])).toEqual([
-      ['claude-code/strong', 'not matched'],
+      ['claude-code/strong', 'not capped'],
       ['claude-code/naive', null],
     ]);
-    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/strong {2}\[budget NOT matched\]/);
-    expect(renderRunHtml(fig)).toContain('data-budget="not-matched"');
+    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/strong {2}\[NOT capped at another arm's median cost\]/);
+    expect(renderRunHtml(fig)).toContain('data-budget="not-capped"');
+    // the old wording, which read as a claim that both arms spent alike, is gone (abuse case)
+    expect(renderRun(painter('none'), fig)).not.toMatch(/budget-matched|budget NOT matched/);
   });
 
-  it('names the run, the arm and the cap per tier when it was matched, and labels the lift budget-matched', () => {
+  it("names the run, the arm and the cap per tier, and labels the lift capped at that arm's median cost per tier", () => {
     const match = matchBudget(source(), 'lonca', TO);
     const { meta, records } = run({ honours, match });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.fairness).toEqual(["claude-code/strong: budget matched to lonca's median per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
-    expect(fig.lift[0]!.budget).toBe('matched');
+    expect(fig.fairness).toEqual(["claude-code/strong: capped at lonca's median cost per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
+    expect(fig.lift[0]!.budget).toBe('capped');
     const text = renderRun(painter('none'), fig);
-    expect(text).toMatch(/lonca − claude-code\/strong {2}\[budget-matched\]/);
-    expect(text).toContain("fairness  claude-code/strong: budget matched to lonca's median per tier from run run-lonca");
+    expect(text).toMatch(/lonca − claude-code\/strong {2}\[capped at lonca's median cost per tier\]/);
+    expect(text).toContain("fairness  claude-code/strong: capped at lonca's median cost per tier from run run-lonca");
     const page = renderRunHtml(fig);
-    expect(page).toContain('data-budget="matched"');
+    expect(page).toContain('data-budget="capped"');
     expect(page).toContain('data-figure="fairness"');
   });
 
-  it('does not call a match with an uncapped tier budget-matched (abuse case)', () => {
+  it('does not call a run with an uncapped tier capped (abuse case)', () => {
     const match = matchBudget({ ...source(), records: [] }, 'lonca', TO);
     const { meta, records } = run({ honours, match });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.lift[0]!.budget).toBe('not matched');
-    expect(fig.fairness[0]).toMatch(/low no cap, medium no cap, high no cap\); NOT matched on low, medium, high: no cost to match$/);
+    expect(fig.lift[0]!.budget).toBe('not capped');
+    expect(fig.fairness[0]).toMatch(/low no cap, medium no cap, high no cap\); NOT capped on low, medium, high: no cost to cap at$/);
   });
 
   it('shows no fairness line for a run stored before it was recorded', () => {

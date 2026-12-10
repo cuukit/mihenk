@@ -22,7 +22,7 @@ import { connectOperator, type Operator } from './mcp.js';
 import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } from './paths.js';
 import { installerProblem } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
-import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, usageOfDir } from './transcripts.js';
+import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
 
@@ -32,6 +32,21 @@ export type LoncaOptions = {
   leads?: boolean;
   /** The app bundle; default MIHENK_LONCA_APP, else the installed app. */
   app?: string;
+  /** How often the money cap is checked while Lonca works; default a minute. */
+  budgetCheckMs?: number;
+  /** Stand-ins for the app and its channels, for tests of what follows a launch: never set in a run. */
+  harness?: Partial<LoncaHarness>;
+};
+
+/** What the adapter does to the app: launched, reached over DevTools and MCP, stopped. */
+export type LoncaHarness = {
+  appVersion(app: string): Promise<string>;
+  appBinary(app: string): Promise<string>;
+  launch(o: { app: string; env: Record<string, string>; root: string; debugPort: number }): Promise<void>;
+  waitForDevtools: typeof waitForDevtools;
+  connectRenderer(port: number): Promise<{ invoke<T = unknown>(op: string, input?: unknown): Promise<T>; close(): void }>;
+  connectOperator(launcher: string, clientId: string): Promise<Operator>;
+  stopLonca: typeof stopLonca;
 };
 
 /**
@@ -82,6 +97,14 @@ async function firstLine(argv: string[], env?: NodeJS.ProcessEnv): Promise<strin
 }
 
 
+/** Through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself. */
+async function launchApp(o: { app: string; env: Record<string, string>; root: string; debugPort: number }): Promise<void> {
+  const flags = ['-n', '-g', '-a', o.app];
+  for (const [k, v] of Object.entries(o.env)) flags.push('--env', `${k}=${v}`);
+  const opened = await exec(['open', ...flags, '--stdout', path.join(o.root, 'app.out'), '--stderr', path.join(o.root, 'app.err'), '--args', `--remote-debugging-port=${o.debugPort}`, '--use-mock-keychain'], { ...quiet(o.root), env: toolEnv(o.root) });
+  if (opened.code !== 0) throw new LoncaHarnessError(`open failed: ${opened.stderr.trim()}`);
+}
+
 /**
  * The stand-in gh, copied into the attempt's own folder so nothing Lonca's
  * agents can read names Mihenk's repository: compiled JavaScript next to this
@@ -99,24 +122,41 @@ async function installFakeGh(binDir: string): Promise<string[]> {
   return [process.execPath, '--experimental-strip-types', '--no-warnings', path.join(binDir, 'fake-gh.mts')];
 }
 
-/** Whether Lonca called the stand-in gh for something it has no fake for: a stop that follows is Mihenk's doing. */
-async function ghGaps(ghState: string): Promise<string[]> {
+export type GhGap = { call: string; argv: string[] };
+
+/** The calls Lonca made to the stand-in gh that it has no fake for. */
+async function ghGaps(ghState: string): Promise<GhGap[]> {
   let text = '';
   try {
     text = await readFile(path.join(ghState, 'gh-calls.jsonl'), 'utf8');
   } catch {
     return [];
   }
-  const out: string[] = [];
+  const out: GhGap[] = [];
   for (const line of text.split('\n')) {
     try {
       const c = JSON.parse(line) as { unknown?: boolean; argv?: string[] };
-      if (c.unknown) out.push(`gh ${(c.argv ?? []).join(' ')}`);
+      if (c.unknown) out.push({ call: `gh ${(c.argv ?? []).join(' ')}`, argv: c.argv ?? [] });
     } catch {
       // a torn line
     }
   }
   return out;
+}
+
+/**
+ * The stand-in's gaps that a stop names: its text holds the call's command
+ * (`gh` and its subcommand words, e.g. `gh pr merge`). A gap the stop does
+ * not name is not why Lonca stopped, so the stop stays Lonca's.
+ */
+export function gapsNamedBy(gaps: GhGap[], stopText: string): string[] {
+  const text = stopText.toLowerCase().replace(/\s+/g, ' ');
+  return gaps
+    .filter((g) => {
+      const words = g.argv.filter((w) => !w.startsWith('-')).slice(0, 2);
+      return words.length > 0 && text.includes(['gh', ...words].join(' ').toLowerCase());
+    })
+    .map((g) => g.call);
 }
 
 /** Every model a setting names, for spotting a run on one it does not. */
@@ -177,6 +217,19 @@ export class LoncaAdapter implements Adapter {
     return path.resolve(this.opts.app ?? process.env.MIHENK_LONCA_APP ?? DEFAULT_APP);
   }
 
+  private h(): LoncaHarness {
+    return {
+      appVersion: (app) => firstLine(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(app, 'Contents', 'Info.plist')]),
+      appBinary: async (app) => path.join(app, 'Contents', 'MacOS', await firstLine(['plutil', '-extract', 'CFBundleExecutable', 'raw', '-o', '-', path.join(app, 'Contents', 'Info.plist')])),
+      launch: (o) => launchApp(o),
+      waitForDevtools,
+      connectRenderer,
+      connectOperator,
+      stopLonca,
+      ...(this.opts.harness ?? {}),
+    };
+  }
+
   private leads(): boolean {
     return this.opts.leads ?? true;
   }
@@ -189,11 +242,10 @@ export class LoncaAdapter implements Adapter {
   async versions(): Promise<Record<string, string>> {
     this.versionsCache ??= (async () => {
       const app = this.app();
-      const plist = path.join(app, 'Contents', 'Info.plist');
       const pathVar = this.appPath(os.tmpdir());
       const claude = which('claude', pathVar);
       return {
-        lonca: await firstLine(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist]),
+        lonca: await this.h().appVersion(app),
         loncaApp: app,
         claude: claude ? await firstLine([claude, '--version']) : 'not found on the PATH Lonca gets',
         tmux: await firstLine(['tmux', '-V']),
@@ -204,8 +256,18 @@ export class LoncaAdapter implements Adapter {
   }
 
   private async appBinary(): Promise<string> {
-    const name = await firstLine(['plutil', '-extract', 'CFBundleExecutable', 'raw', '-o', '-', path.join(this.app(), 'Contents', 'Info.plist')]);
-    return path.join(this.app(), 'Contents', 'MacOS', name);
+    return this.h().appBinary(this.app());
+  }
+
+  /**
+   * The app is there and says its version, Claude Code is on the PATH Lonca
+   * gets, and the repository's package manager starts with that PATH.
+   */
+  async preflight(input: AttemptInput): Promise<string | null> {
+    const versions = await this.versions();
+    if (versions.lonca!.startsWith('unknown')) return `no Lonca app at ${this.app()}: ${versions.lonca}`;
+    if (!which('claude', this.appPath(os.tmpdir()))) return 'claude is not on the PATH Lonca gets';
+    return installerProblem(path.resolve(input.repoDir), { HOME: os.homedir(), PATH: this.appPath(os.tmpdir()), TMPDIR: os.tmpdir(), ...FIXED_ENV });
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {
@@ -221,7 +283,6 @@ export class LoncaAdapter implements Adapter {
     const started = Date.now();
     const deadline = started + input.budget.minutes * 60_000;
     const versions = await this.versions();
-    if (versions.lonca!.startsWith('unknown')) throw new LoncaHarnessError(`no Lonca app at ${this.app()}: ${versions.lonca}`);
     const toolVersion = `Lonca ${versions.lonca}`;
     const L = layout(input.attemptDir);
     const profile = claudeProfile();
@@ -293,39 +354,32 @@ export class LoncaAdapter implements Adapter {
     let error: string | undefined;
     let harness: Error | null = null;
     let handedOff = false;
+    let budgetCapped: string | null = null;
     let unreadable = 0;
     let lastView: TaskView | null = null;
     const stages: { at: number; stage: string | null; status: string | null; round: number | null }[] = [];
     let op: Operator | null = null;
-    let renderer: Awaited<ReturnType<typeof connectRenderer>> | null = null;
+    let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
 
     try {
-      // A manager that cannot start here would stop Lonca's setup after the hand-off; before it, the stop is the harness's.
-      const installer = await installerProblem(path.resolve(input.repoDir), { HOME: os.homedir(), PATH: env.PATH!, TMPDIR: tmp, ...FIXED_ENV });
-      if (installer) {
-        details.installerProblem = installer;
-        throw new LoncaHarnessError(installer);
-      }
       // 2. Launch through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself.
       // The person trusts a repository in Claude Code before Lonca runs on it; Lonca then trusts each worktree itself.
       details.trusted = await trustFolder(profile.claudeJson, path.resolve(input.repoDir));
       input.onProgress({ stage: 'launch' });
-      const flags = ['-n', '-g', '-a', this.app()];
-      for (const [k, v] of Object.entries(env)) flags.push('--env', `${k}=${v}`);
-      const opened = await exec(['open', ...flags, '--stdout', path.join(L.root, 'app.out'), '--stderr', path.join(L.root, 'app.err'), '--args', `--remote-debugging-port=${debugPort}`, '--use-mock-keychain'], { ...quiet(L.root), env: toolEnv(L.root) });
-      if (opened.code !== 0) throw new LoncaHarnessError(`open failed: ${opened.stderr.trim()}`);
-      await waitForDevtools(debugPort, 90_000, input.signal);
+      const H = this.h();
+      await H.launch({ app: this.app(), env, root: L.root, debugPort });
+      await H.waitForDevtools(debugPort, 90_000, input.signal);
 
       // 3. Connected assistants on, one client that may act without asking.
-      renderer = await connectRenderer(debugPort);
+      renderer = await H.connectRenderer(debugPort);
       await renderer.invoke('operator.setEnabled', { enabled: true });
       type View = { clients?: { id: string; name: string }[]; launcherPath?: string; problem?: unknown; seatProblem?: unknown };
       const added = await renderer.invoke<View>('operator.addClient', { name: 'mihenk', grant: 'steer', workspaces: 'all', dailyHandOffs: 100 });
       const client = added.clients?.find((c) => c.name === 'mihenk');
       if (!client || !added.launcherPath) throw new LoncaHarnessError(`no connected-assistant client was made: ${JSON.stringify(added).slice(0, 500)}`);
       await renderer.invoke('operator.updateClient', { id: client.id, actWithoutAsking: true });
-      op = await connectOperator(added.launcherPath, client.id);
+      op = await H.connectOperator(added.launcherPath, client.id);
 
       // 4. Hand off and follow.
       const first = await op.call('wait_for_events', { timeoutSeconds: 0 });
@@ -391,22 +445,22 @@ export class LoncaAdapter implements Adapter {
             details.questionKind = verdict.questionKind;
             if (verdict.harnessIfGhGap) {
               const gaps = await ghGaps(L.ghState);
-              if (gaps.length) {
-                details.ghGaps = gaps;
-                harness = new LoncaHarnessError(`Lonca stopped (${verdict.questionKind}) after Mihenk's stand-in gh had no fake for: ${gaps.slice(0, 3).join('; ')}`);
-              }
+              if (gaps.length) details.ghGaps = gaps.map((g) => g.call);
+              // the stop is Mihenk's only when it names the call the stand-in had no fake for
+              const named = gapsNamedBy(gaps, [verdict.question, verdict.error, view.question?.text].filter((x): x is string => !!x).join('\n'));
+              if (named.length) harness = new LoncaHarnessError(`Lonca stopped (${verdict.questionKind}) on a call Mihenk's stand-in gh had no fake for: ${named.slice(0, 3).join('; ')}`);
             }
             break;
           }
         } else {
           stopSeen = null;
         }
-        if (input.budget.usd !== undefined && this.opts.prices && Date.now() - lastBudgetCheck > 60_000) {
+        if (input.budget.usd !== undefined && this.opts.prices && Date.now() - lastBudgetCheck >= (this.opts.budgetCheckMs ?? 60_000)) {
           lastBudgetCheck = Date.now();
           const spent = await this.spentSoFar(profile, roots);
           if (spent !== null && spent >= input.budget.usd) {
-            claim = 'timeout';
-            error = `budget: $${spent.toFixed(2)} of $${input.budget.usd}`;
+            // the cap ends the attempt; what is on the branch by then is graded (below)
+            budgetCapped = `$${spent.toFixed(2)} of the $${input.budget.usd} cap`;
             break;
           }
         }
@@ -422,16 +476,17 @@ export class LoncaAdapter implements Adapter {
         error = `after the hand-off, Lonca failed: ${err.message.split('\n')[0]}`;
         details.failureAfterHandOff = err.stack ?? err.message;
       } else {
-        harness = err;
+        // the preflight passed: the app that would not launch, connect or take the task is Lonca's failure, as a Claude Code that would not start is its own
         claim = 'error';
-        error = err.message;
+        error = `before the hand-off, Lonca failed: ${err.message.split('\n')[0]}`;
+        details.failureBeforeHandOff = err.stack ?? err.message;
       }
     } finally {
       await op?.close().catch(() => undefined);
       renderer?.close();
       // 5. Stop the app, keep what is worth reading, forget the Claude entries.
       try {
-        stop = await stopLonca({ configDir: L.config, dbFile: L.db, debugPort, appBinary, tmp, keep: async (dir) => {
+        stop = await this.h().stopLonca({ configDir: L.config, dbFile: L.db, debugPort, appBinary, tmp, keep: async (dir) => {
           // The leads' turns live beside Lonca's sockets, in a folder that goes with the app.
           if (exists(path.join(dir, 'leads'))) await cp(path.join(dir, 'leads'), path.join(L.inspect, 'leads'), { recursive: true });
         } });
@@ -462,20 +517,18 @@ export class LoncaAdapter implements Adapter {
       details,
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
+    if (budgetCapped) {
+      details.endedBy = 'budget-cap';
+      details.budgetCap = budgetCapped;
+      if (finished.branch.name) return { ...base, claim: 'done' };
+      return { ...base, claim: 'gave-up', error: `the budget cap ended the attempt (${budgetCapped}) before any work was committed` };
+    }
     return { ...base, claim, ...(error ? { error } : {}) };
   }
 
-  /** What the transcripts say this attempt has cost so far, at list price. */
+  /** What the transcripts say this attempt has cost so far, by the final cost's price rules. */
   private async spentSoFar(profile: ClaudeProfile, roots: string[]): Promise<number | null> {
-    const { matched } = await attemptProjectDirs(path.join(profile.dir, 'projects'), roots);
-    let usage: ModelUsage[] = [];
-    const oneHour: Record<string, number> = {};
-    for (const m of matched) {
-      const u = await usageOfDir(m.dir);
-      usage = [...usage, ...u.usage];
-      for (const [k, v] of Object.entries(u.cacheCreate1h)) oneHour[k] = (oneHour[k] ?? 0) + v;
-    }
-    return costOf(usage, this.opts.prices!, oneHour);
+    return transcriptCost(path.join(profile.dir, 'projects'), roots, this.opts.prices!);
   }
 
   /** After the app stopped: Lonca's view, the branch, the transcripts and their usage, and the profile cleaned. */

@@ -1,3 +1,4 @@
+import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { BASELINE_ARMS, MIN_SLICE_TASKS } from '../../figures/index.js';
@@ -219,7 +220,7 @@ function arms(fig: RunFigures): Raw {
   const liftRows = lift.map((l) => {
     const p = l.paired;
     const title = `${l.arm} minus ${l.baseline}: ${pts(p.difference)} ${interval(p.interval, true)}; margin ${p.margin}`;
-    const budget = l.budget === 'matched' ? html`<span class="two" data-budget="matched">${badge('ok', '✓', 'budget-matched')}</span>` : l.budget === 'not matched' ? html`<span class="two" data-budget="not-matched">${badge('warn', '!', 'budget NOT matched')}</span>` : '';
+    const budget = l.budget === 'capped' ? html`<span class="two" data-budget="capped">${badge('ok', '✓', cappedLabel(l.cappedAt ?? '?'))}</span>` : l.budget === 'not capped' ? html`<span class="two" data-budget="not-capped">${badge('warn', '!', "NOT capped at another arm's median cost")}</span>` : '';
     return html`<tr><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span></span>${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
       value: p.difference,
       interval: p.interval,

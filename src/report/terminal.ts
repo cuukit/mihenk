@@ -1,3 +1,4 @@
+import { cappedLabel } from '../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
@@ -133,7 +134,7 @@ export function renderRun(p: Paint, fig: RunFigures): string {
     L.push(p.bold('lift'));
     for (const l of fig.lift) {
       const [first, ...more] = pairedLine(p, l.paired);
-      const budget = l.budget === 'matched' ? `${p('solved', '[budget-matched]')} ` : l.budget === 'not matched' ? `${p('warning', '[budget NOT matched]')} ` : '';
+      const budget = l.budget === 'capped' ? `${p('solved', `[${cappedLabel(l.cappedAt ?? '?')}]`)} ` : l.budget === 'not capped' ? `${p('warning', '[NOT capped at another arm\'s median cost]')} ` : '';
       L.push(`  ${l.arm} − ${l.baseline}  ${budget}${first}`);
       for (const m of more) L.push(`    ${m}`);
     }

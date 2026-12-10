@@ -45,7 +45,10 @@ if (configDir) {
 transcript({ type: 'user', prompt });
 if (log) appendFileSync(log.replace(/\.jsonl$/, '.env.jsonl'), JSON.stringify(process.env) + '\n');
 const git = (...a) => execFileSync('git', a, { stdio: 'pipe' }).toString();
-const usage = { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 };
+// FAKE_CLAUDE_LONG: each request's prompt passes the long-context threshold, priced at the long rate where the model has one
+const usage = process.env.FAKE_CLAUDE_LONG
+  ? { input_tokens: 150000, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 }
+  : { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 };
 // FAKE_CLAUDE_CUMULATIVE names a counter file: the result then reports the whole session so far, as Claude Code 2.1.333 does on --resume.
 let calls = 1;
 if (process.env.FAKE_CLAUDE_CUMULATIVE) {
@@ -88,7 +91,12 @@ const commit = () => {
   git('add', '-A');
   git('commit', '-q', '-m', 'fake change');
 };
-if (mode === 'hang') {
+if (mode === 'budget-cap' || mode === 'budget-cap-empty') {
+  // Claude Code's --max-budget-usd ending the call
+  if (mode === 'budget-cap') commit();
+  result('', { is_error: true, subtype: 'error_max_budget_usd' });
+  process.exit(1);
+} else if (mode === 'hang') {
   setInterval(() => {}, 1000);
 } else if (mode === 'overloaded') {
   // free text only: no structured API-error signal

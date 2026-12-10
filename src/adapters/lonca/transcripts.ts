@@ -1,6 +1,6 @@
 import { cp, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { addUsage, LONG_CONTEXT_ABOVE } from '../../models/prices.js';
+import { addUsage, costOf, LONG_CONTEXT_ABOVE, type PriceTable } from '../../models/prices.js';
 import type { ModelUsage } from '../types.js';
 import { isUnderAny, projectDirName } from './paths.js';
 
@@ -184,4 +184,23 @@ export async function apiErrorsOf(dir: string): Promise<Record<string, number>> 
     }
   }
   return out;
+}
+
+/**
+ * What an attempt has cost so far by its Claude transcripts under
+ * `projectsDir` (the folders of `roots`), at list price with the same rules
+ * as the attempt's final cost: one-hour cache writes and the long-context
+ * rate per request. null: no transcript yet, or a model without a price.
+ */
+export async function transcriptCost(projectsDir: string, roots: readonly string[], prices: PriceTable): Promise<number | null> {
+  const { matched } = await attemptProjectDirs(projectsDir, roots);
+  if (!matched.length) return null;
+  let usage: ModelUsage[] = [];
+  const oneHour: Record<string, number> = {};
+  for (const m of matched) {
+    const u = await usageOfDir(m.dir);
+    usage = [...usage, ...u.usage];
+    for (const [k, v] of Object.entries(u.cacheCreate1h)) oneHour[k] = (oneHour[k] ?? 0) + v;
+  }
+  return usage.length ? costOf(usage, prices, oneHour) : null;
 }

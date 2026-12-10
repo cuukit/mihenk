@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { claimForQuestion, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
+import { gapsNamedBy } from '../src/adapters/lonca/adapter.js';
 import { ROOT } from './helpers/env.js';
 
 /** Lonca 12.5.7's question kinds (src/shared/pipeline.ts QUESTION_KINDS). */
@@ -119,5 +120,23 @@ describe('the question as task_status gives it', () => {
 
     // Assert
     expect(verdict).toMatchObject({ kind: 'stopped', claim: 'asked', question: 'Should AC-4 be dropped?', questionKind: 'needs-human' });
+  });
+});
+
+describe("the stand-in gh's gaps", () => {
+  const gaps = [
+    { call: 'gh pr merge 1 --squash', argv: ['pr', 'merge', '1', '--squash'] },
+    { call: 'gh api repos/x/y/rulesets', argv: ['api', 'repos/x/y/rulesets'] },
+  ];
+
+  it('make a stop infra only when the stop names the call', () => {
+    expect(gapsNamedBy(gaps, 'Merging failed: `gh pr merge` exited 1')).toEqual(['gh pr merge 1 --squash']);
+    expect(gapsNamedBy(gaps, 'gh api repos/x/y/rulesets returned nothing')).toEqual(['gh api repos/x/y/rulesets']);
+  });
+
+  it('leave a stop that names another cause to the tool (abuse case)', () => {
+    expect(gapsNamedBy(gaps, 'The tests keep failing after 3 rounds')).toEqual([]);
+    expect(gapsNamedBy(gaps, 'gh pr create failed')).toEqual([]);
+    expect(gapsNamedBy([], 'gh pr merge failed')).toEqual([]);
   });
 });

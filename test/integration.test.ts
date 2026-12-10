@@ -330,9 +330,9 @@ describe('resume', () => {
 
     it('refuses a run made under another infra rule version', async () => {
       await doctor((m) => (m.provenance!.infraRuleVersion = 1));
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 2\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 3\)/);
       await doctor((m) => delete m.provenance!.infraRuleVersion);
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 2\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 3\)/);
     });
 
     it('refuses a changed model setting', async () => {
@@ -397,6 +397,25 @@ describe('resume', () => {
     // Assert
     expect(r.meta.status).toBe('interrupted');
     expect(r.records.map((x) => [x.status, x.outcome])).toEqual([['finished', 'solved']]);
+  });
+});
+
+describe('the harness self-check', () => {
+  it('a failed preflight is infra and the tool is never given the task', async () => {
+    const tool = new FakeAdapter('fake/pf', () => ({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch') }));
+    tool.preflightFails = 'no Lonca app at /nowhere';
+    const r = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    expect(r.records[0]).toMatchObject({ outcome: 'infra' });
+    expect(r.records[0]!.reason).toBe('preflight: no Lonca app at /nowhere');
+    expect(tool.preflights).toBeGreaterThan(0);
+    expect(tool.calls).toHaveLength(0);
+  });
+
+  it('after a passing preflight, a tool that fails to start counts against it (abuse case)', async () => {
+    const tool = new FakeAdapter('fake/pf2', () => ({ claim: 'error', error: 'before the hand-off, Lonca failed: open failed' }));
+    const r = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    expect(tool.preflights).toBe(1);
+    expect(r.records[0]).toMatchObject({ outcome: 'stuck', infraRetries: 0 });
   });
 });
 
@@ -591,7 +610,7 @@ describe('--match-budget end to end', () => {
     expect(stored.meta.budget!.honours).toEqual({ 'fake/strong': 'fixed 2 review rounds' });
     expect(stored.meta.budget!.match).toMatchObject({ run: earlier.meta.id, arm: 'lonca', arms: ['fake/strong'], attempts: 3 });
     expect(stored.meta.budget!.match!.tiers.low).toMatchObject({ from: 'tier', attempts: 3 });
-    expect(runFigures(stored.meta, stored.records, { resamples: 20 }).fairness[0]).toMatch(new RegExp(`^fake/strong: budget matched to lonca's median per tier from run ${earlier.meta.id} \\(low \\$`));
+    expect(runFigures(stored.meta, stored.records, { resamples: 20 }).fairness[0]).toMatch(new RegExp(`^fake/strong: capped at lonca's median cost per tier from run ${earlier.meta.id} \\(low \\$`));
     // a resume keeps the caps it started with, and is refused a new match
     await expect(run([strong, other], { tier: 'pilot', resumeDir: r.dir, matchBudget: { meta: earlier.meta, records: earlier.records, arm: 'lonca' } })).rejects.toThrow(/goes with a new run/);
   });

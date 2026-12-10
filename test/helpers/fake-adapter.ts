@@ -34,6 +34,9 @@ export class FakeAdapter implements Adapter {
   calls: AttemptInput[] = [];
   /** Set by a test that wants this arm capped by `--match-budget`. */
   budgetMatching?: { unmatched: string };
+  /** Set by a test that wants the harness's self-check to fail: the message it gives. */
+  preflightFails?: string;
+  preflights = 0;
   constructor(
     readonly arm: string,
     private readonly script: (input: AttemptInput, call: number) => FakeScript,
@@ -41,6 +44,11 @@ export class FakeAdapter implements Adapter {
 
   async versions(): Promise<Record<string, string>> {
     return { fake: '1.0.0' };
+  }
+
+  async preflight(_input: AttemptInput): Promise<string | null> {
+    this.preflights++;
+    return this.preflightFails ?? null;
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {

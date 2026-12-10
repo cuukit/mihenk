@@ -15,7 +15,7 @@ import { cleanEnv } from '../env.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust } from '../lonca/forget.js';
 import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths.js';
 import { freePort } from '../lonca/proc.js';
-import { attemptProjectDirs, usageOfDir } from '../lonca/transcripts.js';
+import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
@@ -110,6 +110,11 @@ export class ClaudeCodeAdapter implements Adapter {
     return readFile(path.join(dir, `${name}.md`), 'utf8');
   }
 
+  async preflight(_input: AttemptInput): Promise<string | null> {
+    const v = (await this.versions()).claude!;
+    return v.startsWith('unknown') ? `\`${this.bin()} --version\` does not run: ${v}` : null;
+  }
+
   async run(input: AttemptInput): Promise<AttemptResult> {
     const release = toolStarted();
     try {
@@ -156,11 +161,17 @@ export class ClaudeCodeAdapter implements Adapter {
     let sessionSoFar: { usage: ModelUsage[]; costUsd: number | null } | null = null;
     let cumulativeResults = false;
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
-    const spent = () => (this.opts.prices ? costOf(usage, this.opts.prices) : null);
+    // the in-run figure follows the final cost's rules (the session's transcripts, the long-context rate); the CLI's figure stands in until a transcript exists
+    const ownRoots = withRealpaths([input.attemptDir, input.repoDir, input.remoteDir]);
+    const spent = async (): Promise<number | null> => {
+      if (!this.opts.prices) return null;
+      const fromTranscripts = await transcriptCost(path.join(profile.dir, 'projects'), ownRoots, this.opts.prices).catch(() => null);
+      return fromTranscripts ?? costOf(usage, this.opts.prices);
+    };
 
     const call = async (text: string, stage: string): Promise<CallOutcome> => {
       rounds++;
-      const before = spent();
+      const before = await spent();
       const parser = new StreamParser();
       const out = createWriteStream(path.join(transcripts, `round-${rounds}.stream.jsonl`));
       const args = [
@@ -204,11 +215,11 @@ export class ClaudeCodeAdapter implements Adapter {
       usage = addUsage(usage, own.usage);
       turns += summary.turns ?? 0;
       reportedCost += own.reportedCostUsd ?? 0;
-      const after = spent();
+      const after = await spent();
       return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
 
-    const failure = (c: CallOutcome): { claim: Claim; error?: string } | null => {
+    const failure = (c: CallOutcome): { claim: Claim; error?: string; endedBy?: 'budget-cap' } | null => {
       const { exec: r, summary: s } = c;
       if (r.timedOut) return { claim: 'timeout' };
       if (r.aborted) return { claim: 'error', error: 'aborted' };
@@ -216,7 +227,8 @@ export class ClaudeCodeAdapter implements Adapter {
       const provider = providerFailure(s);
       if (provider) return { claim: 'provider-error', error: `Claude Code reported an API error: ${provider}` };
       const sub = s.result?.subtype ?? '';
-      if (/budget/i.test(sub)) return { claim: 'timeout', error: sub };
+      // the money cap ended the call: what is committed is graded (below), as for any arm the cap ends
+      if (/budget/i.test(sub)) return { claim: 'done', error: sub, endedBy: 'budget-cap' };
       if (/max_turns/i.test(sub)) return { claim: 'gave-up', error: sub };
       if (r.code !== 0 || !s.result || s.result.isError) {
         const msg = [s.result?.text, r.stderr.trim().split('\n').slice(-5).join('\n')].filter(Boolean).join('\n');
@@ -247,7 +259,7 @@ export class ClaudeCodeAdapter implements Adapter {
           reviewStop = `less than ${REVIEW_MIN_TIME_SHARE * 100}% of the time budget left`;
           break;
         }
-        const used = spent();
+        const used = await spent();
         if (capped && used !== null) {
           const reviews = roundLog.filter((x) => x.stage === 'review' && x.costUsd !== null).map((x) => x.costUsd!);
           // the next round is estimated by the dearest review so far, else half the first round
@@ -318,6 +330,13 @@ export class ClaudeCodeAdapter implements Adapter {
     const found = (await this.committedBranch(input, branch)) ?? auto;
     await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [] });
 
+    if (firstFail?.endedBy === 'budget-cap') {
+      details.endedBy = 'budget-cap';
+      details.claimBasis = `the budget cap ended round 1 (${firstFail.error}): what is committed is graded`;
+      if (found) return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details };
+      return { claim: 'gave-up', branch: null, where: 'clone', usage: counted, turns, toolVersion, details, error: `the budget cap ended the attempt before any work was committed (${firstFail.error})` };
+    }
+    if (reviewInterrupted?.claim === 'done') details.endedBy = 'budget-cap';
     if (firstFail) {
       details.claimBasis = `round 1 ended with ${firstFail.claim}`;
       return { claim: firstFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...(firstFail.error ? { error: firstFail.error } : {}) };

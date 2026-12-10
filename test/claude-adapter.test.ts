@@ -215,6 +215,24 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(mine[0]!.args).toEqual(expect.arrayContaining(['--max-budget-usd']));
   });
 
+  it('when the money cap ends the attempt, what is committed is graded: done, ended by the cap (abuse case: not stuck)', async () => {
+    const { result } = await attempt('strong', 'budget-cap', { budget: { minutes: 1, usd: 0.5 } });
+    expect(result).toMatchObject({ claim: 'done', branch: 'mihenk/ex-bulk-discount', details: { endedBy: 'budget-cap' } });
+    const empty = await attempt('naive', 'budget-cap-empty', { budget: { minutes: 1, usd: 0.5 } });
+    expect(empty.result).toMatchObject({ claim: 'gave-up', branch: null, details: { endedBy: 'budget-cap' } });
+    expect(empty.result.error).toMatch(/before any work was committed/);
+  });
+
+  it('the in-run cost uses the final cost\'s price rules, the long-context rate included', async () => {
+    const { result } = await attempt('strong', 'never-clean', { budget: { minutes: 1, usd: 0.5 } }, { FAKE_CLAUDE_LONG: '1' });
+    const log = result.details?.roundLog as { costUsd: number | null }[];
+    const sum = log.reduce((a, r) => a + (r.costUsd ?? 0), 0);
+    // every round's in-run figure adds up to the final one; at the short rate it would be a fifth
+    expect(sum).toBeCloseTo(result.details?.spentUsd as number, 9);
+    expect(result.details?.spentUsd as number).toBeLessThanOrEqual(0.5);
+    expect(log[0]!.costUsd!).toBeGreaterThan(0.07);
+  });
+
   it('a question with nothing committed is a claim of "asked"', async () => {
     const { result } = await attempt('strong', 'question');
     expect(result.claim).toBe('asked');

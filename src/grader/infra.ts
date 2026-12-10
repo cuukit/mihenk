@@ -4,7 +4,7 @@
  * every change of meaning: runs made under different versions do not count
  * the same failures as infra.
  */
-export const INFRA_RULE_VERSION = 2;
+export const INFRA_RULE_VERSION = 3;
 
 /*
  * No free-text signatures. Version 1 matched words such as "429",

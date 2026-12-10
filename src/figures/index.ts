@@ -153,9 +153,17 @@ export type ArmFigures = {
 /**
  * Arm B against baseline A on the same tasks, with the run's declared margin.
  * `budget`: for a baseline that honours a matched budget, whether it ran under
- * one on every tier ("budget-matched"); null for a baseline that does not.
+ * one on every tier ("capped at <arm>'s median cost per tier"); null for a
+ * baseline that does not.
  */
-export type LiftFigure = { arm: string; baseline: string; paired: PairedComparison; budget: 'matched' | 'not matched' | null };
+export type LiftFigure = {
+  arm: string;
+  baseline: string;
+  paired: PairedComparison;
+  /** `capped`: the baseline ran under `--match-budget` on every tier; `cappedAt` names the arm whose median cost per tier capped it. */
+  budget: 'capped' | 'not capped' | null;
+  cappedAt?: string;
+};
 
 /** What a number needs beside it to be read: the conditions of its run. */
 export type RunHeader = {
@@ -612,8 +620,14 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
       if (arm === baseline || isBaseline(arm)) continue;
       const blocked = [...runBlocks(meta), ...armBlocks(meta, records, baseline), ...armBlocks(meta, records, arm)];
       const honours = !!meta.budget?.honours[baseline];
-      const budget = honours ? (budgetMatchedFor(meta, baseline).matched ? 'matched' : 'not matched') : null;
-      out.push({ arm, baseline, paired: comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked }), budget });
+      const budget = honours ? (budgetMatchedFor(meta, baseline).matched ? 'capped' : 'not capped') : null;
+      out.push({
+        arm,
+        baseline,
+        paired: comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked }),
+        budget,
+        ...(budget === 'capped' && meta.budget?.match ? { cappedAt: meta.budget.match.arm } : {}),
+      });
     }
   }
   return out;

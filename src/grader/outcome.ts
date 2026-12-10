@@ -21,6 +21,8 @@ export type GradeFacts = {
 export type OutcomeInput = {
   /** Preparing the workspace failed before the tool ran. */
   prepError?: string;
+  /** The adapter's preflight said the tool cannot start here: a setup error before the task. */
+  preflightError?: string;
   /** The adapter threw instead of returning a result: Mihenk's or the adapter's bug. */
   adapterThrew?: string;
   claim?: Claim;
@@ -35,8 +37,9 @@ export type Decision = { outcome: Outcome; reason: string };
 /**
  * Map one attempt to its outcome. The order is the rule: a leak voids
  * everything, infra is next, then the claim, then the grader's findings.
- * docs/infra-rule.md (rule version 2, `INFRA_RULE_VERSION`) states it in
- * words. `infra` is only: a failure before the tool was given the task, a
+ * docs/infra-rule.md (rule version 3, `INFRA_RULE_VERSION`) states it in
+ * words. `infra` is only: a failure before the tool was given the task (the
+ * workspace, or the adapter's preflight), a
  * provider failure the adapter identified from a structured signal
  * (`provider-error`), Mihenk's own grader failing, or an install that fails
  * on the untouched base too.
@@ -44,6 +47,7 @@ export type Decision = { outcome: Outcome; reason: string };
 export function decideOutcome(i: OutcomeInput): Decision {
   if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.startsWith('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
   if (i.prepError) return { outcome: 'infra', reason: `workspace: ${i.prepError}` };
+  if (i.preflightError) return { outcome: 'infra', reason: `preflight: ${firstLine(i.preflightError)}` };
   if (i.adapterThrew) return { outcome: 'infra', reason: `adapter failed: ${i.adapterThrew}` };
   if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${firstLine(i.error) || 'the adapter saw a provider failure'}` };
   if (i.claim === 'error') return { outcome: 'stuck', reason: `the tool failed: ${firstLine(i.error) || 'no message'}` };

@@ -70,5 +70,14 @@ export interface Adapter {
    */
   budgetMatching?: { unmatched: string };
   versions(): Promise<Record<string, string>>;
+  /**
+   * The harness's one self-check, run on the prepared workspace before the
+   * tool is given the task: whether the tool can start at all here (the
+   * binary runs, the app is there, the package manager starts). A message
+   * means it cannot: a setup error, `infra`, before the task. Once it has
+   * passed, a failure to start or run counts against the tool, in every arm
+   * alike (docs/infra-rule.md).
+   */
+  preflight?(input: AttemptInput): Promise<string | null>;
   run(input: AttemptInput): Promise<AttemptResult>;
 }
