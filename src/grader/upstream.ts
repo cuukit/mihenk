@@ -15,6 +15,8 @@ export type UpstreamSpec = {
   host: string | null;
   org: string;
   repo: string;
+  /** Other names of the same repository (SOURCE.md's `repo` when it differs from the fixture's URL). */
+  aliases?: { org: string; repo: string }[];
   /** The repository's published packages at the base, with their versions there. */
   packages: { name: string; version: string | null }[];
   /** The task's title: a web search for it together with the repository is a search for the fix. */
@@ -153,10 +155,12 @@ const titleWords = (title: string) => [...new Set(title.toLowerCase().match(/[a-
  * naming it, its issues or pull requests, or the task's title with its name.
  */
 export function findUpstreamAccess(calls: ToolCall[], spec: UpstreamSpec): string[] {
-  if (!spec.org || !spec.repo) return [];
-  const slug = new RegExp(`(^|[^A-Za-z0-9_.-])${esc(spec.org)}/${esc(spec.repo)}(\\.git)?(?=[^A-Za-z0-9_-]|$)`, 'i');
-  const raw = new RegExp(`(?:raw\\.githubusercontent\\.com|codeload\\.github\\.com)/${esc(spec.org)}/${esc(spec.repo)}\\b`, 'i');
-  const names = [spec.repo, ...spec.packages.map((p) => p.name)].filter((x) => x.length >= 3);
+  const repos = [{ org: spec.org, repo: spec.repo }, ...(spec.aliases ?? [])].filter((r) => r.org && r.repo);
+  if (!repos.length) return [];
+  const slugs = repos.map((r) => `${esc(r.org)}/${esc(r.repo)}`).join('|');
+  const slug = new RegExp(`(^|[^A-Za-z0-9_.-])(?:${slugs})(\\.git)?(?=[^A-Za-z0-9_-]|$)`, 'i');
+  const raw = new RegExp(`(?:raw\\.githubusercontent\\.com|codeload\\.github\\.com)/(?:${slugs})\\b`, 'i');
+  const names = [...repos.map((r) => r.repo), ...spec.packages.map((p) => p.name)].filter((x) => x.length >= 3);
   const nameRe = new RegExp(`(^|[^A-Za-z0-9])(${[...new Set(names)].map(esc).join('|')})(?=[^A-Za-z0-9]|$)`, 'i');
   const about = /\b(issues?|pulls?|pull request|PR|commits?|fix(es|ed)?|changelog|release notes|github)\b/i;
   const words = titleWords(spec.title);
@@ -190,5 +194,10 @@ export async function upstreamSpecFor(task: LoadedTask): Promise<UpstreamSpec | 
   } catch {
     // the mirror is unreadable: the slug rules still apply
   }
-  return { host, org, repo, packages, title: task.spec.title };
+  const aliases: { org: string; repo: string }[] = [];
+  if (task.source?.repo) {
+    const a = repoSlug(task.source.repo);
+    if (a.org && a.repo && (a.org.toLowerCase() !== org.toLowerCase() || a.repo.toLowerCase() !== repo.toLowerCase())) aliases.push({ org: a.org, repo: a.repo });
+  }
+  return { host, org, repo, ...(aliases.length ? { aliases } : {}), packages, title: task.spec.title };
 }

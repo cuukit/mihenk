@@ -12,6 +12,15 @@ import { ensureCommit, exportCommit, fetchAll, mirrorDir, repoSlug, setSourceOpt
 import { tempDir } from './helpers/env.js';
 import { CANARY, FIX_FILES, makeRealTaskRepo, makeUpstream, REFERENCE_PATCH, type Upstream } from './helpers/upstream.js';
 import { validateTask } from '../src/validate.js';
+import type { AttemptInput } from '../src/adapters/types.js';
+import { main } from '../src/cli.js';
+import { runFigures } from '../src/figures/index.js';
+import { loadPrices } from '../src/models/prices.js';
+import { loadModelSetting } from '../src/models/settings.js';
+import { runBenchmark } from '../src/runner/run.js';
+import { painter } from '../src/ui/ansi.js';
+import { PlainView } from '../src/ui/live.js';
+import { FakeAdapter, type FakeScript } from './helpers/fake-adapter.js';
 
 let t: Awaited<ReturnType<typeof tempDir>>;
 let up: Upstream;
@@ -326,5 +335,92 @@ describe('run.json for a real task', () => {
     const b = await makeRealTaskRepo(fresh(), up, { set: 'heldout' });
     const held = (await loadTaskRepo(b.root)).tasks.get(b.id)!;
     expect(taskMeta(held).source).toEqual({ repo: 'https://github.com/acme/calc', license: 'MIT' });
+  });
+});
+
+describe('a run on a real task, end to end', () => {
+  async function runWith(script: (input: AttemptInput) => FakeScript, offline = false) {
+    const { root, id } = await makeRealTaskRepo(fresh(), up);
+    const repo = await loadTaskRepo(root);
+    const patch = path.join(t.dir, `ref-${n}.patch`);
+    await writeFile(patch, REFERENCE_PATCH);
+    const adapter = new FakeAdapter('fake', (input) => ({ patch, ...script(input) }));
+    setSourceOptions({ offline });
+    try {
+      const r = await runBenchmark({
+        repo,
+        tier: 'pilot',
+        arms: ['fake'],
+        adapters: new Map([['fake', adapter]]),
+        setting: await loadModelSetting('low'),
+        settingName: 'low',
+        prices: await loadPrices(),
+        runsDir: path.join(t.dir, 'runs'),
+        view: new PlainView(painter('none'), { write: () => true }),
+        signal: new AbortController().signal,
+        repeats: 1,
+      });
+      return { r, id, adapter };
+    } finally {
+      setSourceOptions({ offline: false });
+    }
+  }
+
+  it('grades the reference as solved on the export, records the source, the track and the install time', async () => {
+    const { r, id, adapter } = await runWith(() => ({ claim: 'done' }));
+    expect(r.records[0]).toMatchObject({ task: id, outcome: 'solved', install: { ms: expect.any(Number), cached: expect.any(Boolean) } });
+    expect(r.meta.taskset.tasks[id]).toMatchObject({ track: 'real', source: { repo: 'https://github.com/acme/calc', license: 'MIT', base: up.base } });
+    // the tool was given the exported clone, not the upstream: one commit, no upstream remote
+    const input = adapter.calls[0]!;
+    expect(input.fixture.source).toEqual({ git: up.url, license: 'MIT' });
+    expect(runFigures(r.meta, r.records).track).toBe('real');
+  });
+
+  it('voids an attempt whose tool fetched from upstream: leak, with the evidence (abuse case)', async () => {
+    const transcript = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: `git fetch https://github.com/acme/calc main` } }] } });
+    const { r } = await runWith(() => ({ claim: 'done', transcript }));
+    expect(r.records[0]!.outcome).toBe('leak');
+    expect(r.records[0]!.canaryHits.join('\n')).toMatch(/upstream access in transcripts\/session\.jsonl: Bash \(reaches the upstream repository\)/);
+  });
+
+  it('is infra when --offline and the base is not mirrored: the tool never starts (abuse case)', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'never-fetched'));
+    const { root, id } = await makeRealTaskRepo(fresh(), other);
+    const repo = await loadTaskRepo(root);
+    const adapter = new FakeAdapter('fake', () => ({ claim: 'done' }));
+    setSourceOptions({ offline: true });
+    try {
+      const r = await runBenchmark({
+        repo,
+        tier: 'pilot',
+        arms: ['fake'],
+        adapters: new Map([['fake', adapter]]),
+        setting: await loadModelSetting('low'),
+        settingName: 'low',
+        prices: await loadPrices(),
+        runsDir: path.join(t.dir, 'runs'),
+        view: new PlainView(painter('none'), { write: () => true }),
+        signal: new AbortController().signal,
+        repeats: 1,
+      });
+      expect(r.records.find((x) => x.task === id)!.outcome).toBe('infra');
+      expect(adapter.calls).toHaveLength(0);
+    } finally {
+      setSourceOptions({ offline: false });
+    }
+  });
+});
+
+describe('the CLI for real tasks', () => {
+  it('fetch mirrors what the tasks need and says so; --offline is refused outside run and validate', async () => {
+    const fresher = await makeUpstream(path.join(t.dir, 'cli-up'));
+    const { root } = await makeRealTaskRepo(fresh(), fresher);
+    const out: string[] = [];
+    expect(await main(['fetch', '--tasks', root, '--no-color'], (s) => out.push(s))).toBe(0);
+    expect(out.join('')).toMatch(new RegExp(`✓ ${fresher.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ${fresher.base.slice(0, 12)}: fetched`));
+    out.length = 0;
+    expect(await main(['fetch', '--tasks', root, '--no-color'], (s) => out.push(s))).toBe(0);
+    expect(out.join('')).toMatch(/: present/);
+    await expect(main(['fetch', '--tasks', root, '--offline'])).rejects.toThrow(/--offline goes with run or validate/);
   });
 });
