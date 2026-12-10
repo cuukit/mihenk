@@ -250,6 +250,33 @@ export async function packageManagerCheck(repoDir: string, pathVar: string = lon
     : { status: 'pass', detail: "the manager Lonca's setup picks starts with Lonca's PATH" };
 }
 
+/** A package.json script that writes git hooks when it runs: husky, lefthook, simple-git-hooks, yorkie, pre-commit, or `core.hooksPath` set by hand. */
+const HOOK_INSTALLER = /\b(husky|lefthook|simple-git-hooks|yorkie|ghooks|pre-commit\s+install)\b|core\.hooksPath/;
+
+/**
+ * The `prepare` and `postinstall` scripts of the tree's package.json files
+ * that install git hooks, as `<file> <script>: <command>`. With install
+ * scripts on they run in every arm's install; a hook then runs on a tool's
+ * commits, where it can fail for reasons of the harness (the pilot's
+ * strapi ESLint hook failed on Mihenk's private run folder).
+ */
+export async function hookInstallingScripts(repoDir: string, files: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const f of files.filter((x) => path.basename(x) === 'package.json').sort()) {
+    let scripts: Record<string, unknown> = {};
+    try {
+      scripts = (JSON.parse(await readFile(path.join(repoDir, f), 'utf8')) as { scripts?: Record<string, unknown> }).scripts ?? {};
+    } catch {
+      continue;
+    }
+    for (const name of ['prepare', 'postinstall']) {
+      const cmd = scripts[name];
+      if (typeof cmd === 'string' && HOOK_INSTALLER.test(cmd)) out.push(`${f} ${name}: ${cmd}`);
+    }
+  }
+  return out;
+}
+
 export async function validateTask(repo: TaskRepo, task: LoadedTask, opts: ValidateOptions = {}): Promise<TaskValidation> {
   const t0 = Date.now();
   let o = opts;
@@ -385,6 +412,12 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true }));
     const inBase = (await git(w.repoDir, ['ls-tree', '-r', '--name-only', w.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);
+
+    // a hook its own install script writes runs on every commit a tool makes
+    const hooks = await hookInstallingScripts(w.repoDir, inBase);
+    if (hooks.length && task.fixture.spec.installScripts) {
+      add('git hooks', 'warn', `install_scripts is on and the repository's install scripts write git hooks (${hooks.join('; ')}): HUSKY=0 stops husky in every arm's install, any other hook installer runs; keep install_scripts off unless the tests need the scripts`);
+    }
 
     // what the fixture and the task release from the protected set
     if (spec.release.length) {

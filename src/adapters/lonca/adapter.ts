@@ -23,7 +23,8 @@ import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import { connectOperator, type Operator } from './mcp.js';
 import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } from './paths.js';
-import { installerProblem } from './preflight.js';
+import { installShim } from './install.js';
+import { installerProblem, loncaManager } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
 
@@ -352,6 +353,15 @@ export class LoncaAdapter implements Adapter {
     await writeFile(path.join(L.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(input.remoteDir), repo: `mihenk/${template.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
     await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(await installFakeGh(L.bin))} "$@"\n`);
     await chmod(path.join(L.bin, 'gh'), 0o755);
+    // Lonca's setup install becomes the fixture's install as Mihenk runs it for every arm (docs/fairness.md, "Install").
+    const manager = loncaManager(path.resolve(input.repoDir));
+    const realManager = manager ? which(manager, loncaPath(null)) : null;
+    if (manager && realManager) {
+      const shim = installShim({ manager, real: realManager, fixture: input.fixture, worktrees: [path.join(path.dirname(path.resolve(input.repoDir)), 'worktrees', path.basename(input.repoDir))] });
+      await writeFile(path.join(L.bin, manager), shim.script);
+      await chmod(path.join(L.bin, manager), 0o755);
+      details.install = { manager, commands: shim.commands, env: Object.keys(shim.env).sort() };
+    }
     // The packaged app takes its PATH from `$SHELL -ilc`; this answers with the PATH it was given. Anything else is a zsh without the person's rc files.
     await writeFile(L.shell, `#!/bin/sh\nif [ "$1" = "-ilc" ]; then exec /bin/sh -c "$2"; fi\nZDOTDIR=${shellQuote([L.zdot])} exec /bin/zsh "$@"\n`);
     await chmod(L.shell, 0o755);

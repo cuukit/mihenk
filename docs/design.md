@@ -157,6 +157,9 @@ fixtures/<name>/
   fails that command.
 - `install_scripts: true`: run the packages' lifecycle scripts on install
   (off by default: npm, pnpm, yarn and bun install with `--ignore-scripts`).
+  Every arm installs with the same argv and environment, `HUSKY=0`
+  included (docs/fairness.md, "Install"); `validate` warns when it is on
+  and a `prepare`/`postinstall` script writes git hooks.
 - `source: { git: <url>, license: <spdx> }`: a real repository, fetched by
   commit instead of a `repo/` folder.
 

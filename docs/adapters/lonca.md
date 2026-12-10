@@ -84,25 +84,37 @@ task overrides it: its `install`, `test`, `gate`, `protected` and
 template and `details.config.hash` are per task. The repository Lonca is
 given is the same history-free export of the base commit every arm gets
 (one commit, `origin` the attempt's bare remote, nothing that points
-upstream). Lonca's own install is `<manager> install` with `CI=1`, lifecycle
-scripts run, for at most 20 minutes (`setup/install.ts`), whatever the
-fixture's `install_scripts` says: a repository that needs its scripts works
-in both; one whose scripts fail on this machine would fail Lonca's setup,
-which `validate` (it proves the install Mihenk's way) does not show. Keep
-such repositories out of the task set. The leak scan reads the tool calls
+upstream). Lonca's own install is `<manager> install` with `CI=1`
+(`setup/install.ts`), lifecycle scripts on; the config cannot name another
+command. The adapter answers that call with the fixture's install as
+Mihenk runs it for every arm (below, "Dependencies"). The leak scan reads the tool calls
 of every agent's transcript for upstream access (docs/isolation.md).
 
 **Dependencies.** Lonca works in git worktrees, where `node_modules` does not
 exist. It has no configurable install command: its setup runs
-`<manager> install` for the lockfile it finds (npm without one,
-`setup/install.ts`), and `.worktreeinclude` never copies `node_modules`. So a
-fixture whose install is a plain `npm|pnpm|yarn|bun install|i|ci` (flags
-such as `--frozen-lockfile` or `--immutable` aside, a bare `yarn`, the same
-behind `corepack`) is served by Lonca's own step. In a pnpm or yarn
-workspace that is the root install, which installs every package, as
-Mihenk's own install does. Any other install command is the least-bad supported
-route: it runs first in the gate, and the tests guide tells the implementer
-to run it. `details.config.install` says which route a fixture took.
+`<manager> install` for the lockfile it finds (npm without one, adding
+`--no-package-lock`; `setup/install.ts`) with `CI=1` and scripts on, and
+`.worktreeinclude` never copies `node_modules`. The adapter puts a shim
+named after that manager first on the app's PATH (`lonca/bin/<manager>`,
+`src/adapters/lonca/install.ts`). When it is called exactly as Lonca's setup
+calls it (`install`, or `install --no-package-lock`, with `CI=1`) in a folder
+below the attempt's worktrees folder, it runs the fixture's install commands
+as Mihenk runs them (`installCommands`: `--ignore-scripts` on a package
+manager's install unless `install_scripts`) under `env -i` with Mihenk's
+install environment (`installEnv`: the grader's allow-list and `HUSKY=0`),
+in order, stopping at the first failure with its exit code. Any other call
+(an agent's `npm test` or `npm install left-pad`, a call without `CI=1` or
+outside the worktrees) goes to the real manager unchanged.
+`details.install` records the manager, the commands and the environment's
+keys. A fixture with no install commands therefore installs nothing in
+Lonca's worktrees either, as in the other arms.
+
+So a fixture whose install is a plain `npm|pnpm|yarn|bun install|i|ci`
+(flags such as `--frozen-lockfile` or `--immutable` aside, a bare `yarn`,
+the same behind `corepack`) is served by Lonca's own step. Any other install
+command is also run by that step through the shim, and, as before, runs
+first in the gate and is named in the tests guide.
+`details.config.install` says which route a fixture took.
 
 ## Outcome claims
 

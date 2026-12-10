@@ -10,6 +10,7 @@ each arm gets and every difference that remains. Code: `src/adapters/`.
 | --- | --- | --- | --- |
 | Tool | `claude -p`, headless, stream-json | the same | the released Lonca app, driven over its MCP channel |
 | Model and effort | `models.default` | `models.default` | stage agents: `models.roles.<role>`, else `models.default`; leads: `models.roles.lead`; the acceptance-criteria inference: `models.default` (pinned with `ANTHROPIC_MODEL`) |
+| Install | the fixture's install as Mihenk runs it | the same | the same argv and environment, run in place of Lonca's own setup install (below, "Install") |
 | What it is told | the issue's title and text, nothing else | the issue, the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story; the same test, gate, run command and port come from the generated `config.yaml` |
 | Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |
 | Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
@@ -98,12 +99,25 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
   stages and its leads; that is what is being measured. The strong arm's
   review loop can be capped at Lonca's median cost, not matched by
   structure.
-- **Install on a real task.** Mihenk installs the workspace for every arm
-  the same way (the fixture's install, scripts off unless
-  `install_scripts`). Lonca then installs again in its own worktree with its
-  own step (`<manager> install`, scripts on, docs/adapters/lonca.md). A
-  repository whose install differs between the two is kept out of the task
-  set.
+- **Install.** Every arm is installed with the same argv in the same
+  environment: the fixture's install as Mihenk runs it (`installCommands`:
+  scripts off unless `install_scripts`), with the grader's allow-list
+  environment and `HUSKY=0` (`installEnv`, `src/workspace/deps.ts`). Mihenk
+  installs the clone every arm starts from. Lonca then installs each of its
+  worktrees with its own step (`<manager> install`, scripts on, no way to
+  name another command in its config); on the PATH the app gets, that one
+  call (`<manager> install` with `CI=1`, inside the attempt's worktrees
+  folder) is answered by a shim that runs Mihenk's argv instead, under
+  `env -i` with Mihenk's install environment (`src/adapters/lonca/install.ts`,
+  `details.install`). Every other call of the manager goes to the real one
+  unchanged. Until December 2026 Lonca's own install ran with scripts on:
+  strapi's `postinstall: husky` gave Lonca's worktrees a pre-commit hook the
+  baselines did not have, and its ESLint failed on Mihenk's private run
+  folder (the pilot's lonca fs-real-01#2 and #3). `HUSKY=0` keeps husky
+  (checked in its 9.1.7 source) from writing a hook where a fixture needs
+  its scripts; `validate` warns when `install_scripts` is on and a
+  `prepare`/`postinstall` script writes git hooks, since another hook
+  installer is not stopped. Not yet checked end to end against the app.
 - **Profile.** Every Lonca attempt has a fresh Lonca profile; both arms share
   the person's Claude login. Neither gets user memory, hooks, plugins, MCP
   servers or user settings; both still get Claude Code's built-in plugins and

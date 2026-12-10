@@ -35,6 +35,22 @@ export function installCommands(fixture: Fixture): string[][] {
   );
 }
 
+/**
+ * Set for every install Mihenk runs and for the Lonca arm's (the same
+ * values, src/adapters/lonca/install.ts). A package manager installs no git
+ * hook itself, but a repository's own `prepare`/`postinstall` can (husky):
+ * with scripts off that never runs, and where a fixture needs its scripts,
+ * husky (read in 9.1.7's own source: `index.js` returns before touching git
+ * when `HUSKY` is `0`) still writes no hook in either arm. A hook the tool
+ * did not write would run in one arm's commits and not the other's.
+ */
+export const INSTALL_ENV = { HUSKY: '0' } as const;
+
+/** The environment of the fixture's install in `dir`: the grader's allow-list and `INSTALL_ENV`. */
+export function installEnv(dir: string): NodeJS.ProcessEnv {
+  return { ...graderEnv(dir), ...INSTALL_ENV };
+}
+
 const isManifest = (base: string) => base === 'package.json' || LOCKFILES.has(base);
 
 /** Manifests and lockfiles of a work tree, `node_modules` and `.git` never entered: [path, sha256 of the bytes], sorted. */
@@ -94,7 +110,9 @@ const manifestsDigest = (m: [string, string][]) => sha256(m.map(([p, h]) => `${p
  */
 function slotKey(fixture: LoadedFixture, manifests: [string, string][]): string | null {
   if (!fixture.spec.install.length || !manifests.some(([p]) => LOCKFILES.has(path.posix.basename(p)))) return null;
-  const parts: string[] = [fixture.spec.id, JSON.stringify(installCommands(fixture.spec)), process.version, ...(fixture.base ? [`base ${fixture.base}`] : [])];
+  // INSTALL_ENV can change what is installed only where scripts run; elsewhere the slots made before it stay valid
+  const env = fixture.spec.installScripts ? [JSON.stringify(INSTALL_ENV)] : [];
+  const parts: string[] = [fixture.spec.id, JSON.stringify(installCommands(fixture.spec)), ...env, process.version, ...(fixture.base ? [`base ${fixture.base}`] : [])];
   for (const [p, h] of manifests) parts.push(p, h);
   return sha256(parts.join('\0'));
 }
@@ -123,7 +141,7 @@ export type InstallResult = { ok: boolean; cached: boolean; log: string; /** Wal
 async function runInstall(fixture: Fixture, dir: string, signal?: AbortSignal): Promise<{ ok: boolean; log: string }> {
   let log = '';
   for (const argv of installCommands(fixture)) {
-    const r = await exec(argv, { cwd: dir, env: graderEnv(dir), timeoutMs: commandTimeoutMs(fixture), signal, track: true });
+    const r = await exec(argv, { cwd: dir, env: installEnv(dir), timeoutMs: commandTimeoutMs(fixture), signal, track: true });
     log += `$ ${argv.join(' ')}\n${r.stdout}${r.stderr}[${describeExit(r)}]\n`;
     if (r.code !== 0) return { ok: false, log };
   }
