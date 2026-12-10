@@ -37,13 +37,13 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     --quick: base, reference once, wrong solutions only:
                                                     a fast check, never an admission
                                                     --timings: where each task's time went
-  mihenk fetch [task...] [--tasks <root>]           mirror every upstream commit the real tasks need,
+  mihenk fetch [task...] [--tasks <root>]           fetch each real task's base commit alone (no history),
                                                     so that runs and validate need no network
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>]] [--offline]
-             --match-budget caps the arms that honour a matched budget (claude-code/strong) at the
-             median cost per complexity tier of <arm> (default lonca) in an earlier run
+             --match-budget caps the arms that honour a cap (claude-code/strong) at <arm>'s median cost
+             per complexity tier (default lonca) in an earlier run
   mihenk run --resume <id> [--tasks <root>] [--runs <dir>] [--retry-infra] [--force-resume]
              --retry-infra re-runs infra attempts (at most 3 retries each, in all); --force-resume
              goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed
