@@ -1,4 +1,4 @@
-import type { ArmFigures, Comparison, RunFigures } from '../figures/index.js';
+import { loadedLine, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
@@ -62,6 +62,8 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   L.push(`        ${p('quiet', `usage source: ${c.usageSources.join(', ') || 'not reported'}`)}`);
   const pr = f.profile;
   L.push(`  profile  ${p('quiet', pr.reported ? `${pr.kinds.join(', ')}${pr.hashes.length ? ` · ${pr.hashes.map((h) => h.slice(0, 12)).join(', ')}` : ''} · reported by ${pr.reported} of ${pr.attempts} attempts${pr.consistent ? '' : ' · not the same in every attempt'}` : 'not reported by the adapter')}`);
+  if (pr.reported && pr.seen) L.push(`  loaded  ${p('quiet', loadedLine(pr.seen))}`);
+  if (pr.flags?.length) L.push(`  ${p('warning', `! profile: ${pr.flags.join('; ')}`)}`);
   L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only) · ${f.turns.median ?? '—'} median turns`)}`);
   if (!f.integrity) {
     L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)})`)}`);

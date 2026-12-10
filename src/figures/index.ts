@@ -1,5 +1,5 @@
 import { OUTCOMES, type Outcome } from '../grader/outcome.js';
-import type { AttemptRecord, ProfileInfo, ProfileSummary, RunMeta, TaskMeta } from '../runner/types.js';
+import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta } from '../runner/types.js';
 import { SCORING_SETS } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
@@ -242,11 +242,48 @@ function isProfile(v: unknown): v is ProfileInfo {
   return !!v && typeof v === 'object' && ((v as ProfileInfo).kind === 'dedicated' || (v as ProfileInfo).kind === 'personal');
 }
 
+const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/** What loaded in any of the reports, read defensively: an adapter reports `loaded` in its own words. */
+export function profileSeen(reports: ProfileInfo[]): ProfileSeen {
+  const join = (k: string) => [...new Set(reports.flatMap((p) => names(p.loaded?.[k])))].sort();
+  return {
+    plugins: join('pluginNames'),
+    mcpServers: join('mcpServers'),
+    hooks: join('hookNames'),
+    userMemory: reports.some((p) => p.loaded?.userMemory === true),
+    skills: Math.max(0, ...reports.map((p) => count(p.loaded?.skills))),
+    builtinPlugins: Math.max(0, ...reports.map((p) => count(p.loaded?.builtinPlugins))),
+  };
+}
+
+/**
+ * Why a profile is not clean enough for a published figure. Built-in plugins
+ * and the account's skills are expected (docs/fairness.md) and not flagged.
+ */
+export function profileFlags(s: Pick<ProfileSummary, 'kinds'> & { silent: number; ran: number }, seen: ProfileSeen): string[] {
+  const out: string[] = [];
+  if (s.kinds.includes('personal')) out.push('the person’s own Claude profile: published figures need a dedicated one (MIHENK_CLAUDE_CONFIG_DIR)');
+  if (seen.plugins.length) out.push(`user plugins loaded: ${seen.plugins.join(', ')}`);
+  if (seen.mcpServers.length) out.push(`MCP servers loaded: ${seen.mcpServers.join(', ')}`);
+  if (seen.hooks.length) out.push(`hooks ran: ${seen.hooks.join(', ')}`);
+  if (seen.userMemory) out.push('a user CLAUDE.md was loaded');
+  if (s.silent) out.push(`${s.silent} of ${s.ran} attempts reported no profile`);
+  return out;
+}
+
+/** What of the person's Claude setup loaded, in one line. */
+export function loadedLine(s: ProfileSeen): string {
+  const list = (xs: string[]) => (xs.length ? xs.join(', ') : 'none');
+  return `plugins ${list(s.plugins)} · MCP servers ${list(s.mcpServers)} · hooks ${list(s.hooks)} · user memory ${s.userMemory ? 'yes' : 'no'} · skills ${s.skills}${s.builtinPlugins ? ` · ${s.builtinPlugins} built-in plugins` : ''}`;
+}
+
 export function profileSummary(records: AttemptRecord[]): ProfileSummary {
   const reports = records.map((r) => r.details?.profile).filter(isProfile);
   const loaded = reports.find((p) => p.loaded)?.loaded ?? null;
   const sig = (p: ProfileInfo) => JSON.stringify([p.kind, p.hash ?? null, p.loaded ?? null]);
-  return {
+  const base = {
     attempts: records.length,
     reported: reports.length,
     kinds: [...new Set(reports.map((p) => p.kind))].sort(),
@@ -254,6 +291,12 @@ export function profileSummary(records: AttemptRecord[]): ProfileSummary {
     loaded,
     consistent: new Set(reports.map(sig)).size <= 1,
   };
+  const seen = profileSeen(reports);
+  // an infra attempt may have stopped before the tool started; it has no profile to report
+  const ran = records.filter((r) => r.outcome !== 'infra');
+  const silent = ran.filter((r) => !isProfile(r.details?.profile)).length;
+  // an adapter that reports no profile at all (a fake, a tool without Claude Code) has nothing to flag
+  return { ...base, seen, flags: reports.length ? profileFlags({ kinds: base.kinds, silent, ran: ran.length }, seen) : [] };
 }
 
 export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string, boot: BootstrapOptions = {}): ArmFigures {

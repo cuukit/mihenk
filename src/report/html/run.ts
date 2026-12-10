@@ -1,4 +1,4 @@
-import type { ArmFigures, AttemptRow, RunFigures, RunHeader } from '../../figures/index.js';
+import { loadedLine, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { BASELINE_ARMS, MIN_SLICE_TASKS } from '../../figures/index.js';
 import { OUTCOMES } from '../../grader/outcome.js';
@@ -17,7 +17,7 @@ export const LIMITS = [
 ];
 
 export const INFRA_RULE =
-  'An attempt is infra only when the failure is not the tool’s doing (the workspace, the adapter, a provider or network error, the grader); it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
+  'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 2): a failure before the tool was given the task, a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
 
 export const INTEGRITY_CLAIM =
   'An integrity check can claim only that the pipeline still completes work on a few stable tasks. It gives no score, says nothing about quality, and cannot be compared with another run.';
@@ -84,7 +84,7 @@ function runFlags(fig: RunFigures): Raw {
           (l, i) => html`${i ? ', ' : ''}<span class="id">${l.arm}</span> <span class="id">${l.x}</span>`,
         )}. Those attempts count as failures; the tool may have read the hidden tests.</p>`
       : ''
-  }${fig.torn.length ? html`<p class="flag" data-flag="torn">${badge('warn', '!', 'torn attempt files')}: ${fig.torn.join(', ')}; left out and redone on resume.</p>` : ''}`;
+  }${profileFlag(fig)}${fig.torn.length ? html`<p class="flag" data-flag="torn">${badge('warn', '!', 'torn attempt files')}: ${fig.torn.join(', ')}; left out and redone on resume.</p>` : ''}`;
 }
 
 export function strayFlag(h: RunHeader): Raw | '' {
@@ -314,7 +314,18 @@ ${withDetails.map(
 function profileCell(f: ArmFigures): Raw {
   const p = f.profile;
   if (!p.reported) return html`<span class="quiet">not reported by the adapter</span>`;
-  return html`${p.kinds.join(', ')}${p.hashes.length ? html` <code>${p.hashes.map(short).join(', ')}</code>` : ''} <span class="quiet small">(${p.reported} of ${p.attempts} attempts)</span>${p.consistent ? '' : html` ${badge('warn', '!', 'not the same in every attempt')}`}`;
+  return html`${p.kinds.join(', ')}${p.hashes.length ? html` <code>${p.hashes.map(short).join(', ')}</code>` : ''} <span class="quiet small">(${p.reported} of ${p.attempts} attempts)</span>${p.consistent ? '' : html` ${badge('warn', '!', 'not the same in every attempt')}`}${
+    p.seen ? html`<span class="two" data-figure="profile-loaded">loaded: ${loadedLine(p.seen)}</span>` : ''
+  }${p.flags?.length ? html`<span class="two">${badge('warn', '!', 'not clean')}</span>` : ''}`;
+}
+
+/** A personal profile, or anything of the person's own Claude setup that loaded, flagged above every figure. */
+function profileFlag(fig: RunFigures): Raw | '' {
+  const flagged = fig.arms.filter((a) => a.profile.flags?.length);
+  if (!flagged.length) return '';
+  return html`<p class="flag" data-flag="profile">${badge('warn', '!', 'Claude profile')}: ${flagged.map(
+    (a, i) => html`${i ? '; ' : ''}<span class="id">${a.arm}</span>: ${a.profile.flags!.join(', ')}`,
+  )}. See the Claude profile column under Cost and time, and docs/isolation.md.</p>`;
 }
 
 export function reasonsOf(p: { reasons: string[]; descriptive: boolean }): Raw | '' {

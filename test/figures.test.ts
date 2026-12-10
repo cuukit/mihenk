@@ -524,10 +524,37 @@ describe('gates, cost and the profile', () => {
       fakeRecord({ task: 'a', n: 2, outcome: 'solved', details: { profile: { kind: 'dedicated', hash: 'p1', loaded: { claudeMd: false } } } }),
       fakeRecord({ task: 'a', n: 3, outcome: 'solved' }),
     ];
-    expect(profileSummary(recs)).toEqual({ attempts: 3, reported: 2, kinds: ['dedicated'], hashes: ['p1'], loaded: { claudeMd: false }, consistent: true });
+    expect(profileSummary(recs)).toMatchObject({ attempts: 3, reported: 2, kinds: ['dedicated'], hashes: ['p1'], loaded: { claudeMd: false }, consistent: true });
     const mixed = [...recs, fakeRecord({ task: 'a', n: 4, outcome: 'solved', details: { profile: { kind: 'personal' } } })];
     expect(profileSummary(mixed)).toMatchObject({ kinds: ['dedicated', 'personal'], consistent: false });
     expect(profileSummary([fakeRecord({ task: 'a', n: 1, outcome: 'solved', details: { profile: { kind: 'root' } } })]).reported).toBe(0);
+  });
+
+  it('lists what loaded in any attempt, and flags a personal profile and anything user-level (abuse case)', () => {
+    // Arrange: the evidence as the Claude Code adapter reports it
+    const loaded = (over: Record<string, unknown> = {}) => ({ plugins: 0, pluginNames: [], builtinPlugins: 2, mcpServers: [], hooks: 0, hookNames: [], userMemory: false, skills: 9, autoMemory: false, ...over });
+    const clean = fakeRecord({ task: 'a', n: 1, outcome: 'solved', details: { profile: { kind: 'dedicated', hash: 'p1', loaded: loaded() } } });
+    const dirty = fakeRecord({
+      task: 'a',
+      n: 2,
+      outcome: 'solved',
+      details: { profile: { kind: 'personal', hash: 'p2', loaded: loaded({ pluginNames: ['superpowers'], mcpServers: ['figma'], hookNames: ['SessionStart:startup'], userMemory: true, skills: 40 }) } },
+    });
+    // Act
+    const ok = profileSummary([clean]);
+    const bad = profileSummary([clean, dirty, fakeRecord({ task: 'a', n: 3, outcome: 'solved' })]);
+    // Assert
+    expect(ok.seen).toEqual({ plugins: [], mcpServers: [], hooks: [], userMemory: false, skills: 9, builtinPlugins: 2 });
+    expect(ok.flags).toEqual([]);
+    expect(bad.seen).toEqual({ plugins: ['superpowers'], mcpServers: ['figma'], hooks: ['SessionStart:startup'], userMemory: true, skills: 40, builtinPlugins: 2 });
+    expect(bad.flags).toEqual([
+      'the person’s own Claude profile: published figures need a dedicated one (MIHENK_CLAUDE_CONFIG_DIR)',
+      'user plugins loaded: superpowers',
+      'MCP servers loaded: figma',
+      'hooks ran: SessionStart:startup',
+      'a user CLAUDE.md was loaded',
+      '1 of 3 attempts reported no profile',
+    ]);
   });
 
   it('reads one-hour cache writes from a typed usage field or from details (m9)', () => {

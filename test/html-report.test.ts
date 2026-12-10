@@ -284,6 +284,24 @@ describe('labels the review asked for', () => {
   it('shows the profile the adapter reported, or that it reported none', () => {
     expect(full).toMatch(/dedicated <code>prof-hash-12<\/code>/);
     expect(full).toContain('not reported by the adapter');
+    expect(full).not.toContain('data-flag="profile"');
+  });
+
+  it('shows what of the person\'s Claude setup loaded, and flags a personal profile or anything user-level (abuse case)', () => {
+    // Arrange: the strong arm ran on a personal profile with a user plugin and a hook
+    const { meta, records } = fixture();
+    const loaded = { pluginNames: ['superpowers'], mcpServers: [], hookNames: ['SessionStart:startup'], userMemory: false, skills: 12, builtinPlugins: 1 };
+    const withProfile = records.map((r) => (r.arm === 'claude-code/strong' ? { ...r, details: { ...r.details, profile: { kind: 'personal', hash: 'h-personal', loaded } } } : r));
+    // Act
+    const fig = runFigures(meta, withProfile, BOOT);
+    const page = renderRunHtml(fig);
+    const text = renderRun(plain, fig);
+    // Assert
+    expect(page).toContain('data-flag="profile"');
+    expect(page).toMatch(/data-figure="profile-loaded">loaded: plugins superpowers · MCP servers none · hooks SessionStart:startup · user memory no · skills 12 · 1 built-in plugins/);
+    expect(page).toMatch(/published figures need a dedicated one/);
+    expect(text).toMatch(/loaded {2}plugins superpowers · MCP servers none · hooks SessionStart:startup/);
+    expect(text).toMatch(/! profile: the person’s own Claude profile: published figures need a dedicated one \(MIHENK_CLAUDE_CONFIG_DIR\); user plugins loaded: superpowers; hooks ran: SessionStart:startup/);
   });
 
   it('shows a run resumed across a change, an unfinished run, and a subset (abuse cases)', () => {
