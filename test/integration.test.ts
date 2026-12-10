@@ -369,7 +369,19 @@ describe('resume', () => {
 });
 
 describe('--retry-infra', () => {
-  const overloaded: FakeScript = { claim: 'error', error: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}' };
+  // a provider outage the adapter identified from a structured signal: infra under rule version 2
+  const overloaded: FakeScript = { claim: 'provider-error', error: 'Claude Code reported an API error: server_error (HTTP 529)' };
+
+  it('counts a plain error claim after the tool got the task as stuck, never infra, whatever its text (abuse case)', async () => {
+    // Arrange: the error text looks like a provider outage, but the claim is the tool's own failure
+    const tool = new FakeAdapter('fake/err', () => ({ claim: 'error', error: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}' }));
+    // Act
+    const r = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    // Assert
+    expect(r.records[0]).toMatchObject({ outcome: 'stuck', infraRetries: 0 });
+    expect(r.records[0]!.reason).toMatch(/^the tool failed: API Error: 529/);
+    expect(tool.calls).toHaveLength(1);
+  });
 
   it('re-runs an infra attempt, keeps every earlier try, and completes the run', async () => {
     // Arrange: both tries of the first run are infra
