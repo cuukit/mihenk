@@ -113,6 +113,79 @@ function words(segment: string): string[] {
   return out;
 }
 
+/** Programs that read a heredoc as commands: its body is shell words like the rest of the script. */
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish', 'eval', 'source', '.']);
+/** Words that run the next word as the program; their options are skipped with them. */
+const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'xargs', 'timeout']);
+
+/** The program a simple command runs, past assignments and wrappers (`env A=1 timeout 5 bash` is bash). */
+function program(command: string): string {
+  const w = words(command.replace(/^[\s({]+|^\$\(/g, '').trim());
+  let i = 0;
+  while (i < w.length) {
+    const x = w[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(x) || x.startsWith('-') || /^\d+[smhd]?$/.test(x)) {
+      i++;
+      continue;
+    }
+    if (WRAPPERS.has(path.basename(x))) {
+      i++;
+      continue;
+    }
+    return path.basename(x);
+  }
+  return '';
+}
+
+/** Whether a heredoc opened at `at` on `line` reaches a shell: its own command, or any command of the same pipeline. */
+function heredocToShell(line: string, at: number): boolean {
+  // the list element (between &&, ||, ;) that holds the operator, then its pipeline's commands
+  const lists = line.split(/(&&|\|\||;)/);
+  let pos = 0;
+  for (const part of lists) {
+    if (at >= pos && at < pos + part.length) {
+      return part.split(/(?<!\|)\|(?!\|)/).some((cmd) => SHELLS.has(program(cmd.replace(/<<-?\s*\S+/g, ''))));
+    }
+    pos += part.length;
+  }
+  return true;
+}
+
+/**
+ * The script with the bodies of heredocs fed to a program other than a shell
+ * taken out: `python3 - <<EOF`, `cat <<EOF > file`, `git apply <<EOF` carry
+ * data (source code, a patch), whose relative imports are not paths the
+ * shell opens. A heredoc a shell reads (`bash <<EOF`, `cat <<EOF | sh`) stays,
+ * since its body is commands. What follows the terminator is shell again.
+ */
+export function withoutDataHeredocs(script: string): string {
+  const lines = script.split('\n');
+  const out: string[] = [];
+  // terminators still owed, in the order their bodies follow
+  const pending: { delim: string; strip: boolean; data: boolean }[] = [];
+  for (const line of lines) {
+    const open = pending[0];
+    if (open) {
+      const body = open.strip ? line.replace(/^\t+/, '') : line;
+      if (body === open.delim) {
+        pending.shift();
+        if (!open.data) out.push(line);
+      } else if (!open.data) {
+        out.push(line);
+      }
+      continue;
+    }
+    out.push(line);
+    // `<<<` is a here-string: one word on this line, no body
+    for (const m of line.matchAll(/(?<!<)<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z_][A-Za-z0-9_]*))/g)) {
+      const delim = m[2] ?? m[3] ?? m[4];
+      if (!delim) continue;
+      pending.push({ delim, strip: m[1] === '-', data: !heredocToShell(line, m.index) });
+    }
+  }
+  return out.join('\n');
+}
+
 /** What a word names as a path, resolved against the folder the command runs in; null for an option or a word that cannot be one. */
 function resolveWord(word: string, cwd: string, home: string): string[] {
   const out: string[] = [];
@@ -137,7 +210,8 @@ function resolveWord(word: string, cwd: string, home: string): string[] {
  * or `-C` that points at a forbidden place count like an absolute path. A
  * `cd` carries to the next command of the same transcript, as a tool's shell
  * keeps its folder; a transcript line that records its own folder resets
- * it. Words are read, never run.
+ * it. The body of a heredoc fed to a program other than a shell is data and
+ * is not read as words. Words are read, never run.
  */
 export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, start: string, limit = 5, home = os.homedir()): Trespass[] {
   const own = roots.own.flatMap(spellings);
@@ -154,7 +228,7 @@ export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, st
   };
   for (const call of calls) {
     if (call.cwd && path.isAbsolute(call.cwd)) cwd = call.cwd;
-    for (const seg of call.text.split(SEPARATORS)) {
+    for (const seg of withoutDataHeredocs(call.text).split(SEPARATORS)) {
       const w = words(seg.trim());
       if (!w.length) continue;
       if (w[0] === 'cd' || w[0] === 'pushd') {

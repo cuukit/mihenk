@@ -97,8 +97,12 @@ and every report says so in its footer.
   the folder it ran in: a relative path (`../../attempt-…`), a `cd` chain
   (`cd .. && cd .. && ls`, carried from one call to the next as a shell
   keeps its folder) and a `--git-dir`/`-C` pointing at the source store
-  count like an absolute path. A hit makes the attempt `leak`, with the line
-  as evidence.
+  count like an absolute path. The body of a heredoc fed to a program other
+  than a shell (`python3 - <<EOF`, `cat <<EOF > file`, `git apply <<EOF`) is
+  data, not shell words: a relative import in it is not read as a path. A
+  heredoc a shell reads (`bash <<EOF`, `cat <<EOF | sh`) is still read word
+  by word, and so is every command after a terminator. A hit makes the
+  attempt `leak`, with the line as evidence.
 
 - **Upstream access (real tasks).** A tool with network access could fetch
   a real task's fix from where it was merged. For a task on a git-sourced
