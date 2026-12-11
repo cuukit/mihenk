@@ -2,6 +2,9 @@ import YAML from 'yaml';
 import type { ModelChoice, ModelSetting, Role } from '../../models/settings.js';
 import type { Argv, Fixture } from '../../tasks/types.js';
 import { sha256 } from '../../util/fs.js';
+import { BUILD_NOTE, factLines, GATE_RED_NOTE, repoFacts, shellQuote } from '../repo-facts.js';
+
+export { BUILD_NOTE, GATE_RED_NOTE, shellQuote };
 
 /*
  * The config.yaml Lonca runs an attempt on, generated from the fixture and the
@@ -72,13 +75,6 @@ export function gateTimeoutMinutes(fixture: Fixture): number {
   return Math.max(15, Math.ceil(fixture.timeoutMinutes ?? 0));
 }
 
-/** Said to every arm alike when the fixture has a build step: the tests import its outputs. */
-export const BUILD_NOTE = 'The tests import built outputs: after a change, and before running the tests, build with:';
-
-/** Said to every arm alike when a gate command already fails on the untouched base. */
-export const GATE_RED_NOTE =
-  'Some of these checks already fail on the untouched base branch. A failure your change did not cause is not yours to fix; make sure your change adds none.';
-
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -99,11 +95,6 @@ export function testMatchPattern(test: Argv): string {
   }
   if (words.length === 0) words.push(test[0] ?? 'true');
   return `^${words.map(escapeRegExp).join('\\s+')}(\\s|$)`;
-}
-
-/** An argv as one POSIX shell word list: Lonca's `run` is given to a shell. */
-export function shellQuote(argv: Argv): string {
-  return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
 }
 
 function roleChoice(models: ModelSetting, role: Role): ModelChoice {
@@ -132,14 +123,13 @@ export type ConfigTemplate = {
 export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTemplate {
   const install = installRoute(fixture);
   const repoId = repoIdFor(fixture);
-  // Shell-quoted: an agent pastes these into Bash, and a `sh -c "<line>"` joined with spaces runs only its first word.
-  const test = shellQuote(fixture.test);
+  // The repository's facts in the same words Claude Code's memory file gives them (adapters/repo-facts.ts); the app's command and port go in `run` and `run_ports`.
+  const facts = factLines(repoFacts(fixture, null));
   const guideLines = [
-    `Run this repository's tests with: ${test}`,
-    ...(fixture.gate.length ? [`Before a PR Lonca runs: ${fixture.gate.map(shellQuote).join('; ')}`] : []),
-    ...(fixture.gate.length && fixture.gateRedAtBase ? [GATE_RED_NOTE] : []),
+    ...facts.slice(0, 1),
+    // Lonca-only: its worktrees cannot run a custom install, so the implementer is told to (Mihenk installs the clone Claude Code starts in).
     ...(install.kind === 'gate-and-guide' ? [`Prepare the worktree first with: ${install.commands.map(shellQuote).join('; ')}`] : []),
-    ...(fixture.build?.length ? [`${BUILD_NOTE} ${fixture.build.map(shellQuote).join('; ')}`] : []),
+    ...facts.slice(1),
   ];
   // the build runs before the gate's checks, as the grader runs it before the tests
   const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...(fixture.build ?? []), ...fixture.gate];

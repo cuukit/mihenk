@@ -3,7 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
-import { configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -168,8 +169,8 @@ describe('installing in a worktree', () => {
 
     // Assert
     expect(guide).toContain(`Prepare the worktree first with: sh -c 'COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm install --frozen-lockfile'`);
-    expect(guide).toContain(`Run this repository's tests with: npx jest --testPathIgnorePatterns 'reset\\.test\\.tsx$'`);
-    expect(guide).toContain(`Before a PR Lonca runs: sh -c 'tsc && eslint src'`);
+    expect(guide).toContain(`Run this repository's tests with: \`npx jest --testPathIgnorePatterns 'reset\\.test\\.tsx$'\``);
+    expect(guide).toContain(`Before a pull request, these checks run: \`sh -c 'tsc && eslint src'\``);
   });
 });
 
@@ -251,5 +252,63 @@ describe.skipIf(!existsSync(LOADER))("Lonca's loader", () => {
 
     // Assert
     expect(parsed.orchestration.workspaceLead).toBeTruthy();
+  });
+});
+
+describe('the same repository facts for every tool (docs/protocol.md, rule 2)', () => {
+  // a fixture with every fact: a build, a gate red at base, an app with a port
+  const full: Fixture = {
+    ...fixture,
+    build: [['npm', 'run', 'build']],
+    gate: [['node', 'scripts/lint.js'], ['sh', '-c', 'tsc && node scripts/check.js']],
+    gateRedAtBase: true,
+    run: { command: ['node', 'server.js'], port: 3000 },
+  };
+
+  it('every command and note in the Claude Code memory file is in the generated Lonca config, and the file holds nothing else', () => {
+    // Arrange
+    const port = 4321;
+    const memory = renderRepoFacts(repoFacts(full, port));
+    const doc = YAML.parse(instantiate(configTemplate(full, low), { repoPath: '/r', issuesRoot: '/i', portStart: port })) as Doc;
+    const repo = doc.workspaces[0]!.repos[0]! as { tests: { guide: string }; gate: { commands: string[][] }; run: string; run_ports: { PORT: { start: number } } };
+    const guide = repo.tests.guide.split('\n');
+    // Act
+    const [heading, blank, ...bullets] = memory.trimEnd().split('\n');
+    // Assert: the file is a heading and bullets, each one found in Lonca's config
+    expect([heading, blank]).toEqual(['# Repository facts', '']);
+    expect(bullets.length).toBeGreaterThan(0);
+    for (const b of bullets) {
+      expect(b.startsWith('- ')).toBe(true);
+      const line = b.slice(2);
+      const run = /^The app starts with: `PORT=(\d+) (.+)` \(it listens on port \1\)\.$/.exec(line);
+      if (run) {
+        // the app's line: Lonca has its command in `run` and its port in `run_ports`
+        expect(repo.run).toBe(run[2]);
+        expect(repo.run_ports.PORT.start).toBe(Number(run[1]));
+      } else {
+        expect(guide).toContain(line);
+      }
+    }
+    // every command the fixture names is in both
+    for (const cmd of [shellQuote(full.test), ...full.gate.map(shellQuote), ...full.build!.map(shellQuote)]) {
+      expect(memory).toContain(`\`${cmd}\``);
+      expect(repo.tests.guide).toContain(`\`${cmd}\``);
+    }
+    expect(memory).toContain(GATE_RED_NOTE);
+    expect(memory).toContain(BUILD_NOTE);
+    expect(repo.gate.commands).toEqual([...full.build!, ...full.gate]);
+  });
+
+  it('Lonca\'s guide adds only its own worktree install to the shared facts', () => {
+    const custom: Fixture = { ...full, install: [['make', 'deps']] };
+    const memoryLines = factLines(repoFacts(custom, null));
+    const guide = (configTemplate(custom, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string };
+    expect(guide.guide.split('\n').filter((l) => !memoryLines.includes(l))).toEqual(['Prepare the worktree first with: make deps']);
+  });
+
+  it('a fixture without a gate, build or app gives only the test line, to both (abuse case: no empty facts)', () => {
+    const bare: Fixture = { ...fixture, gate: [], gateRedAtBase: true };
+    expect(renderRepoFacts(repoFacts(bare, 5000))).toBe("# Repository facts\n\n- Run this repository's tests with: `node --test 'test/**/*.test.js'`\n");
+    expect(((configTemplate(bare, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide).toBe("Run this repository's tests with: `node --test 'test/**/*.test.js'`");
   });
 });
