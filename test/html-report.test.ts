@@ -387,6 +387,13 @@ describe('labels the review asked for', () => {
     expect(renderRunHtml(figures({ provenance: undefined }))).toContain('not recorded: the run predates it');
   });
 
+  it('lists a prompt file two arms read once, with both arms', () => {
+    const files = { 'claude-code/stock.md': 'c'.repeat(64) };
+    const page = renderRunHtml(figures({ provenance: { mihenk: { version: '0.1.0', sha: 'a'.repeat(40), dirty: false, diffHash: null }, prompts: { 'claude-code': files, 'claude-code/prompted': files }, prices: 'd'.repeat(64), infraRule: 'e'.repeat(64) } }));
+    expect(page.split('claude-code/stock.md</span>').length - 1).toBe(1);
+    expect(page).toContain('(claude-code, claude-code/prompted)');
+  });
+
   it('shows an integrity pass that needed retries as such', () => {
     const { meta } = fixture({ tier: 'integrity', arms: ['lonca'], plan: [{ task: 'dev-1', arm: 'lonca', n: 1 }] });
     const recs = [fakeRecord({ task: 'dev-1', arm: 'lonca', n: 1, outcome: 'stuck' }), fakeRecord({ task: 'dev-1', arm: 'lonca', n: 2, outcome: 'solved', retryOf: 1 })];

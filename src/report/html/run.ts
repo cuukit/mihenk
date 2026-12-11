@@ -71,7 +71,17 @@ function provenanceRows(h: RunHeader): Raw {
   if (!pv) return html`<div><dt>Provenance</dt><dd class="quiet">not recorded: the run predates it</dd></div><div><dt>Bootstrap</dt><dd>${boot}</dd></div>`;
   const b = pv.mihenk;
   const build = b.sha ? html`<code>${short(b.sha)}</code>${b.dirty ? html` ${badge('warn', '!', 'uncommitted changes')} <code>${(b.diffHash ?? '').slice(0, 8)}</code>` : ''}` : html`version ${b.version}, not a git checkout`;
-  const prompts = Object.entries(pv.prompts).flatMap(([arm, files]) => Object.entries(files).map(([f, hash]) => html`<span class="id">${f}</span> <code>${short(hash)}</code> <span class="quiet small">(${arm})</span>`));
+  // arms of one tool read the same files: each file is listed once, with the arms that read it
+  const byFile = new Map<string, { f: string; hash: string; arms: string[] }>();
+  for (const [arm, files] of Object.entries(pv.prompts)) {
+    for (const [f, hash] of Object.entries(files)) {
+      const key = `${f}\0${hash}`;
+      const had = byFile.get(key);
+      if (had) had.arms.push(arm);
+      else byFile.set(key, { f, hash, arms: [arm] });
+    }
+  }
+  const prompts = [...byFile.values()].map((x) => html`<span class="id">${x.f}</span> <code>${short(x.hash)}</code> <span class="quiet small">(${x.arms.join(', ')})</span>`);
   return html`<div><dt>Mihenk build</dt><dd>${build}</dd></div>
 <div><dt>Prompts</dt><dd>${prompts.length ? prompts.map((x, i) => html`${i ? ', ' : ''}${x}`) : html`<span class="quiet">none read by these arms</span>`}</dd></div>
 <div><dt>Prices and infra rule</dt><dd>price table <code>${short(pv.prices)}</code>; infra rule ${pv.infraRule ? html`<code>${short(pv.infraRule)}</code>` : 'not shipped'}</dd></div>
