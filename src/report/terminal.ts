@@ -32,7 +32,7 @@ function outcomes(p: Paint, f: ArmFigures, which: 'byOutcome' | 'scoring' | 'tra
 function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   const L: string[] = [];
   L.push('');
-  L.push(p.bold(f.arm));
+  L.push(`${p.bold(f.arm)}${f.role !== 'under test' ? `  ${p('quiet', f.label ?? f.role)}` : ''}`);
   if (f.integrity) {
     const v = f.integrity.verdict;
     const label = f.integrity.label;
@@ -99,11 +99,12 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     if (!f.falseStop.measured) {
       L.push(`  traps, false stops  ${p('quiet', NOT_MEASURED)}`);
     } else {
-      L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)})`)}`);
+      L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)}): after the reply limit, or on a question the tool keeps for the person`)}`);
       if (f.traps.attempts) {
         L.push(`  traps  ${p('warning', `? asked ${f.traps.asked}/${f.traps.attempts} (${pct(f.traps.askedRate)})`)}  ${p('quiet', 'reported apart, never in the score')}`);
       }
     }
+    L.push(`  human effort  ${p('quiet', humanEffortLine(f))}`);
     for (const [dim, list] of Object.entries(f.slices)) {
       if (!list.length) continue;
       L.push(`  by ${dim}  ${list.map((s) => (s.tooFew ? p('quiet', `${s.value}: too few (${s.tasks})`) : `${s.value}: ${s.score!.toFixed(1)} (${s.tasks})`)).join(' · ')}`);
@@ -115,6 +116,14 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   const det = Object.entries(f.details);
   if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;
+}
+
+/** The standing replies an arm needed, in one line (docs/protocol.md). */
+export function humanEffortLine(f: ArmFigures): string {
+  const h = f.humanEffort;
+  if (!h.measured) return 'not measured: a protocol-1 run gave no replies';
+  if (!h.attempts) return 'no counted scoring attempt';
+  return `${h.perAttempt!.toFixed(2)} standing replies per scoring attempt · ${h.withReply}/${h.attempts} attempts needed at least one (${pct(h.share)}) · counted as effort, not failure`;
 }
 
 function n0(p: Paint, n: number): string {
@@ -136,6 +145,7 @@ function pairedLine(p: Paint, pr: PairedComparison): string[] {
 export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
   const L: string[] = [];
   const unfinished = fig.status !== 'finished';
+  if (fig.superseded) L.push(p('warning', `! ${fig.superseded}`));
   L.push(
     unfinished
       ? `${p('brand', `mihenk report ${fig.run}`)}  ${p('warning', `! UNFINISHED: the run is ${fig.status}; figures cover the finished attempts only and give no verdict`)}`
@@ -158,6 +168,7 @@ export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
       const [first, ...more] = pairedLine(p, l.paired);
       const budget = l.budget === 'capped' ? `${p('solved', `[${cappedLabel(l.cappedAt ?? '?')}]`)} ` : l.budget === 'not capped' ? `${p('warning', '[NOT capped at another arm\'s median cost]')} ` : '';
       L.push(`  ${l.arm} − ${l.baseline}  ${budget}${first}`);
+      if (l.label) L.push(`    ${p('quiet', `${l.label}; never a public figure`)}`);
       for (const m of more) L.push(`    ${m}`);
     }
   }
@@ -211,6 +222,7 @@ const VERDICT_SIGN: Record<Verdict, string> = { better: '✓', 'not worse': '✓
 /** The comparison; with `width`, every line wrapped to that many columns. */
 export function renderComparison(p: Paint, c: Comparison, width?: number): string {
   const L: string[] = [];
+  for (const banner of new Set([c.headers.a.superseded, c.headers.b.superseded].filter((x): x is string => !!x))) L.push(p('warning', `! ${banner}`));
   L.push(p('brand', `mihenk compare  A ${c.a.run} ${c.a.arm}  →  B ${c.b.run} ${c.b.arm}`));
   L.push(p('quiet', `${SET_WORDS[c.set]}, ${c.track} tasks · task set ${c.taskset.version} (${c.taskset.fingerprint.slice(0, 12)}) · models ${c.models} · margin δ ${c.paired.margin} points, declared before the run`));
   for (const f of c.forced) L.push(p('failed', `✗ FORCED: ${f}; the runs are not comparable as made, and no verdict is given`));

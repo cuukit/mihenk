@@ -24,18 +24,18 @@ const real = (id: string, set: 'dev' | 'heldout' = 'dev'): [string, TaskMeta] =>
 const synthetic = (id: string): [string, TaskMeta] => [id, task({ title: `Synthetic ${id}`, track: 'synthetic' })];
 
 const meta = fakeMeta({
-  arms: ['lonca', 'claude-code/strong'],
+  arms: ['lonca', 'claude-code'],
   taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries([real('r1'), real('r2'), real('held-x', 'heldout'), synthetic('s1'), synthetic('s2')]) },
-  plan: ['r1', 'r2', 'held-x', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
+  plan: ['r1', 'r2', 'held-x', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code'].map((arm) => ({ task: t, arm, n: 1 }))),
 });
 // the same run without a held-out task: the headline is the dev set's
 const devMeta = fakeMeta({
-  arms: ['lonca', 'claude-code/strong'],
+  arms: ['lonca', 'claude-code'],
   taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries([real('r1'), real('r2'), real('r3'), synthetic('s1'), synthetic('s2')]) },
-  plan: ['r1', 'r2', 'r3', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
+  plan: ['r1', 'r2', 'r3', 's1', 's2'].flatMap((t) => ['lonca', 'claude-code'].map((arm) => ({ task: t, arm, n: 1 }))),
 });
-// lonca solves r1 only among the real tasks and every synthetic one; strong solves every synthetic one and no real one
-const solvedBy: Record<string, string[]> = { lonca: ['r1', 's1', 's2'], 'claude-code/strong': ['s1', 's2'] };
+// lonca solves r1 only among the real tasks and every synthetic one; claude-code solves every synthetic one and no real one
+const solvedBy: Record<string, string[]> = { lonca: ['r1', 's1', 's2'], 'claude-code': ['s1', 's2'] };
 const recordsOf = (m: typeof meta) => m.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: solvedBy[p.arm]!.includes(p.task) ? 'solved' : 'false-done' }));
 const records = recordsOf(meta);
 const devRecords = recordsOf(devMeta);
@@ -116,9 +116,9 @@ describe('dev and held-out figures, apart', () => {
   it('calls a figure publishable only when every condition holds', () => {
     const ids = Array.from({ length: 20 }, (_, i) => `h${i}`);
     const m = fakeMeta({
-      arms: ['lonca', 'claude-code/strong'],
+      arms: ['lonca', 'claude-code'],
       taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries(ids.map((id) => [id, task({ set: 'heldout', track: 'real', sealed: true })])) },
-      plan: ids.flatMap((t) => ['lonca', 'claude-code/strong'].map((arm) => ({ task: t, arm, n: 1 }))),
+      plan: ids.flatMap((t) => ['lonca', 'claude-code'].map((arm) => ({ task: t, arm, n: 1 }))),
     });
     const recs = m.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: 'solved', details: { profile: { kind: 'dedicated' } } }));
     expect(runFigures(m, recs, { resamples: 50 }).public).toEqual({ publishable: true, reasons: [] });
@@ -137,7 +137,7 @@ describe('dev and held-out figures, apart', () => {
     const out = renderRun(painter('none'), fig);
     expect(out).not.toMatch(/Mihenk score \d/);
     expect(out).toContain('Mihenk score withheld: the run is interrupted');
-    expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code\/strong: false-done/);
+    expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code: false-done/);
     expect(renderRunHtml(fig)).toContain('data-flag="withheld"');
   });
 

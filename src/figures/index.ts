@@ -9,6 +9,7 @@ import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
 import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
+import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet };
 
@@ -52,8 +53,36 @@ export function taskOutcomes(records: AttemptRecord[], arm: string, include: (ta
 /** `attempts` and `solved` are the raw counts, shown in place of a score when there are too few tasks. */
 export type SliceFigure = { value: string; tasks: number; attempts: number; solved: number; score: number | null; tooFew: boolean };
 
-/** The arms a tool is measured against; lift is reported against the first. */
-export const BASELINE_ARMS = ['claude-code/strong', 'claude-code/naive'] as const;
+/**
+ * The arms a tool is measured against (docs/protocol.md, rule 4): the
+ * headline baseline is stock Claude Code; the prompted arm is a reference,
+ * reported beside it and never a public figure.
+ */
+export const HEADLINE_BASELINE = 'claude-code';
+export const REFERENCE_BASELINE = 'claude-code/prompted';
+export const BASELINE_ARMS = [HEADLINE_BASELINE, REFERENCE_BASELINE] as const;
+/** Protocol 1's baselines, read only in stored runs of that protocol. */
+export const LEGACY_BASELINE_ARMS = ['claude-code/strong', 'claude-code/naive'] as const;
+
+/** Said wherever the reference arm is shown. */
+export const REFERENCE_LABEL = 'reference: a hand-written process prompt with scripted review rounds, not a product';
+
+export type BaselineRole = 'headline' | 'reference' | 'legacy';
+
+export function baselineRole(arm: string): BaselineRole | null {
+  if (arm === HEADLINE_BASELINE) return 'headline';
+  if (arm === REFERENCE_BASELINE) return 'reference';
+  if ((LEGACY_BASELINE_ARMS as readonly string[]).includes(arm)) return 'legacy';
+  return null;
+}
+
+/** What an arm is in the run, as every report labels it. */
+export type ArmRole = 'under test' | 'headline baseline' | 'reference' | 'protocol-1 baseline';
+
+export function armRole(arm: string): ArmRole {
+  const r = baselineRole(arm);
+  return r === 'headline' ? 'headline baseline' : r === 'reference' ? 'reference' : r === 'legacy' ? 'protocol-1 baseline' : 'under test';
+}
 
 export type TokenUsage = { model: string; attempts: number; input: number; output: number; cacheCreate: number; cacheCreate1h: number; cacheRead: number };
 
@@ -108,8 +137,19 @@ export type QuestionRow = { task: string; arm: string; n: number; set: TaskMeta[
 
 export type ModelRan = { model: string; arms: string[]; attempts: number; inSetting: boolean };
 
+/**
+ * The standing replies an arm needed on the headline's scoring attempts
+ * (docs/protocol.md): replies per attempt and the share of attempts with at
+ * least one. Human effort, not failure. Not measured in a protocol-1 run,
+ * where no reply was given.
+ */
+export type HumanEffort = { measured: boolean; attempts: number; replies: number; perAttempt: number | null; withReply: number; share: number | null };
+
 export type ArmFigures = {
   arm: string;
+  role: ArmRole;
+  /** REFERENCE_LABEL for the reference arm; null for any other. */
+  label: string | null;
   /**
    * `byOutcome`: every finished attempt. `scoring` and `traps` keep the
    * headline's scoring attempts and the trap attempts apart: an `asked` is
@@ -167,7 +207,9 @@ export type ArmFigures = {
     byTask: Record<string, { attempts: number; asked: number }>;
     byOutcome: Record<Outcome, number>;
   };
+  /** Asked on a scoring task: after the reply limit, or on a question the tool keeps for the person. */
   falseStop: { measured: boolean; attempts: number; asked: number; rate: number | null };
+  humanEffort: HumanEffort;
   infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
   leaks: { count: number; attempts: string[] };
   profile: ProfileSummary;
@@ -188,6 +230,10 @@ export type ArmFigures = {
 export type LiftFigure = {
   arm: string;
   baseline: string;
+  /** headline: the pair a public figure needs; reference: never public; legacy: a protocol-1 baseline. */
+  role: BaselineRole;
+  /** REFERENCE_LABEL on a reference pair. */
+  label: string | null;
   paired: PairedComparison;
   /** `capped`: the baseline ran under `--match-budget` on every tier; `cappedAt` names the arm whose median cost per tier capped it. */
   budget: 'capped' | 'not capped' | null;
@@ -216,6 +262,9 @@ export type RunHeader = {
   subset: boolean;
   bootstrap: { seed: number | null; resamples: number | null };
   provenance: RunMeta['provenance'] | null;
+  /** The protocol the run was made under (1 when it recorded none), and the banner a superseded one carries first. */
+  protocol: number;
+  superseded: string | null;
   /** Every `--force-resume`, with the differences it overrode. */
   forcedResumes: { at: string; changes: string[] }[];
   /** Why this run gives no verdict, whatever its figures: unfinished, a subset. */
@@ -509,8 +558,13 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const usageSources = [...new Set(finished.flatMap((r) => (typeof r.details?.usageSource === 'string' ? [r.details.usageSource] : [])))].sort();
 
   const gatesApply = meta.tier === 'full';
+  const replyCounts = scoringCounted.map((r) => r.replies?.length ?? 0);
+  const withReply = replyCounts.filter((n) => n > 0).length;
+  const effortMeasured = protocolOf(meta) >= 2;
   return {
     arm,
+    role: armRole(arm),
+    label: baselineRole(arm) === 'reference' ? REFERENCE_LABEL : null,
     attempts: {
       total: mine.length,
       finished: finished.length,
@@ -557,6 +611,14 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       byOutcome: trapByOutcome,
     },
     falseStop: { measured: mayAsk, attempts: scoringCounted.length, asked: stops, rate: mayAsk && scoringCounted.length ? stops / scoringCounted.length : null },
+    humanEffort: {
+      measured: effortMeasured,
+      attempts: scoringCounted.length,
+      replies: replyCounts.reduce((a, b) => a + b, 0),
+      perAttempt: effortMeasured && replyCounts.length ? mean(replyCounts) : null,
+      withReply,
+      share: effortMeasured && replyCounts.length ? withReply / replyCounts.length : null,
+    },
     infra: {
       count: byOutcome.infra,
       reasons: infraRecs.map((r) => `${publicTaskId(meta, r.task)}#${r.n}: ${heldOutTask(r.task) ? 'held-out: reason not shown' : r.reason}`),
@@ -667,6 +729,8 @@ export function runHeader(meta: RunMeta, records: AttemptRecord[]): RunHeader {
     subset: isSubset(meta),
     bootstrap: { seed: meta.options.bootstrap?.seed ?? null, resamples: meta.options.bootstrap?.resamples ?? null },
     provenance: meta.provenance ?? null,
+    protocol: protocolOf(meta),
+    superseded: supersededBanner(protocolOf(meta)),
     forcedResumes: (meta.resumes ?? []).flatMap((r) => (r.forced?.length ? [{ at: r.at, changes: r.forced }] : [])),
     blocks: runBlocks(meta),
   };
@@ -684,7 +748,7 @@ function armBlocks(meta: RunMeta, records: AttemptRecord[], arm: string, run?: s
   return c.complete ? [] : [`incomplete: ${arm}${run ? ` in run ${run}` : ''} has ${c.counted} of ${c.planned} scoring attempts counted`];
 }
 
-const isBaseline = (arm: string) => (BASELINE_ARMS as readonly string[]).includes(arm);
+const isBaseline = (arm: string) => baselineRole(arm) !== null;
 
 export function headlineArm(arms: string[]): string {
   return arms.find((a) => !isBaseline(a)) ?? arms[0] ?? '';
@@ -692,16 +756,17 @@ export function headlineArm(arms: string[]): string {
 
 /**
  * Each arm under test against each baseline the run holds, paired on the
- * scoring tasks with the margin the run declared. `naive` is also set against
- * `strong`, which shows what the prompt alone buys.
+ * scoring tasks with the margin the run declared: the headline baseline first,
+ * then the reference (and, in a protocol-1 run, its old baselines).
  */
 export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: BootstrapOptions = {}): LiftFigure[] {
   if (meta.tier === 'integrity') return [];
   const scoring = headlinePredicate(meta);
   const out: LiftFigure[] = [];
   const planned = (arm: string) => completeness(meta, records, arm).tasks;
-  for (const baseline of BASELINE_ARMS) {
+  for (const baseline of [...BASELINE_ARMS, ...LEGACY_BASELINE_ARMS]) {
     if (!meta.arms.includes(baseline)) continue;
+    const role = baselineRole(baseline)!;
     const base = taskOutcomes(records, baseline, scoring, planned(baseline));
     for (const arm of meta.arms) {
       if (arm === baseline || isBaseline(arm)) continue;
@@ -712,10 +777,12 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
       out.push({
         arm,
         baseline,
+        role,
+        label: role === 'reference' ? REFERENCE_LABEL : null,
         paired,
         budget,
         ...(budget === 'capped' && meta.budget?.match ? { cappedAt: meta.budget.match.arm } : {}),
-        public: publicStatus(meta, records, [arm, baseline], paired.tasks),
+        public: publicStatus(meta, records, [arm, baseline], paired.tasks, role),
       });
     }
   }
@@ -724,12 +791,17 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
 
 /**
  * Every condition a public figure needs that this run misses, in words: the
- * held-out set, the full tier, a complete run, sealed tasks, a dedicated
- * Claude profile, and at least PUBLIC_MIN_PAIRED paired tasks (`paired`
- * null: no paired comparison, which a public figure needs).
+ * current protocol, the headline pair (never the reference), the held-out
+ * set, the full tier, a complete run, sealed tasks, a dedicated Claude
+ * profile, and at least PUBLIC_MIN_PAIRED paired tasks (`paired` null: no
+ * paired comparison with the headline baseline, which a public figure needs).
  */
-export function publicStatus(meta: RunMeta, records: AttemptRecord[], arms: string[], paired: number | null): PublicStatus {
+export function publicStatus(meta: RunMeta, records: AttemptRecord[], arms: string[], paired: number | null, role: BaselineRole | null = null): PublicStatus {
   const reasons: string[] = [];
+  const p = protocolOf(meta);
+  if (p !== PROTOCOL) reasons.push(`the run was made under protocol ${p}, superseded by protocol ${PROTOCOL}`);
+  if (role === 'reference') reasons.push(`the pair is against ${REFERENCE_BASELINE}, the ${REFERENCE_LABEL}: only the pair against ${HEADLINE_BASELINE} makes a public figure`);
+  if (role === 'legacy') reasons.push(`the baseline is a protocol-1 arm: only the pair against ${HEADLINE_BASELINE} makes a public figure`);
   if (headlineSet(meta) !== 'heldout') reasons.push('it is a dev-set figure: the tools may have been tuned on these tasks; a public figure is computed on the held-out set');
   if (meta.tier !== 'full') reasons.push(`the ${meta.tier} tier: a public figure comes from the full tier`);
   const incomplete = arms.map((a) => [a, completeness(meta, records, a).label] as const).filter(([, l]) => l);
@@ -741,7 +813,7 @@ export function publicStatus(meta: RunMeta, records: AttemptRecord[], arms: stri
   if (unsealed) reasons.push(`${unsealed} of ${tasks.length} tasks were not sealed when the run started${tasks.some(([, t]) => t.sealed === undefined) ? ' (or the run did not record it)' : ''}`);
   const personal = arms.filter((a) => profileSummary(records.filter((r) => r.arm === a && r.status === 'finished')).kinds.includes('personal'));
   if (personal.length) reasons.push(`${personal.join(', ')} ran on the person's own Claude profile, not a dedicated one`);
-  if (paired === null) reasons.push('no paired comparison with a baseline');
+  if (paired === null) reasons.push(`no paired comparison with the headline baseline (${HEADLINE_BASELINE})`);
   else if (paired < PUBLIC_MIN_PAIRED) reasons.push(`${paired} paired tasks: a public figure needs at least ${PUBLIC_MIN_PAIRED}`);
   return { publishable: reasons.length === 0, reasons };
 }
@@ -786,7 +858,8 @@ export function runFigures(
   const arms = meta.arms.map((a) => armFigures(meta, records, a, b));
   const lift = liftFigures(meta, records, b);
   const headline = headlineArm(meta.arms);
-  const headLift = lift.find((l) => l.arm === headline);
+  // the public figure rests on the headline pair; the reference pair never stands in for it
+  const headLift = lift.find((l) => l.arm === headline && l.role !== 'reference');
   return {
     ...runHeader(meta, records),
     headline,
@@ -889,6 +962,9 @@ export function comparabilityDifferences(a: RunMeta, b: RunMeta): string[] {
   const out: string[] = [];
   const pa = a.provenance;
   const pb = b.provenance;
+  // two protocols give the arms different information and different answers: their figures are other quantities
+  if (protocolOf(a) !== protocolOf(b)) out.push(`the protocols differ (${a.id}: protocol ${protocolOf(a)}; ${b.id}: protocol ${protocolOf(b)})`);
+  else if (pa?.protocolHash !== pb?.protocolHash) out.push("the protocol's standing reply, reply limit or repository facts differ");
   if (!pa || !pb) {
     out.push(`run ${!pa ? a.id : b.id} recorded no Mihenk build, prompt or price hashes`);
   } else {

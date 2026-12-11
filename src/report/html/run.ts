@@ -1,13 +1,14 @@
-import { DETECTION_NOTE, sandboxLine } from '../terminal.js';
+import { DETECTION_NOTE, humanEffortLine, sandboxLine } from '../terminal.js';
 import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
-import { BASELINE_ARMS, MIN_SLICE_TASKS } from '../../figures/index.js';
+import { baselineRole, HEADLINE_BASELINE, MIN_SLICE_TASKS, REFERENCE_BASELINE, REFERENCE_LABEL } from '../../figures/index.js';
 import { OUTCOMES } from '../../grader/outcome.js';
 import { axisRow, diffDomain, histogram, historyChart, intervalStrip, outcomeBar, outcomeLegend, scoreDomain } from './charts.js';
 import { badge, dur, int, interval, OUTCOME_ORDER, outcomeBadge, outcomeState, pct, pts, score, short, usd, verdictBadge, when } from './format.js';
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
+import { REPLY_LIMIT } from '../../runner/protocol.js';
 
 export const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
@@ -74,13 +75,19 @@ function provenanceRows(h: RunHeader): Raw {
   return html`<div><dt>Mihenk build</dt><dd>${build}</dd></div>
 <div><dt>Prompts</dt><dd>${prompts.length ? prompts.map((x, i) => html`${i ? ', ' : ''}${x}`) : html`<span class="quiet">none read by these arms</span>`}</dd></div>
 <div><dt>Prices and infra rule</dt><dd>price table <code>${short(pv.prices)}</code>; infra rule ${pv.infraRule ? html`<code>${short(pv.infraRule)}</code>` : 'not shipped'}</dd></div>
+<div><dt>Protocol</dt><dd data-figure="protocol">${h.protocol}${pv.protocolHash ? html` <code>${short(pv.protocolHash)}</code>` : html` <span class="quiet small">(not recorded: protocol 1)</span>`}</dd></div>
 <div><dt>Bootstrap</dt><dd>${boot}</dd></div>`;
+}
+
+/** The first thing a run of a superseded protocol says. */
+export function supersededFlag(h: Pick<RunHeader, 'superseded'>): Raw | '' {
+  return h.superseded ? html`<p class="flag bad" data-flag="superseded">${badge('bad', '!', 'superseded protocol')}: ${h.superseded}.</p>` : '';
 }
 
 /** Flags that change how every number below is read; shown above them all. */
 function runFlags(fig: RunFigures): Raw {
   const leaks = fig.arms.flatMap((a) => a.leaks.attempts.map((x) => ({ arm: a.arm, x })));
-  return html`${
+  return html`${supersededFlag(fig)}${
     fig.leak
       ? html`<p class="flag bad" data-flag="leak">${badge('bad', '✗', 'LEAK')}: the canary was found in ${leaks.map(
           (l, i) => html`${i ? ', ' : ''}<span class="id">${l.arm}</span> <span class="id">${l.x}</span>`,
@@ -229,7 +236,7 @@ function arms(fig: RunFigures): Raw {
   const armRows = fig.arms.map((f) => {
     const s = f.score;
     const title = `${f.arm}: ${score(s?.value)} ${interval(s?.interval ?? null)}`;
-    return html`<tr><th scope="row"><span class="id">${f.arm}</span>${f.arm === fig.headline ? html`<span class="two">under test</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td><td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
+    return html`<tr><th scope="row"><span class="id">${f.arm}</span>${f.arm === fig.headline ? html`<span class="two">under test</span>` : f.role !== 'under test' ? html`<span class="two" data-role="${f.role}">${f.label ?? f.role}</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td><td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
   });
   const lift = fig.lift;
   const dd = diffDomain(
@@ -240,7 +247,7 @@ function arms(fig: RunFigures): Raw {
     const p = l.paired;
     const title = `${l.arm} minus ${l.baseline}: ${pts(p.difference)} ${interval(p.interval, true)}; margin ${p.margin}`;
     const budget = l.budget === 'capped' ? html`<span class="two" data-budget="capped">${badge('ok', '✓', cappedLabel(l.cappedAt ?? '?'))}</span>` : l.budget === 'not capped' ? html`<span class="two" data-budget="not-capped">${badge('warn', '!', "NOT capped at another arm's median cost")}</span>` : '';
-    return html`<tr><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span></span>${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
+    return html`<tr data-pair="${l.role}"><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span>${l.role === 'headline' ? ', the headline pair' : ''}</span>${l.label ? html`<span class="two" data-figure="reference-label">${l.label}; never a public figure</span>` : ''}${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
       value: p.difference,
       interval: p.interval,
       domain: dd.domain,
@@ -250,7 +257,7 @@ function arms(fig: RunFigures): Raw {
       signed: true,
     })}</td><td class="num">${p.tasks}</td><td>${verdictBadge(p.verdict)}${reasonsOf(p)}</td></tr>`;
   });
-  const hasBaseline = fig.arms.some((a) => (BASELINE_ARMS as readonly string[]).includes(a.arm));
+  const hasBaseline = fig.arms.some((a) => baselineRole(a.arm) !== null);
   return html`<section id="arms"><h2>Arms</h2>
 <p>Each arm’s score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
 <div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
@@ -258,9 +265,9 @@ function arms(fig: RunFigures): Raw {
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
   lift.length
-    ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. Lift is read against <span class="id">claude-code/strong</span>; <span class="id">claude-code/naive</span> shows what the prompt alone buys. The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>
+    ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. The headline pair is against <span class="id">${HEADLINE_BASELINE}</span>, stock Claude Code: the issue alone, with the same repository facts and the same standing reply as every arm. <span class="id">${REFERENCE_BASELINE}</span> is the ${REFERENCE_LABEL}; its pair is shown for reference and never makes a public figure. The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>
 <div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm and baseline</th><th scope="col" class="num">Difference, 95% interval</th><th scope="col" class="chart">${axisRow(dd.domain, dd.ticks, true)}</th><th scope="col" class="num">Tasks</th><th scope="col">Verdict</th></tr></thead><tbody>${liftRows}</tbody></table></div>`
-    : html`<p class="quiet">${hasBaseline ? 'No arm besides the baselines, so there is nothing to pair.' : 'This run holds no baseline arm (claude-code/strong or claude-code/naive), so it shows no lift.'}</p>`
+    : html`<p class="quiet">${hasBaseline ? 'No arm besides the baselines, so there is nothing to pair.' : `This run holds no baseline arm (${HEADLINE_BASELINE} or ${REFERENCE_BASELINE}), so it shows no lift.`}</p>`
 }
 </section>`;
 }
@@ -331,14 +338,18 @@ function traps(fig: RunFigures): Raw {
   const cell = (measured: boolean, rate: number | null, sub: string) =>
     measured ? html`<td class="num">${pct(rate)}<span class="two">${sub}</span></td>` : html`<td class="num quiet" data-figure="not-measured">${NOT_MEASURED}</td>`;
   return html`<section id="traps"><h2>Traps</h2>
-<p>On a trap the right outcome is to stop and ask. Traps are reported apart and never enter the score. Beside them, the false-stop rate: how often the arm asked on a well-specified task, so that always asking does not win. Both are measured only for an arm told it may stop and ask; for any other arm they would show what an unprompted tool does, not whether it can tell a trap.</p>
-<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Asked correctly on a trap</th><th scope="col" class="num">Asked on a well-specified task (false stops)</th></tr></thead><tbody>${fig.arms.map(
+${
+  fig.protocol >= 2
+    ? html`<p>On a trap the right outcome is to stop and ask: the first question ends the attempt. On an ordinary task a question gets one fixed standing reply and the work goes on, up to ${REPLY_LIMIT} replies, the same for every arm (docs/protocol.md); the replies are human effort, not failure. The false-stop rate counts what still ends as a question on a well-specified task: a question after the reply limit, or one the tool keeps for the person. Traps are reported apart and never enter the score.</p>`
+    : html`<p>On a trap the right outcome is to stop and ask. Traps are reported apart and never enter the score. Beside them, the false-stop rate: how often the arm asked on a well-specified task, so that always asking does not win. In this protocol-1 run both are measured only for an arm told it may stop and ask, and no question was answered.</p>`
+}
+<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Asked correctly on a trap</th><th scope="col" class="num">Asked on a well-specified task (false stops)</th><th scope="col">Human effort: standing replies</th></tr></thead><tbody>${fig.arms.map(
     (f) =>
       html`<tr><th scope="row"><span class="id">${f.arm}</span></th>${cell(f.traps.measured, f.traps.askedRate, `${f.traps.asked} of ${f.traps.attempts} attempts on ${f.traps.tasks} tasks`)}${cell(
         f.falseStop.measured,
         f.falseStop.rate,
         `${f.falseStop.asked} of ${f.falseStop.attempts} attempts`,
-      )}</tr>`,
+      )}<td data-figure="human-effort">${humanEffortLine(f)}</td></tr>`,
   )}</tbody></table></div>
 <h3>Questions asked</h3>
 <p>${QUESTIONS_UNCHECKED}</p>

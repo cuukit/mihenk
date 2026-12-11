@@ -26,12 +26,12 @@ function source(over: Partial<RunMeta> = {}): { meta: RunMeta; records: AttemptR
   return { meta, records: [r('l1', 1, 1), r('l2', 1, 3), r('l1', 2, 100, 'infra'), r('m1', 1, 2, 'stuck'), r('t1', 1, 50, 'asked')] };
 }
 
-const TO: MatchTarget = { fingerprint: 'fp-1', version: '1', settingName: 'low', settingHash: 'h-low', arms: ['claude-code/strong'], prices: PRICES };
+const TO: MatchTarget = { fingerprint: 'fp-1', version: '1', settingName: 'low', settingHash: 'h-low', arms: ['claude-code/prompted'], prices: PRICES };
 
 describe('--match-budget', () => {
   it('reads <run>[:<arm>], the arm lonca by default', () => {
     expect(parseMatchBudget('20261210-1200-ab12')).toEqual({ run: '20261210-1200-ab12', arm: 'lonca' });
-    expect(parseMatchBudget('20261210-1200-ab12:claude-code/strong')).toEqual({ run: '20261210-1200-ab12', arm: 'claude-code/strong' });
+    expect(parseMatchBudget('20261210-1200-ab12:claude-code/prompted')).toEqual({ run: '20261210-1200-ab12', arm: 'claude-code/prompted' });
     expect(() => parseMatchBudget(':lonca')).toThrow(BudgetMatchRefused);
   });
 
@@ -39,11 +39,11 @@ describe('--match-budget', () => {
     // Act
     const m = matchBudget(source(), 'lonca', TO);
     // Assert: the infra attempt and the trap stay out; costs are recomputed from tokens, not read
-    expect(m).toMatchObject({ run: 'run-lonca', arm: 'lonca', arms: ['claude-code/strong'], overall: 2, attempts: 3 });
+    expect(m).toMatchObject({ run: 'run-lonca', arm: 'lonca', arms: ['claude-code/prompted'], overall: 2, attempts: 3 });
     expect(m.tiers.low).toEqual({ usd: 2, from: 'tier', attempts: 2 });
     expect(m.tiers.medium).toEqual({ usd: 2, from: 'tier', attempts: 1 });
     expect(m.tiers.high).toEqual({ usd: 2, from: 'overall', attempts: 0 });
-    expect(capsOf(m)).toEqual({ 'claude-code/strong': { low: 2, medium: 2, high: 2, 'very-high': 2 } });
+    expect(capsOf(m)).toEqual({ 'claude-code/prompted': { low: 2, medium: 2, high: 2, 'very-high': 2 } });
     const empty = matchBudget({ ...source(), records: [] }, 'lonca', TO);
     expect(empty.overall).toBeNull();
     expect(empty.tiers.low).toEqual({ usd: null, from: 'none', attempts: 0 });
@@ -55,32 +55,32 @@ describe('--match-budget', () => {
     expect(() => matchBudget(s, 'lonca', { ...TO, version: '2' })).toThrow(/another task set/);
     expect(() => matchBudget(s, 'lonca', { ...TO, settingHash: 'h-other' })).toThrow(/another model setting/);
     expect(() => matchBudget(s, 'lonca', { ...TO, settingName: 'high' })).toThrow(/another model setting/);
-    expect(() => matchBudget(s, 'claude-code/strong', TO)).toThrow(/has no arm "claude-code\/strong"/);
+    expect(() => matchBudget(s, 'claude-code/prompted', TO)).toThrow(/has no arm "claude-code\/prompted"/);
     expect(() => matchBudget(s, 'lonca', { ...TO, arms: [] })).toThrow(/no arm of this run honours a matched budget/);
   });
 });
 
 describe('the fairness line and the lift label', () => {
-  /** A run of lonca against strong (and naive) on the five tasks. */
+  /** A run of lonca against the headline baseline and the prompted reference on the five tasks. */
   function run(budget: RunMeta['budget']): { meta: RunMeta; records: AttemptRecord[] } {
-    const arms = ['lonca', 'claude-code/strong', 'claude-code/naive'];
+    const arms = ['lonca', 'claude-code/prompted', 'claude-code'];
     const meta = fakeMeta({ id: 'run-b', arms, taskset: { version: '1', fingerprint: 'fp-1', tasks: TASKS }, ...(budget ? { budget } : {}) });
     const records = arms.flatMap((arm) => Object.keys(TASKS).map((t) => fakeRecord({ task: t, n: 1, arm, outcome: TASKS[t]!.set === 'trap' ? 'asked' : 'solved' })));
     return { meta, records };
   }
-  const honours = { 'claude-code/strong': 'fixed 2 review rounds' };
+  const honours = { 'claude-code/prompted': 'fixed 2 review rounds' };
 
-  it('says when the strong arm ran without a cap, and the lift is not labelled capped', () => {
+  it('says when the prompted arm ran without a cap, and the lift is not labelled capped', () => {
     const { meta, records } = run({ honours, match: null });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.fairness).toEqual(["claude-code/strong: fixed 2 review rounds, NOT capped at another arm's median cost"]);
+    expect(fig.fairness).toEqual(["claude-code/prompted: fixed 2 review rounds, NOT capped at another arm's median cost"]);
     // the HTML report marks an uncapped arm as a warning, not as fair
-    expect(renderRunHtml(fig)).toContain('<span class="st warn"><span class="sign" aria-hidden="true">!</span> fairness</span> claude-code/strong: fixed 2 review rounds');
+    expect(renderRunHtml(fig)).toContain('<span class="st warn"><span class="sign" aria-hidden="true">!</span> fairness</span> claude-code/prompted: fixed 2 review rounds');
     expect(fig.lift.map((l) => [l.baseline, l.budget])).toEqual([
-      ['claude-code/strong', 'not capped'],
-      ['claude-code/naive', null],
+      ['claude-code', null],
+      ['claude-code/prompted', 'not capped'],
     ]);
-    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/strong {2}\[NOT capped at another arm's median cost\]/);
+    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/prompted {2}\[NOT capped at another arm's median cost\]/);
     expect(renderRunHtml(fig)).toContain('data-budget="not-capped"');
     // the old wording, which read as a claim that both arms spent alike, is gone (abuse case)
     expect(renderRun(painter('none'), fig)).not.toMatch(/budget-matched|budget NOT matched/);
@@ -90,11 +90,11 @@ describe('the fairness line and the lift label', () => {
     const match = matchBudget(source(), 'lonca', TO);
     const { meta, records } = run({ honours, match });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.fairness).toEqual(["claude-code/strong: capped at lonca's median cost per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
-    expect(fig.lift[0]!.budget).toBe('capped');
+    expect(fig.fairness).toEqual(["claude-code/prompted: capped at lonca's median cost per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
+    expect(fig.lift.find((l) => l.baseline === 'claude-code/prompted')!.budget).toBe('capped');
     const text = renderRun(painter('none'), fig);
-    expect(text).toMatch(/lonca − claude-code\/strong {2}\[capped at lonca's median cost per tier\]/);
-    expect(text).toContain("fairness  claude-code/strong: capped at lonca's median cost per tier from run run-lonca");
+    expect(text).toMatch(/lonca − claude-code\/prompted {2}\[capped at lonca's median cost per tier\]/);
+    expect(text).toContain("fairness  claude-code/prompted: capped at lonca's median cost per tier from run run-lonca");
     const page = renderRunHtml(fig);
     expect(page).toContain('data-budget="capped"');
     expect(page).toContain('data-figure="fairness"');
@@ -104,13 +104,13 @@ describe('the fairness line and the lift label', () => {
     const match = matchBudget({ ...source(), records: [] }, 'lonca', TO);
     const { meta, records } = run({ honours, match });
     const fig = runFigures(meta, records, { resamples: 20 });
-    expect(fig.lift[0]!.budget).toBe('not capped');
+    expect(fig.lift.find((l) => l.baseline === 'claude-code/prompted')!.budget).toBe('not capped');
     expect(fig.fairness[0]).toMatch(/low no cap, medium no cap, high no cap\); NOT capped on low, medium, high: no cost to cap at$/);
   });
 
   it('shows no fairness line for a run stored before it was recorded', () => {
     const { meta, records } = run(undefined);
     expect(fairnessLines(meta)).toEqual([]);
-    expect(runFigures(meta, records, { resamples: 20 }).lift[0]!.budget).toBeNull();
+    expect(runFigures(meta, records, { resamples: 20 }).lift.find((l) => l.baseline === 'claude-code/prompted')!.budget).toBeNull();
   });
 });

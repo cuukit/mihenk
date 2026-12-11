@@ -310,15 +310,15 @@ describe('comparison refusals (abuse cases)', () => {
 
   it.each([
     ['the Mihenk build', { mihenk: { version: '0', sha: 'b'.repeat(40), dirty: false, diffHash: null } }, /the Mihenk build differs/],
-    ['a prompt', { prompts: { 'claude-code/strong': { 'claude-code/strong.md': 'x' } } }, null],
+    ['a prompt', { prompts: { 'claude-code/prompted': { 'claude-code/prompted.md': 'x' } } }, null],
     ['the price table', { prices: 'other' }, /the price tables differ/],
     ['the infra rule version', { infraRuleVersion: 2 }, /the infra rule differs \(version 3 vs 2\)/],
   ] as const)('refuses runs that differ in %s, and --force compares them flagged, without a verdict', (_what, change, msg) => {
     const recs = [fakeRecord({ task: 'a', n: 1, outcome: 'solved' })];
-    const withPrompt = (m: RunMeta, h: string) => ({ ...m, provenance: { ...m.provenance!, prompts: { 'claude-code/strong': { 'claude-code/strong.md': h } } } });
+    const withPrompt = (m: RunMeta, h: string) => ({ ...m, provenance: { ...m.provenance!, prompts: { 'claude-code/prompted': { 'claude-code/prompted.md': h } } } });
     const a = msg ? base : withPrompt(base, 'y');
     const b = msg ? { ...base, id: 'B', provenance: { ...base.provenance!, ...change } } : withPrompt({ ...base, id: 'B' }, 'x');
-    const why = msg ?? /the prompts of claude-code\/strong differ \(claude-code\/strong\.md\)/;
+    const why = msg ?? /the prompts of claude-code\/prompted differ \(claude-code\/prompted\.md\)/;
     expect(() => compareRuns({ meta: a, records: recs, arm: 'x' }, { meta: b, records: recs, arm: 'x' }, { margin: 10, resamples: 10 })).toThrow(why);
     const c = compareRuns({ meta: a, records: recs, arm: 'x' }, { meta: b, records: recs, arm: 'x' }, { margin: 10, resamples: 10, force: true });
     expect(c.forced).toEqual([expect.stringMatching(why)]);
@@ -414,8 +414,8 @@ describe('denominators and completeness (C1)', () => {
   });
 
   it('lift of an incomplete arm gives no verdict (abuse case)', () => {
-    const meta = fakeMeta({ arms: ['lonca', 'claude-code/strong'], plan: [...plan('lonca'), ...plan('claude-code/strong')], taskset: { version: '1', fingerprint: 'f', tasks } });
-    const f = runFigures(meta, [...recs('lonca', 'infra'), ...recs('claude-code/strong', 'stuck')], { resamples: 200 });
+    const meta = fakeMeta({ arms: ['lonca', 'claude-code/prompted'], plan: [...plan('lonca'), ...plan('claude-code/prompted')], taskset: { version: '1', fingerprint: 'f', tasks } });
+    const f = runFigures(meta, [...recs('lonca', 'infra'), ...recs('claude-code/prompted', 'stuck')], { resamples: 200 });
     expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
     expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: lonca has 5 of 10'))).toBe(true);
   });
@@ -516,8 +516,8 @@ describe('verdict refusals for runs (M6, abuse cases)', () => {
   });
 
   it('refuses lift on an unfinished run', () => {
-    const meta = fakeMeta({ status: 'interrupted', arms: ['lonca', 'claude-code/strong'], taskset: { version: '1', fingerprint: 'f', tasks } });
-    const f = runFigures(meta, [...recs(() => true).map((r) => ({ ...r, arm: 'lonca' })), ...recs(() => false).map((r) => ({ ...r, arm: 'claude-code/strong' }))], { resamples: 200 });
+    const meta = fakeMeta({ status: 'interrupted', arms: ['lonca', 'claude-code/prompted'], taskset: { version: '1', fingerprint: 'f', tasks } });
+    const f = runFigures(meta, [...recs(() => true).map((r) => ({ ...r, arm: 'lonca' })), ...recs(() => false).map((r) => ({ ...r, arm: 'claude-code/prompted' }))], { resamples: 200 });
     expect(f.lift[0]!.paired.reasons).toContain('unfinished: run run-a is interrupted');
   });
 });
@@ -557,14 +557,14 @@ describe('gates, cost and the profile', () => {
   });
 
   it('names the arms\' usage sources side by side and notes when they differ', () => {
-    const meta = fakeMeta({ arms: ['lonca', 'claude-code/strong'], taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
+    const meta = fakeMeta({ arms: ['lonca', 'claude-code/prompted'], taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
     const recs = [
       fakeRecord({ task: 'a', n: 1, arm: 'lonca', outcome: 'solved', details: { usageSource: 'transcripts' } }),
-      fakeRecord({ task: 'a', n: 1, arm: 'claude-code/strong', outcome: 'solved', details: { usageSource: 'modelUsage' } }),
+      fakeRecord({ task: 'a', n: 1, arm: 'claude-code/prompted', outcome: 'solved', details: { usageSource: 'modelUsage' } }),
     ];
     const f = runFigures(meta, recs, { resamples: 10 });
     expect(f.arms.map((a) => a.cost.usageSources)).toEqual([['transcripts'], ['modelUsage']]);
-    expect(f.costSourceNote).toMatch(/lonca: transcripts; claude-code\/strong: modelUsage/);
+    expect(f.costSourceNote).toMatch(/lonca: transcripts; claude-code\/prompted: modelUsage/);
     const same = runFigures(meta, recs.map((r) => ({ ...r, details: { usageSource: 'transcripts' } })), { resamples: 10 });
     expect(same.costSourceNote).toBeNull();
   });

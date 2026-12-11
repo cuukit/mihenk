@@ -29,7 +29,7 @@ function task(set: TaskMeta['set'], complexity: TaskMeta['tags']['complexity'], 
 /**
  * Three arms on 16 low and 2 high dev tasks, 2 held-out tasks and a trap.
  * Lonca solves more, reports its own figures, and once ran a model outside
- * the setting; strong and naive solve less.
+ * the setting; the prompted reference and stock Claude Code solve less.
  */
 function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean; noHeldOut?: boolean } = {}): { meta: RunMeta; records: AttemptRecord[] } {
   const tasks: Record<string, TaskMeta> = {};
@@ -42,8 +42,8 @@ function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean; noHeldOut
     tasks['ho-2'] = task('heldout', 'low');
   }
   tasks['trap-1'] = task('trap', 'low');
-  const arms = ['lonca', 'claude-code/strong', 'claude-code/naive'];
-  const solveRate: Record<string, number> = { lonca: 0.8, 'claude-code/strong': 0.55, 'claude-code/naive': 0.35 };
+  const arms = ['lonca', 'claude-code/prompted', 'claude-code'];
+  const solveRate: Record<string, number> = { lonca: 0.8, 'claude-code/prompted': 0.55, 'claude-code': 0.35 };
   const fails: Outcome[] = ['false-done', 'broke-existing', 'stuck', 'asked'];
   const records: AttemptRecord[] = [];
   let k = 0;
@@ -86,7 +86,7 @@ function fixture(over: Partial<RunMeta> = {}, opts: { stray?: boolean; noHeldOut
     models: { name: 'low', hash: 'h-low', setting: SETTING },
     taskset: { version: '1', fingerprint: 'fp-1', tasks },
     options: { repeats: 3, concurrency: 1, sets: ['dev', 'heldout', 'trap'], tasks: null, margin: 10 },
-    versions: { mihenk: '0.1.0', node: 'v22', git: 'git 2', openssl: 'LibreSSL', arms: { lonca: { lonca: '12.5.7' }, 'claude-code/strong': { claude: '2.3.1' }, 'claude-code/naive': { claude: '2.3.1' } } },
+    versions: { mihenk: '0.1.0', node: 'v22', git: 'git 2', openssl: 'LibreSSL', arms: { lonca: { lonca: '12.5.7' }, 'claude-code/prompted': { claude: '2.3.1' }, 'claude-code': { claude: '2.3.1' } } },
     endedAt: '2026-12-10T01:00:00Z',
     ...over,
   });
@@ -112,7 +112,8 @@ describe('the figures object for the report', () => {
   it('pairs the arm under test against each baseline with the declared margin', () => {
     const f = figures({}, { noHeldOut: true });
     expect(f.headline).toBe('lonca');
-    expect(f.lift.map((l) => `${l.arm}>${l.baseline}`)).toEqual(['lonca>claude-code/strong', 'lonca>claude-code/naive']);
+    expect(f.lift.map((l) => `${l.arm}>${l.baseline}`)).toEqual(['lonca>claude-code', 'lonca>claude-code/prompted']);
+    expect(f.lift.map((l) => l.role)).toEqual(['headline', 'reference']);
     expect(f.lift[0]!.paired).toMatchObject({ margin: 10, tasks: 18 });
     // with held-out tasks in the run, the lift is paired on them alone
     expect(figures().lift[0]!.paired).toMatchObject({ tasks: 2 });
@@ -228,7 +229,7 @@ describe('the HTML report', () => {
     const h = historyFigures(current, [earlier, otherSet, otherModels, current], BOOT);
     // Assert
     expect([...new Set(h.points.map((p) => p.run))]).toEqual(['run-earlier', 'run-now']);
-    expect(h.points.filter((p) => p.current).map((p) => p.arm)).toEqual(['claude-code/naive', 'claude-code/strong', 'lonca']);
+    expect(h.points.filter((p) => p.current).map((p) => p.arm)).toEqual(['claude-code', 'claude-code/prompted', 'lonca']);
     expect(h.notComparable.map((n) => n.run)).toEqual(['run-other-set', 'run-other-models']);
     expect(h.notComparable[0]!.reason).toContain('different task sets');
     expect(h.notComparable[1]!.reason).toContain('different model settings');
@@ -250,9 +251,9 @@ describe('traps and the questions asked', () => {
   const plain = painter('none');
 
   it('measures traps only for arms told they may ask, and says so for the others (abuse case)', () => {
-    // Arrange: lonca and strong report mayAsk, naive does not
+    // Arrange: lonca and the prompted arm report mayAsk, the stock arm does not (as a protocol-1 adapter would)
     const { meta, records } = fixture();
-    const told = records.map((r) => (r.arm === 'claude-code/naive' ? r : { ...r, details: { ...r.details, mayAsk: true } }));
+    const told = records.map((r) => (r.arm === 'claude-code' ? r : { ...r, details: { ...r.details, mayAsk: true } }));
     // Act
     const fig = runFigures(meta, told, BOOT);
     const page = renderRunHtml(fig);
@@ -260,8 +261,8 @@ describe('traps and the questions asked', () => {
     // Assert
     expect(fig.arms.map((a) => [a.arm, a.traps.measured, a.falseStop.measured])).toEqual([
       ['lonca', true, true],
-      ['claude-code/strong', true, true],
-      ['claude-code/naive', false, false],
+      ['claude-code/prompted', true, true],
+      ['claude-code', false, false],
     ]);
     expect(fig.arms[2]!.traps.askedRate).toBeNull();
     expect(page.match(/data-figure="not-measured"/g)).toHaveLength(2);
@@ -326,7 +327,7 @@ describe('labels the review asked for', () => {
     expect(full).toContain('Infra tries');
     expect(full).toContain('data-figure="usage-sources"');
     expect(full).toContain('data-flag="usage-sources"');
-    expect(full).toMatch(/lonca: transcripts; claude-code\/strong: modelUsage/);
+    expect(full).toMatch(/lonca: transcripts; claude-code\/prompted: modelUsage/);
   });
 
   it('shows the profile the adapter reported, or that it reported none', () => {
@@ -336,10 +337,10 @@ describe('labels the review asked for', () => {
   });
 
   it('shows what of the person\'s Claude setup loaded, and flags a personal profile or anything user-level (abuse case)', () => {
-    // Arrange: the strong arm ran on a personal profile with a user plugin and a hook
+    // Arrange: the prompted arm ran on a personal profile with a user plugin and a hook
     const { meta, records } = fixture();
     const loaded = { pluginNames: ['superpowers'], mcpServers: [], hookNames: ['SessionStart:startup'], userMemory: false, skills: 12, builtinPlugins: 1 };
-    const withProfile = records.map((r) => (r.arm === 'claude-code/strong' ? { ...r, details: { ...r.details, profile: { kind: 'personal', hash: 'h-personal', loaded } } } : r));
+    const withProfile = records.map((r) => (r.arm === 'claude-code/prompted' ? { ...r, details: { ...r.details, profile: { kind: 'personal', hash: 'h-personal', loaded } } } : r));
     // Act
     const fig = runFigures(meta, withProfile, BOOT);
     const page = renderRunHtml(fig);
@@ -373,14 +374,14 @@ describe('labels the review asked for', () => {
         options: { repeats: 3, concurrency: 1, sets: ['dev'], tasks: null, margin: 10, bootstrap: { seed: 7, resamples: 10_000 } },
         provenance: {
           mihenk: { version: '0.1.0', sha: 'a'.repeat(40), dirty: true, diffHash: 'b'.repeat(64) },
-          prompts: { 'claude-code/strong': { 'claude-code/strong.md': 'c'.repeat(64) } },
+          prompts: { 'claude-code/prompted': { 'claude-code/prompted.md': 'c'.repeat(64) } },
           prices: 'd'.repeat(64),
           infraRule: 'e'.repeat(64),
         },
       }),
     );
     expect(page).toMatch(/Mihenk build<\/dt><dd><code>aaaaaaaaaaaa<\/code> .*uncommitted changes/);
-    expect(page).toContain('claude-code/strong.md</span> <code>cccccccccccc</code>');
+    expect(page).toContain('claude-code/prompted.md</span> <code>cccccccccccc</code>');
     expect(page).toContain('price table <code>dddddddddddd</code>; infra rule <code>eeeeeeeeeeee</code>');
     expect(page).toContain('10,000 resamples, seed 7');
     expect(renderRunHtml(figures({ provenance: undefined }))).toContain('not recorded: the run predates it');
@@ -449,7 +450,7 @@ describe('the terminal report at a width', () => {
     const f = figures({ subset: true } as Partial<RunMeta>);
     const a = fixture({ id: 'run-a' }, { noHeldOut: true });
     const b = fixture({ id: 'run-b' }, { noHeldOut: true });
-    const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: b.records, arm: 'claude-code/strong' }, { margin: 10, resamples: 200, force: true });
+    const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: b.records, arm: 'claude-code/prompted' }, { margin: 10, resamples: 200, force: true });
     return { run: (w?: number) => renderRun(colour, f, w), compare: (w?: number) => renderComparison(colour, c, w) };
   };
   const words = (s: string) => stripAnsi(s).replace(/\s+/g, '');

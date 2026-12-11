@@ -4,7 +4,7 @@ import { diffDomain, intervalStrip, axisRow } from './charts.js';
 import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
 import { html } from './html.js';
 import { page } from './page.js';
-import { conditions, LIMITS, INFRA_RULE, reasonsOf } from './run.js';
+import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
 
 const share = (p: number) => `${Math.round(100 * p)}%`;
 
@@ -27,7 +27,8 @@ export function renderComparisonHtml(c: Comparison): string {
   };
   const title = `B minus A: ${pts(p.difference)} ${interval(p.interval, true)}, margin ${p.margin}`;
   const body = html`<section class="first" id="runs"><h2>The two runs</h2>
-<p>A comparison is made only between runs on the same task set and model setting, made by the same Mihenk build, prompts, prices, infra rule and sealed state; Mihenk refuses any other unless forced. It reads the <span data-figure="set">${SET_WORDS[c.set]}</span>, ${c.track} tasks.</p>
+${supersededFlag(c.headers.a)}${c.headers.b.superseded !== c.headers.a.superseded ? supersededFlag(c.headers.b) : ''}
+<p>A comparison is made only between runs on the same task set and model setting, made under the same protocol by the same Mihenk build, prompts, prices, infra rule and sealed state; Mihenk refuses any other unless forced. It reads the <span data-figure="set">${SET_WORDS[c.set]}</span>, ${c.track} tasks.</p>
 ${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad', '✗', 'FORCED')}: ${f}. The runs are not comparable as made; no verdict is given.</p>`)}
 <div class="side">
 <div><h3>A: <span class="id">${c.a.run}</span>, arm <span class="id">${c.a.arm}</span></h3>${conditions(c.headers.a, [c.a.arm])}</div>
@@ -84,7 +85,7 @@ ${
 ${held.length ? html`<p>Held-out tasks, aggregates only: ${held.length} paired, mean change ${pts(heldDiff)} points; ${held.filter((t) => t.difference < 0).length} fell, ${held.filter((t) => t.difference > 0).length} rose.</p>` : ''}
 </section>
 <section id="limits"><h2>Limits</h2>
-<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}<li>The strong baseline is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
+<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}<li>The headline baseline (claude-code) is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
 <p>${INFRA_RULE}</p>
 </section>`;
   return page({
