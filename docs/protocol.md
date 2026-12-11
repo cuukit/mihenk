@@ -58,8 +58,9 @@ How each tool gets it:
   first option; with no options, the reply text. The connected-assistant
   client acts without asking (`actWithoutAsking`), so the answer is taken at
   once and the task goes on. A card Lonca keeps for the person
-  (`operatorMayAnswer: false`; in Lonca 12.5.7 every kind but a
-  `needs-human` question that is not the person's own) stays `asked`: that is
+  (`operatorMayAnswer: false`; in Lonca 12.5.7, of the stops that end as
+  `asked`, only a `needs-human` question that is not the person's own may
+  be answered) stays `asked`: that is
   the tool's own property, and `details.replyStop` says why. Every reply,
   with what was sent, is in `details.replyLog`.
 
