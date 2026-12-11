@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PROTOCOL, protocolHash } from '../../src/runner/protocol.js';
 import type { AttemptRecord, RunMeta } from '../../src/runner/types.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -40,7 +41,7 @@ export function fakeMeta(over: Partial<RunMeta> = {}): RunMeta {
     startedAt: '2026-12-10T00:00:00Z',
     endedAt: null,
     status: 'finished',
-    provenance: { mihenk: { version: '0', sha: 'a'.repeat(40), dirty: false, diffHash: null }, prompts: {}, prices: 'p', infraRule: 'r', infraRuleVersion: 3 },
+    provenance: { mihenk: { version: '0', sha: 'a'.repeat(40), dirty: false, diffHash: null }, prompts: {}, prices: 'p', infraRule: 'r', infraRuleVersion: 3, protocol: PROTOCOL, protocolHash: protocolHash() },
     ...over,
   };
 }

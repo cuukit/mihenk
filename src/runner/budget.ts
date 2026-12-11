@@ -5,7 +5,7 @@ import { COMPLEXITIES, type Complexity } from '../tasks/types.js';
 import type { AttemptRecord, BudgetMatch, RunMeta } from './types.js';
 
 /*
- * Budget matching for the strong baseline (docs/design.md, "Arms"; docs/fairness.md,
+ * Budget matching for the prompted reference arm (docs/design.md, "Arms"; docs/fairness.md,
  * "Matching the money"): an arm whose adapter honours a matched budget gets, as its
  * money cap on a task, the median recomputed cost of an earlier run's arm (Lonca)
  * on the task's complexity tier. The cap is fixed when the run starts and kept in
@@ -47,7 +47,7 @@ export type MatchTarget = {
  */
 export function matchBudget(source: { meta: RunMeta; records: AttemptRecord[] }, arm: string, to: MatchTarget): BudgetMatch {
   const m = source.meta;
-  if (!to.arms.length) throw new BudgetMatchRefused('refused --match-budget: no arm of this run honours a matched budget (claude-code/strong does)');
+  if (!to.arms.length) throw new BudgetMatchRefused('refused --match-budget: no arm of this run honours a matched budget (claude-code/prompted does)');
   if (m.taskset.fingerprint !== to.fingerprint || m.taskset.version !== to.version) {
     throw new BudgetMatchRefused(
       `refused --match-budget: run ${m.id} used another task set (version ${m.taskset.version}, ${m.taskset.fingerprint.slice(0, 12)}; this run: version ${to.version}, ${to.fingerprint.slice(0, 12)})`,

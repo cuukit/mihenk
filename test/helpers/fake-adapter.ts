@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../../src/adapters/types.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../../src/adapters/types.js';
 import { git, gitTry } from '../../src/util/git.js';
 
 /** What the fake tool does on one attempt. */
@@ -12,6 +12,8 @@ export type FakeScript = {
   where?: 'remote' | 'clone';
   error?: string;
   question?: string;
+  /** The standing replies the tool says it was given. */
+  replies?: AttemptReply[];
   /** Written to transcripts/session.jsonl. */
   transcript?: string;
   /** Throw instead of returning. */
@@ -88,6 +90,7 @@ export class FakeAdapter implements Adapter {
       details: s.details ?? { rounds: 1 },
       ...(s.error ? { error: s.error } : {}),
       ...(s.question ? { question: s.question } : {}),
+      ...(s.replies ? { replies: s.replies } : {}),
     };
   }
 }

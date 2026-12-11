@@ -1,7 +1,7 @@
-import { BUILD_NOTE, GATE_RED_NOTE, shellQuote } from '../lonca/config.js';
+import { BUILD_NOTE, GATE_RED_NOTE, renderRepoFacts, repoFacts, shellQuote } from '../repo-facts.js';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { writeScanManifest } from '../../grader/canary.js';
@@ -18,12 +18,13 @@ import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
-import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
-  variant: 'naive' | 'strong';
-  /** Self-review rounds after the first call (strong, without a money cap). Default 2. */
+  /** `stock`: the issue alone (the headline baseline); `prompted`: the reference arm's process prompt and review rounds. */
+  variant: 'stock' | 'prompted';
+  /** Self-review rounds after the first call (prompted, without a money cap). Default 2. */
   reviewRounds?: number;
   bin?: string;
   promptsDir?: string;
@@ -33,6 +34,13 @@ export type ClaudeCodeOptions = {
 };
 
 const CLEAN = /REVIEW:\s*CLEAN\s*$/;
+/**
+ * The memory file the repository's facts are written to: Claude Code loads it
+ * under `--setting-sources project,local` (checked against Claude Code 2.1.333,
+ * docs/protocol.md). It is listed in .git/info/exclude, so it never enters a
+ * diff, the leftover commit or the grade.
+ */
+export const MEMORY_FILE = 'CLAUDE.local.md';
 /** A review round starts only with at least this share of the time budget left. */
 export const REVIEW_MIN_TIME_SHARE = 0.2;
 /** With a money cap there is no fixed round count; this is the safety cap. */
@@ -63,13 +71,15 @@ async function copySessionTranscripts(profileDir: string, sessionId: string, des
 type CallOutcome = { exec: ExecResult; summary: StreamSummary; costUsd: number | null };
 
 /**
- * Claude Code, headless. `naive` is one call with the issue alone. `strong` is
- * the fair baseline: the prompt names the fixture's test and gate commands
- * (and its run command and port), asks for a branch and a commit, then the
- * same session is resumed to review its own diff against the criteria. Both
- * run on the person's Claude login with their own setup kept out (see
- * adapters/profile.ts) and an allow-listed environment. docs/fairness.md has
- * the full comparison with Lonca's arm.
+ * Claude Code, headless. Both arms get the repository's facts in a memory file
+ * (MEMORY_FILE) and the standing reply to a question on an ordinary task, by
+ * resuming the same session (docs/protocol.md). `stock`, the headline
+ * baseline, is one call with the issue alone. `prompted`, the reference, is a
+ * hand-written process prompt that names the commands, a branch and a commit,
+ * then the same session is resumed to review its own diff against the
+ * criteria. Both run on the person's Claude login with their own setup kept
+ * out (see adapters/profile.ts) and an allow-listed environment.
+ * docs/fairness.md has the full comparison with Lonca's arm.
  */
 export class ClaudeCodeAdapter implements Adapter {
   readonly id = 'claude-code';
@@ -79,9 +89,9 @@ export class ClaudeCodeAdapter implements Adapter {
   readonly budgetMatching?: { unmatched: string };
 
   constructor(private readonly opts: ClaudeCodeOptions) {
-    this.arm = `claude-code/${opts.variant}`;
-    // the strong arm's review loop runs up to a money cap when it has one (docs/fairness.md)
-    if (opts.variant === 'strong') {
+    this.arm = opts.variant === 'stock' ? 'claude-code' : `claude-code/${opts.variant}`;
+    // the prompted arm's review loop runs up to a money cap when it has one (docs/fairness.md)
+    if (opts.variant === 'prompted') {
       const n = opts.reviewRounds ?? 2;
       this.budgetMatching = { unmatched: `fixed ${n} review round${n === 1 ? '' : 's'}` };
     }
@@ -115,9 +125,23 @@ export class ClaudeCodeAdapter implements Adapter {
     return claudeProfile().dedicated ? 'dedicated' : 'personal';
   }
 
-  async preflight(_input: AttemptInput): Promise<string | null> {
+  async preflight(input: AttemptInput): Promise<string | null> {
     const v = (await this.versions()).claude!;
-    return v.startsWith('unknown') ? `\`${this.bin()} --version\` does not run: ${v}` : null;
+    if (v.startsWith('unknown')) return `\`${this.bin()} --version\` does not run: ${v}`;
+    return memoryFileProblem(input.repoDir);
+  }
+
+  /** The repository's facts as the memory file, kept out of git's view of the work. */
+  private async writeMemory(input: AttemptInput, text: string): Promise<void> {
+    const problem = await memoryFileProblem(input.repoDir);
+    if (problem) throw new Error(problem);
+    const exclude = (await gitTry(input.repoDir, ['rev-parse', '--git-path', 'info/exclude'])).stdout.trim();
+    if (!exclude) throw new Error('the clone has no .git/info/exclude path');
+    const file = path.resolve(input.repoDir, exclude);
+    await mkdir(path.dirname(file), { recursive: true });
+    const had = await readFile(file, 'utf8').catch(() => '');
+    if (!had.split('\n').includes(`/${MEMORY_FILE}`)) await appendFile(file, `${had && !had.endsWith('\n') ? '\n' : ''}/${MEMORY_FILE}\n`);
+    await writeFile(path.join(input.repoDir, MEMORY_FILE), text);
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {
@@ -141,6 +165,8 @@ export class ClaudeCodeAdapter implements Adapter {
     const { model, effort } = input.models.default;
     const profile = claudeProfile();
     const port = input.fixture.run ? (input.port ?? (await freePort())) : null;
+    const memory = renderRepoFacts(repoFacts(input.fixture, port));
+    await this.writeMemory(input, memory);
     const run = input.fixture.run
       ? `Where a criterion is about what the app shows or answers, start it and check: \`PORT=${port} ${shellQuote(input.fixture.run.command)}\` (port ${port} is yours; stop the app when you are done).`
       : 'There is no app to start: the tests are the check.';
@@ -245,16 +271,48 @@ export class ClaudeCodeAdapter implements Adapter {
       return null;
     };
 
+    const textOf = (c: CallOutcome) => (c.summary.result?.text || c.summary.lastAssistantText) ?? '';
     const first = await call(fill(await this.prompt(this.opts.variant), vars), 'implement');
     let last = first;
-    const firstFail = failure(first);
-    roundLog.push({ round: 1, stage: 'implement', costUsd: first.costUsd, claim: firstFail?.claim ?? 'ok', clean: null });
+    // the implement call and the calls that carry a standing reply: a failure of any of them is the attempt's claim
+    let mainFail = failure(first);
+    let mainFailRound = 1;
+    roundLog.push({ round: 1, stage: 'implement', costUsd: first.costUsd, claim: mainFail?.claim ?? 'ok', clean: null });
+
+    // A question on an ordinary task gets the standing reply in the same session, up to the limit (docs/protocol.md, rule 3).
+    const replies: AttemptReply[] = [];
+    let replyStop: string | null = input.replies ? null : 'no replies on this task (a trap: the first question ends the attempt)';
+    while (!mainFail && input.replies) {
+      const text = textOf(last);
+      if ((await this.hasWork(input)) || !asksQuestion(text)) break;
+      if (replies.length >= input.replies.limit) {
+        replyStop = `the reply limit (${input.replies.limit}) was reached`;
+        break;
+      }
+      if (deadline - Date.now() < 1_000) {
+        replyStop = 'the time budget ran out before a reply';
+        break;
+      }
+      if (input.budget.usd !== undefined) {
+        const used = await spent();
+        if (used !== null && used >= input.budget.usd) {
+          replyStop = `the $${input.budget.usd} cap was reached before a reply`;
+          break;
+        }
+      }
+      replies.push({ question: text.trim(), answer: input.replies.text });
+      last = await call(input.replies.text, 'reply');
+      mainFail = failure(last);
+      if (mainFail) mainFailRound = rounds;
+      roundLog.push({ round: rounds, stage: 'reply', costUsd: last.costUsd, claim: mainFail?.claim ?? 'ok', clean: null });
+    }
+
     let reviewClean: boolean | null = null;
     let reviewInterrupted: { round: number; claim: Claim; error?: string } | null = null;
-    let reviewStop = 'not a strong arm';
+    let reviewStop = 'not the prompted arm';
 
-    if (!firstFail && this.opts.variant === 'strong') {
-      const reviewText = fill(await this.prompt('strong-review'), vars);
+    if (!mainFail && this.opts.variant === 'prompted') {
+      const reviewText = fill(await this.prompt('prompted-review'), vars);
       const capped = input.budget.usd !== undefined;
       const max = capped ? REVIEW_SAFETY_CAP : (this.opts.reviewRounds ?? 2);
       reviewStop = `${max} review round${max === 1 ? '' : 's'} done`;
@@ -280,7 +338,7 @@ export class ClaudeCodeAdapter implements Adapter {
         last = await call(reviewText, 'review');
         const fail = failure(last);
         if (fail) {
-          // Round 1 finished and committed its work: a review that fails does not take it back.
+          // The work was finished and committed before the review: a review that fails does not take it back.
           reviewInterrupted = { round: rounds, claim: fail.claim, ...(fail.error ? { error: fail.error } : {}) };
           roundLog.push({ round: rounds, stage: 'review', costUsd: last.costUsd, claim: fail.claim, clean: null });
           reviewStop = `review round ${rounds} ended with ${fail.claim}`;
@@ -301,7 +359,7 @@ export class ClaudeCodeAdapter implements Adapter {
     const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;
     const cliUsage = usage;
     const counted = fromTranscripts && fromTranscripts.usage.length ? fromTranscripts.usage : cliUsage;
-    const finalText = (last.summary.result?.text || last.summary.lastAssistantText) ?? '';
+    const finalText = textOf(last);
     const evidence: ProfileEvidence = profileFromInit((firstInit as StreamSummary | null)?.init ?? null, (firstInit as StreamSummary | null)?.hooksStarted ?? [], {
       kind: profile.dedicated ? 'dedicated' : 'personal',
       configDir: profile.dir,
@@ -311,6 +369,10 @@ export class ClaudeCodeAdapter implements Adapter {
       sessionId,
       rounds,
       roundLog,
+      replies: replies.length,
+      ...(replyStop ? { replyStop } : {}),
+      memoryFile: MEMORY_FILE,
+      repoFacts: memory,
       reviewClean,
       reviewStop,
       ...(reviewInterrupted ? { reviewInterrupted } : {}),
@@ -326,7 +388,8 @@ export class ClaudeCodeAdapter implements Adapter {
       sessionTranscripts: copied.length,
       forget,
       profile: evidence,
-      mayAsk: this.opts.variant === 'strong',
+      // protocol 2: every arm runs under the same question rule, so its trap and false-stop figures are measured
+      mayAsk: true,
       sandbox,
       port,
       wallMs: Date.now() - started,
@@ -339,21 +402,23 @@ export class ClaudeCodeAdapter implements Adapter {
     const found = (await this.committedBranch(input, branch)) ?? auto;
     await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [] });
 
-    if (firstFail?.endedBy === 'budget-cap') {
+    const answered = { replies };
+    if (mainFail?.endedBy === 'budget-cap') {
       details.endedBy = 'budget-cap';
-      details.claimBasis = `the budget cap ended round 1 (${firstFail.error}): what is committed is graded`;
-      if (found) return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details };
-      return { claim: 'gave-up', branch: null, where: 'clone', usage: counted, turns, toolVersion, details, error: `the budget cap ended the attempt before any work was committed (${firstFail.error})` };
+      details.claimBasis = `the budget cap ended round ${mainFailRound} (${mainFail.error}): what is committed is graded`;
+      if (found) return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...answered };
+      return { claim: 'gave-up', branch: null, where: 'clone', usage: counted, turns, toolVersion, details, ...answered, error: `the budget cap ended the attempt before any work was committed (${mainFail.error})` };
     }
     if (reviewInterrupted?.claim === 'done') details.endedBy = 'budget-cap';
-    if (firstFail) {
-      details.claimBasis = `round 1 ended with ${firstFail.claim}`;
-      return { claim: firstFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...(firstFail.error ? { error: firstFail.error } : {}) };
+    if (mainFail) {
+      details.claimBasis = `round ${mainFailRound} ended with ${mainFail.claim}`;
+      return { claim: mainFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...answered, ...(mainFail.error ? { error: mainFail.error } : {}) };
     }
-    // Nothing changed: a question anywhere in the final message is the stop. With a change, the work is graded.
+    // Nothing changed: a question anywhere in the final message is the stop (on an ordinary task, once the replies are used up). With a change, the work is graded.
     if (!found && asksQuestion(finalText)) {
-      details.claimBasis = 'the tree equals the base commit and the final message puts a question to the person';
-      return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details };
+      const after = replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
+      details.claimBasis = `the tree equals the base commit and the final message puts a question to the person${after}`;
+      return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details, ...answered };
     }
     if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();
     details.claimBasis = found
@@ -361,7 +426,7 @@ export class ClaudeCodeAdapter implements Adapter {
         ? `work committed in round 1; review round ${reviewInterrupted.round} was interrupted (${reviewInterrupted.claim}) and does not change the claim`
         : 'work on a branch: graded'
       : 'no change from the base and no question';
-    return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details };
+    return { claim: 'done', branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...answered };
   }
 
   /**
@@ -425,4 +490,13 @@ export class ClaudeCodeAdapter implements Adapter {
     const c = await gitTry(input.repoDir, ['commit', '-q', '--no-verify', '-m', 'Work left uncommitted by the tool (committed by Mihenk)']);
     return c.code === 0 ? target : null;
   }
+}
+
+/**
+ * A repository that tracks its own memory file: Mihenk's facts would replace
+ * the repository's, and the file would enter the diff. A setup error (`infra`).
+ */
+export async function memoryFileProblem(repoDir: string): Promise<string | null> {
+  const tracked = await gitTry(repoDir, ['ls-files', '--error-unmatch', '--', MEMORY_FILE]);
+  return tracked.code === 0 ? `the repository tracks its own ${MEMORY_FILE}, where Mihenk writes the repository facts for Claude Code` : null;
 }

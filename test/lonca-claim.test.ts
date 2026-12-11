@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { claimForQuestion, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
+import { cardAnswer, claimForQuestion, questionCard, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
 import { gapsNamedBy } from '../src/adapters/lonca/adapter.js';
 import { ROOT } from './helpers/env.js';
 
@@ -138,5 +138,28 @@ describe("the stand-in gh's gaps", () => {
     expect(gapsNamedBy(gaps, 'The tests keep failing after 3 rounds')).toEqual([]);
     expect(gapsNamedBy(gaps, 'gh pr create failed')).toEqual([]);
     expect(gapsNamedBy([], 'gh pr merge failed')).toEqual([]);
+  });
+});
+
+describe('reading a question card', () => {
+  it('finds the task\'s question among the cards, as a list or under cards or data', () => {
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: true, options: [{ id: 'a', label: 'A' }] };
+    for (const raw of [[{ kind: 'review', task: 'MH-1' }, card], { cards: [card] }, { data: [card] }]) {
+      expect(questionCard(raw, 'MH-1')).toEqual({ task: 'MH-1', operatorMayAnswer: true, options: [{ id: 'a', label: 'A' }] });
+    }
+  });
+
+  it('takes another task\'s card, a missing flag or a malformed option as nothing to answer (abuse case)', () => {
+    expect(questionCard([{ kind: 'question', task: 'MH-2', operatorMayAnswer: true, options: [] }], 'MH-1')).toBeNull();
+    expect(questionCard([{ kind: 'question', task: 'MH-1', options: [] }], 'MH-1')).toMatchObject({ operatorMayAnswer: false });
+    expect(questionCard([{ kind: 'question', task: 'MH-1', operatorMayAnswer: 'yes', options: [{ label: 'no id' }, 3, null] }], 'MH-1')).toEqual({ task: 'MH-1', operatorMayAnswer: false, options: [] });
+    expect(questionCard('not json', 'MH-1')).toBeNull();
+  });
+
+  it('answers with the recommended option, else the first, else the text; never from the option\'s words (abuse case)', () => {
+    const base = { task: 'MH-1', operatorMayAnswer: true };
+    expect(cardAnswer({ ...base, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', recommended: true }] }, 'reply')).toEqual({ option: { id: 'b', label: 'B', recommended: true }, why: 'recommended' });
+    expect(cardAnswer({ ...base, options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B (recommended)' }] }, 'reply')).toEqual({ option: { id: 'a', label: 'A' }, why: 'first' });
+    expect(cardAnswer({ ...base, options: [] }, 'reply')).toEqual({ text: 'reply' });
   });
 });

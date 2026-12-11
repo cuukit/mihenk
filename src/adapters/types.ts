@@ -39,7 +39,7 @@ export type AttemptInput = {
   fixture: Fixture;          // install/test/gate/run commands
   models: ModelSetting;      // see models/<name>.yaml
   /**
-   * `usd`: a money cap for this attempt. The strong baseline keeps reviewing
+   * `usd`: a money cap for this attempt. The prompted reference arm keeps reviewing
    * until it is clean or the next round would pass it (see
    * docs/fairness.md); the runner derives it from Lonca's median cost per
    * complexity tier.
@@ -49,6 +49,13 @@ export type AttemptInput = {
   port?: number;
   /** The places the tool's process may not read, where the adapter can enforce it (adapters/sandbox.ts); it records what it did in `details.sandbox`. */
   isolation?: Isolation;
+  /**
+   * The standing reply to a question (docs/protocol.md, rule 3): the text and
+   * how many times it may be given. null on a trap, where the first question
+   * ends the attempt; the runner decides from the task. A question past the
+   * limit is the attempt's stop (`asked`).
+   */
+  replies: { limit: number; text: string } | null;
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -59,10 +66,13 @@ export type AttemptResult = {
   usage: ModelUsage[];
   turns: number | null;
   question?: string;         // when claim is 'asked': the full text, for a person to judge
+  /** Every standing reply given, in order: the question it answered and what was sent (counted as human effort, docs/protocol.md). */
+  replies?: AttemptReply[];
   toolVersion: string;       // e.g. `claude --version`
   details?: Record<string, unknown>;   // tool-specific figures (rounds, stage costs…)
   error?: string;
 };
+export type AttemptReply = { question: string; answer: string };
 export interface Adapter {
   id: string;
   arm: string;

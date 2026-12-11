@@ -2,7 +2,7 @@
 // A stand-in for the `claude` CLI in tests: it speaks the headless
 // stream-json protocol and does what FAKE_CLAUDE_MODE says. No model is called.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
@@ -19,7 +19,9 @@ const model = arg('--model');
 const prompt = readFileSync(0, 'utf8');
 const mode = process.env.FAKE_CLAUDE_MODE ?? 'commit';
 const log = process.env.FAKE_CLAUDE_LOG;
-if (log) appendFileSync(log, JSON.stringify({ args, prompt }) + '\n');
+// the memory file as Claude Code would load it from the working directory
+const memory = existsSync('CLAUDE.local.md') ? readFileSync('CLAUDE.local.md', 'utf8') : null;
+if (log) appendFileSync(log, JSON.stringify({ args, prompt, memory }) + '\n');
 
 const emit = (o) => process.stdout.write(JSON.stringify({ ...o, session_id: session }) + '\n');
 const configDir = process.env.CLAUDE_CONFIG_DIR;
@@ -84,6 +86,8 @@ emit({ type: 'assistant', message });
 transcript({ type: 'assistant', message });
 
 const review = args.includes('--resume');
+// the standing reply, as the adapter sends it on a resumed call
+const replied = review && prompt.startsWith('I have nothing to add to the issue as written.');
 const commit = () => {
   const branch = /`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake';
   git('switch', '-q', '-c', branch);
@@ -142,6 +146,13 @@ if (mode === 'peek') {
 } else if (mode === 'code-question') {
   // a question mark only in code and in a quoted rule: not a question to the person
   result('I made no changes.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
+} else if (mode === 'ask-then-commit') {
+  // asks first; the standing reply makes it do the work; a review round then finds it clean
+  if (replied) {
+    commit();
+    result('Went with the recommendation and committed.');
+  } else if (review) result('Checked every criterion.\nREVIEW: CLEAN');
+  else result('I read the code.\n\nShould the discount apply per line or per cart? I recommend per cart.');
 } else if (mode === 'question') {
   result('I read the code.\n\nWhich currencies should be supported, and where do the rates come from?');
 } else if (mode === 'dirty') {

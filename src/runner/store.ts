@@ -7,7 +7,7 @@ export function runDir(runsDir: string, id: string): string {
   return path.join(runsDir, id);
 }
 
-/** runs/<id>/attempts/<task>/<arm>/<n>; an arm such as claude-code/naive nests. */
+/** runs/<id>/attempts/<task>/<arm>/<n>; an arm such as claude-code/prompted nests. */
 export function attemptDir(dir: string, a: PlannedAttempt): string {
   return path.join(dir, 'attempts', a.task, ...a.arm.split('/'), String(a.n));
 }

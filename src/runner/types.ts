@@ -1,4 +1,4 @@
-import type { Claim, ModelUsage } from '../adapters/types.js';
+import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
 import type { Outcome } from '../grader/outcome.js';
 import type { ModelSetting } from '../models/settings.js';
 import type { Area, Complexity, Kind, TaskSet, Track } from '../tasks/types.js';
@@ -83,6 +83,10 @@ export type Provenance = {
   infraRule: string | null;
   /** `INFRA_RULE_VERSION` when the run started: which failures count as infra. Absent in runs stored before it was recorded. */
   infraRuleVersion?: number;
+  /** The protocol the run was made under (runner/protocol.ts, docs/protocol.md). Absent: protocol 1. */
+  protocol?: number;
+  /** A hash of what the protocol freezes besides the prompts: the standing reply, its limit and the repository facts' format. */
+  protocolHash?: string;
 };
 
 /**
@@ -179,6 +183,8 @@ export type AttemptRecord = {
   claim: Claim | null;
   error?: string;
   question?: string;
+  /** The standing replies the tool was given (docs/protocol.md); absent: none, or a run made before protocol 2. */
+  replies?: AttemptReply[];
   branch: string | null;
   where: 'remote' | 'clone' | null;
   usage: ModelUsage[];

@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { makeAdapters } from './adapters/registry.js';
+import { armProblem, makeAdapters } from './adapters/registry.js';
 import { historyFigures } from './figures/history.js';
 import { compareRuns, declaredMargin, runFigures } from './figures/index.js';
 import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
@@ -12,7 +12,7 @@ import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
 import { parseMatchBudget } from './runner/budget.js';
-import { mihenkBuild, runBenchmark } from './runner/run.js';
+import { assertResumable, mihenkBuild, runBenchmark } from './runner/run.js';
 import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
 import { TIERS, type Tier } from './runner/types.js';
 import { TaskFormatError } from './tasks/check.js';
@@ -43,16 +43,18 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>]] [--offline]
-             --match-budget caps the arms that honour a cap (claude-code/strong) at <arm>'s median cost
+             arms: lonca, claude-code (the headline baseline), claude-code/prompted (a reference, never public)
+             --match-budget caps the arms that honour a cap (claude-code/prompted) at <arm>'s median cost
              per complexity tier (default lonca) in an earlier run
   mihenk run --resume <id> [--tasks <root>] [--runs <dir>] [--retry-infra] [--force-resume]
              --retry-infra re-runs infra attempts (at most 3 retries each, in all); --force-resume
-             goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed
+             goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed;
+             a run of an earlier protocol is never resumed
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
   mihenk report <run> --html [--out file] [--history <runs-dir>]
                                                     one self-contained HTML page (stdout without --out)
   mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--force] [--json | --html [--out file]]   δ is the one runB declared
-             refused when the runs differ in Mihenk build, prompts, prices, infra rule or sealed
+             refused when the runs differ in protocol, Mihenk build, prompts, prices, infra rule or sealed
              state; --force compares them anyway, flagged and without a verdict
   mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
   mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
@@ -248,6 +250,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const view = paint.level !== 'none' && process.stdout.isTTY ? new LiveView(paint, process.stdout, named) : new PlainView(paint, process.stdout);
       if (v.resume) {
         const { dir, meta } = await loadRun(runsDir, v.resume);
+        assertResumable(meta);
         const repo = await loadTaskRepo(v.tasks, { only: Object.keys(meta.taskset.tasks) });
         await prefetch(repo, !!v.offline, paint);
         const setting = await loadModelSetting(meta.models.name);
@@ -273,6 +276,11 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const tier = need(v.tier, '--tier integrity|pilot|full') as Tier;
       if (!TIERS.includes(tier)) throw new UsageError(`--tier must be one of ${TIERS.join(', ')}`);
       const arms = need(v.arm, '--arm').split(',').map((s) => s.trim()).filter(Boolean);
+      // before any work: an old protocol-1 name or an unknown one is refused with the names that run
+      for (const arm of arms) {
+        const problem = armProblem(arm);
+        if (problem) throw new UsageError(problem);
+      }
       const modelsName = need(v.models, '--models <name>');
       const sets = (v.set ?? []).flatMap((s) => s.split(',')) as TaskSet[];
       for (const s of sets) if (!SETS.includes(s)) throw new UsageError(`--set must be one of ${SETS.join(', ')}`);

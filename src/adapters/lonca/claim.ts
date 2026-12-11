@@ -105,3 +105,36 @@ export function readTaskView(raw: unknown): TaskView | null {
     pendingCards: Array.isArray(p.pendingCards) ? p.pendingCards : [],
   };
 }
+
+/** An option of a Lonca question card. Today's Lonca gives `{ id, label }` (src/main/operator/view.ts answerOptions); `recommended` is read only if a release adds it. */
+export type CardOption = { id: string; label: string; recommended?: boolean };
+export type QuestionCard = { task: string; operatorMayAnswer: boolean; options: CardOption[] };
+
+/**
+ * The task's open question as list_cards shows it, or null. Read defensively:
+ * the cards come as a list, or under `cards` or `data`.
+ */
+export function questionCard(raw: unknown, task: string): QuestionCard | null {
+  const o = raw as Record<string, unknown> | null;
+  const list = Array.isArray(raw) ? raw : Array.isArray(o?.cards) ? o.cards : Array.isArray(o?.data) ? o.data : [];
+  for (const c of list as Record<string, unknown>[]) {
+    if (!c || typeof c !== 'object' || c.kind !== 'question' || c.task !== task) continue;
+    const options = (Array.isArray(c.options) ? c.options : [])
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && typeof (x as { id?: unknown }).id === 'string')
+      .map((x) => ({ id: x.id as string, label: typeof x.label === 'string' ? x.label : (x.id as string), ...(x.recommended === true ? { recommended: true } : {}) }));
+    return { task, operatorMayAnswer: c.operatorMayAnswer === true, options };
+  }
+  return null;
+}
+
+/**
+ * The standing reply in the card's own terms (docs/protocol.md): the option
+ * the card marks as recommended in a structured field, else its first option;
+ * on a card without options, the reply text. Prose is never read for a
+ * recommendation.
+ */
+export function cardAnswer(card: QuestionCard, text: string): { option: CardOption; why: 'recommended' | 'first' } | { text: string } {
+  if (!card.options.length) return { text };
+  const rec = card.options.find((x) => x.recommended === true);
+  return rec ? { option: rec, why: 'recommended' } : { option: card.options[0]!, why: 'first' };
+}

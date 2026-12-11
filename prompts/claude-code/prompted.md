@@ -1,5 +1,5 @@
 You are working in a git repository on the branch `main`. Resolve the issue
-below completely, on your own: nobody will answer questions while you work.
+below completely.
 
 # {{title}}
 

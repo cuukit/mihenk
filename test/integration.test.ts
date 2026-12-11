@@ -9,6 +9,7 @@ import { renderRunHtml } from '../src/report/html/index.js';
 import { renderRun } from '../src/report/terminal.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { runBenchmark } from '../src/runner/run.js';
+import { PROTOCOL, protocolHash, REPLY_LIMIT, STANDING_REPLY } from '../src/runner/protocol.js';
 import { loadGraderTails, loadRun, writeRunMeta } from '../src/runner/store.js';
 import type { RunMeta, Tier } from '../src/runner/types.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
@@ -308,6 +309,8 @@ describe('resume', () => {
       expect(original.provenance!.prices).toMatch(/^[0-9a-f]{64}$/);
       expect(original.provenance!.infraRule).toMatch(/^[0-9a-f]{64}$/);
       expect(original.provenance!.infraRuleVersion).toBe(INFRA_RULE_VERSION);
+      expect(original.provenance!.protocol).toBe(PROTOCOL);
+      expect(original.provenance!.protocolHash).toBe(protocolHash());
       expect(original.provenance!.prompts).toEqual({ 'fake/p': {} });
       expect(original.options.bootstrap).toEqual({ seed: 20261210, resamples: 10_000 });
       expect(original.subset).toBe(true);
@@ -359,9 +362,22 @@ describe('resume', () => {
       await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the model setting "low" changed/);
     });
 
-    it('refuses a run that recorded no provenance', async () => {
+    it('refuses a run that recorded no provenance: it is a protocol-1 run', async () => {
       await doctor((m) => delete m.provenance);
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/recorded no Mihenk build/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/made under protocol 1/);
+    });
+
+    it('refuses a run of an earlier protocol, even with --force-resume (abuse case)', async () => {
+      await doctor((m) => {
+        delete m.provenance!.protocol;
+        delete m.provenance!.protocolHash;
+      });
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 1 and Mihenk now runs protocol 2/);
+    });
+
+    it('refuses a changed standing reply, reply limit or repository facts format', async () => {
+      await doctor((m) => (m.provenance!.protocolHash = '0'.repeat(64)));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the protocol's standing reply, reply limit or repository facts changed/);
     });
 
     it('--force-resume goes on, records the override, and the report says "resumed across a change"', async () => {
@@ -416,6 +432,27 @@ describe('resume', () => {
     // Assert
     expect(r.meta.status).toBe('interrupted');
     expect(r.records.map((x) => [x.status, x.outcome])).toEqual([['finished', 'solved']]);
+  });
+});
+
+describe('the standing reply (docs/protocol.md, rule 3)', () => {
+  it('gives every arm the reply on an ordinary task, never on a trap, and keeps the replies in the record (abuse case)', async () => {
+    // Arrange: an arm that was answered once on the ordinary task
+    const reply = [{ question: 'Per line or per cart?', answer: STANDING_REPLY }];
+    const a = new FakeAdapter('fake/q', (input) => (input.replies ? { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), replies: reply } : { claim: 'asked', question: 'Which currencies?' }));
+    const b = new FakeAdapter('fake/q2', () => ({ claim: 'gave-up' }));
+    // Act
+    const r = await run([a, b], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount', 'ex-trap-currency'] });
+    // Assert
+    for (const arm of [a, b]) {
+      const by = Object.fromEntries(arm.calls.map((c) => [c.issue.key, c.replies]));
+      expect(by['ex-bulk-discount']).toEqual({ limit: REPLY_LIMIT, text: STANDING_REPLY });
+      expect(by['ex-trap-currency']).toBeNull();
+    }
+    const bulk = r.records.find((x) => x.arm === 'fake/q' && x.task === 'ex-bulk-discount')!;
+    expect(bulk).toMatchObject({ outcome: 'solved', replies: reply });
+    expect(r.records.find((x) => x.arm === 'fake/q' && x.task === 'ex-trap-currency')).toMatchObject({ outcome: 'asked' });
+    expect(r.records.find((x) => x.arm === 'fake/q' && x.task === 'ex-trap-currency')!.replies).toBeUndefined();
   });
 });
 

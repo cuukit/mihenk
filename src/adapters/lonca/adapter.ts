@@ -14,10 +14,10 @@ import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
 import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
-import type { Adapter, AttemptInput, AttemptResult, Claim, ModelUsage } from '../types.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { toolEnv } from '../env.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
-import { readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
+import { cardAnswer, questionCard, readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
 import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
 import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
@@ -38,6 +38,8 @@ export type LoncaOptions = {
   app?: string;
   /** How often the money cap is checked while Lonca works; default a minute. */
   budgetCheckMs?: number;
+  /** How long a stop must hold before it counts (the leads may take it up first); default 60 s with the leads, 5 s without. For tests. */
+  settleMs?: number;
   /** Stand-ins for the app and its channels, for tests of what follows a launch: never set in a run. */
   harness?: Partial<LoncaHarness>;
 };
@@ -397,6 +399,8 @@ export class LoncaAdapter implements Adapter {
     let lastView: TaskView | null = null;
     const stages: { at: number; stage: string | null; status: string | null; round: number | null }[] = [];
     let op: Operator | null = null;
+    const replies: AttemptReply[] = [];
+    const replyLog: Record<string, unknown>[] = [];
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
 
@@ -435,7 +439,7 @@ export class LoncaAdapter implements Adapter {
       if (handed.isError) throw new LoncaHarnessError(`hand_off refused: ${handed.text.slice(0, 1000)}`);
       handedOff = true;
 
-      const settleMs = leads ? 60_000 : 5_000;
+      const settleMs = this.opts.settleMs ?? (leads ? 60_000 : 5_000);
       let stopSeen: { key: string; since: number } | null = null;
       let verdict: Verdict = { kind: 'running' };
       let lastBudgetCheck = Date.now();
@@ -483,6 +487,16 @@ export class LoncaAdapter implements Adapter {
           const key = `${view.stage}|${view.status}|${verdict.questionKind}|${view.question?.text ?? ''}`;
           if (!stopSeen || stopSeen.key !== key || fresh.length > 0) stopSeen = { key, since: Date.now() };
           if (Date.now() - stopSeen.since >= settleMs) {
+            // A question on an ordinary task gets the standing reply through the card, where Lonca lets an assistant answer it (docs/protocol.md, rule 3).
+            if (verdict.claim === 'asked' && input.replies) {
+              const r = await this.reply(op, input.replies, replies, verdict.question ?? '', verdict.questionKind, followLog);
+              replyLog.push(r.log);
+              if (r.replied) {
+                stopSeen = null;
+                continue;
+              }
+              details.replyStop = r.why;
+            }
             claim = verdict.claim;
             question = verdict.question;
             error = verdict.error;
@@ -540,6 +554,8 @@ export class LoncaAdapter implements Adapter {
       details.stop = stop;
     }
 
+    details.replies = replies.length;
+    if (replyLog.length) details.replyLog = replyLog;
     const finished = await this.finish(input, L, profile, roots, orchestratorDir, details);
     details.stages = stages;
     details.lastView = lastView;
@@ -559,6 +575,7 @@ export class LoncaAdapter implements Adapter {
       turns: finished.turns,
       toolVersion,
       details,
+      replies,
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
     if (budgetCapped) {
@@ -568,6 +585,41 @@ export class LoncaAdapter implements Adapter {
       return { ...base, claim: 'gave-up', error: `the budget cap ended the attempt (${budgetCapped}) before any work was committed` };
     }
     return { ...base, claim, ...(error ? { error } : {}) };
+  }
+
+  /**
+   * One standing reply on the task's open question: list_cards, then
+   * answer_card with the card's recommended option (else its first), or the
+   * reply text on a card without options. A card Lonca does not let an
+   * assistant answer stays the person's: the stop stays `asked`, and why is
+   * recorded.
+   */
+  private async reply(
+    op: Operator,
+    rule: NonNullable<AttemptInput['replies']>,
+    replies: AttemptReply[],
+    question: string,
+    questionKind: string | null,
+    followLog: (kind: string, data: unknown) => Promise<void>,
+  ): Promise<{ replied: boolean; why: string; log: Record<string, unknown> }> {
+    const log: Record<string, unknown> = { question, questionKind };
+    const no = (why: string, extra: Record<string, unknown> = {}) => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
+    if (replies.length >= rule.limit) return no(`the reply limit (${rule.limit}) was reached`);
+    const cards = await op.call('list_cards', {});
+    await followLog('cards', cards.data);
+    if (cards.isError) return no(`list_cards failed: ${cards.text.slice(0, 300)}`);
+    const card = questionCard(cards.data, STORY_KEY);
+    if (!card) return no('list_cards shows no open question for the task');
+    if (!card.operatorMayAnswer) return no(`Lonca keeps this question (${questionKind ?? 'unknown kind'}) for the person: list_cards says operatorMayAnswer is false`);
+    const choice = cardAnswer(card, rule.text);
+    const sent = 'option' in choice ? { option: choice.option.id } : { text: choice.text };
+    const answer = await op.call('answer_card', { task: STORY_KEY, ...sent });
+    await followLog('answer_card', answer);
+    const what = 'option' in choice ? { option: choice.option, chosen: choice.why } : { text: choice.text };
+    if (answer.isError) return no(`answer_card refused: ${answer.text.slice(0, 300)}`, what);
+    if ((answer.data as { answered?: unknown } | null)?.answered !== true) return no(`answer_card did not answer: ${answer.text.slice(0, 300)}`, what);
+    replies.push({ question, answer: 'option' in choice ? `option ${choice.option.id}: ${choice.option.label}` : choice.text });
+    return { replied: true, why: '', log: { ...log, ...what, answered: true } };
   }
 
   /** What the transcripts say this attempt has cost so far, by the final cost's price rules. */

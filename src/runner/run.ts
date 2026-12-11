@@ -26,6 +26,7 @@ import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { capsOf, matchBudget } from './budget.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
+import { PROTOCOL, protocolHash, protocolOf, repliesFor } from './protocol.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
 import type { AttemptRecord, MihenkBuild, PlannedAttempt, Provenance, RunMeta, TaskMeta, TaskSource, Tier } from './types.js';
 
@@ -97,7 +98,7 @@ function stable(v: unknown): unknown {
 
 /**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the
- * tool is the arm's first segment (claude-code/strong reads prompts/claude-code/).
+ * tool is the arm's first segment (claude-code and claude-code/prompted read prompts/claude-code/).
  */
 export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts')): Promise<Record<string, Record<string, string>>> {
   const out: Record<string, Record<string, string>> = {};
@@ -119,6 +120,8 @@ export async function provenance(arms: string[], prices: PriceTable): Promise<Pr
     prices: sha256(JSON.stringify(stable(prices))),
     infraRule: exists(rule) ? sha256(await readFile(rule)) : null,
     infraRuleVersion: INFRA_RULE_VERSION,
+    protocol: PROTOCOL,
+    protocolHash: protocolHash(),
   };
 }
 
@@ -167,6 +170,8 @@ export function resumeDifferences(meta: RunMeta, now: { fingerprint: string; set
       }
     }
     if (was.prices !== now.provenance.prices) out.push('the price table changed');
+    if (protocolOf(meta) !== (now.provenance.protocol ?? 1)) out.push(`the protocol changed (${protocolOf(meta)} → ${now.provenance.protocol ?? 1})`);
+    else if (was.protocolHash !== now.provenance.protocolHash) out.push("the protocol's standing reply, reply limit or repository facts changed");
     // the rule decides which failures are infra; two versions in one run would count them two ways
     if (was.infraRuleVersion !== now.provenance.infraRuleVersion) {
       out.push(`the infra rule changed (version ${was.infraRuleVersion ?? 'not recorded'} → ${now.provenance.infraRuleVersion ?? 'not recorded'})`);
@@ -329,6 +334,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       models: ctx.setting,
       budget: t.budget,
       ...(t.port !== undefined ? { port: t.port } : {}),
+      replies: repliesFor(task.spec),
       // every attempt's and grader's folder is below the run's parent; the attempt's own are allowed again by the adapter
       isolation: {
         denyRead: [
@@ -438,6 +444,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     claim: result?.claim ?? null,
     ...(result?.error ? { error: result.error } : t.adapterThrew ? { error: t.adapterThrew } : {}),
     ...(result?.question ? { question: result.question } : {}),
+    ...(result?.replies?.length ? { replies: result.replies } : {}),
     branch: t.branch,
     where: result?.where ?? null,
     usage,
@@ -597,6 +604,14 @@ export class ResumeRefused extends Error {
   }
 }
 
+/** A run made under an earlier protocol is refused for `--resume`, whatever `--force-resume` says. */
+export function assertResumable(meta: RunMeta): void {
+  const p = protocolOf(meta);
+  if (p !== PROTOCOL) {
+    throw new ResumeRefused(`refused to resume ${meta.id}: it was made under protocol ${p} and Mihenk now runs protocol ${PROTOCOL} (docs/protocol.md); start a new run instead`);
+  }
+}
+
 export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: RunMeta; records: AttemptRecord[] }> {
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
@@ -613,6 +628,8 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     } catch (e) {
       throw new ResumeRefused(`refused to resume: ${path.join(dir, 'run.json')} cannot be read (${(e as Error).message})`);
     }
+    // a run of an earlier protocol has arms and rules that no longer run: it is never resumed, forced or not
+    assertResumable(meta);
     // versions are read again: a tool updated between the start and the resume would mix two measurements
     const diffs = resumeDifferences(meta, {
       fingerprint: o.repo.fingerprint,

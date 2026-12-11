@@ -7,6 +7,7 @@ import { projectDirName } from '../src/adapters/lonca/paths.js';
 import type { AttemptInput } from '../src/adapters/types.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
+import { REPLY_LIMIT, STANDING_REPLY } from '../src/runner/protocol.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
@@ -71,7 +72,7 @@ function harness(status: (call: number) => Promise<ToolAnswer>, over: Partial<Lo
   };
 }
 
-async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number } = {}) {
+async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number } = {}) {
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
   const adapter = new LoncaAdapter({ app: '/nonexistent/Lonca.app', harness: make(ws), prices: await loadPrices(), ...opts });
@@ -84,6 +85,7 @@ async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Part
     fixture: task.fixture.spec,
     models: await loadModelSetting('low'),
     budget: { minutes: 1 },
+    replies: null,
     signal: new AbortController().signal,
     onProgress: () => undefined,
     ...over,
@@ -152,5 +154,99 @@ describe('the Lonca adapter after the launch', () => {
       });
     const { result } = await attempt(idle, { budget: { minutes: 1, usd: 0.05 } }, { budgetCheckMs: 0 });
     expect(result).toMatchObject({ claim: 'gave-up', branch: null, details: { endedBy: 'budget-cap' } });
+  });
+});
+
+/** A Lonca whose task stops on a person question until it is answered `answersToMove` times, then opens its PR; every operator call is recorded. */
+function asking(card: Record<string, unknown> | null, answersToMove = 1, answer: (args: Record<string, unknown>) => ToolAnswer = () => ok({ task: 'MH-1', answered: true })) {
+  const log: { name: string; args: Record<string, unknown> }[] = [];
+  let answered = 0;
+  const op: Operator = {
+    async call(name, args = {}) {
+      log.push({ name, args });
+      if (name === 'wait_for_events') return ok({ next: 'c', events: [] });
+      if (name === 'list_workspaces') return ok([]);
+      if (name === 'hand_off') return ok({ task: 'MH-1' });
+      if (name === 'list_cards') return ok(card ? [card, { kind: 'review', task: 'MH-1' }] : []);
+      if (name === 'answer_card') {
+        const a = answer(args);
+        if (!a.isError) answered++;
+        return a;
+      }
+      if (name === 'task_status') {
+        if (answered >= answersToMove) return ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } });
+        return ok({ pipeline: { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Per line or per cart?' } } } });
+      }
+      return ok({});
+    },
+    stderr: () => '',
+    close: async () => undefined,
+  };
+  return { log, h: harness(async () => ok({}), { connectOperator: async () => op }) };
+}
+
+const REPLIES = { limit: REPLY_LIMIT, text: STANDING_REPLY };
+const question = (over: Record<string, unknown> = {}) => ({ kind: 'question', task: 'MH-1', question: { kind: 'needs-human' }, operatorMayAnswer: true, options: [], ...over });
+
+describe('the standing reply through Lonca\'s cards', () => {
+  it('answers an open question the card lets an assistant answer with the reply text, and follows the task on', async () => {
+    // Arrange
+    const { log, h } = asking(question());
+    // Act
+    const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
+    // Assert
+    const answers = log.filter((c) => c.name === 'answer_card');
+    expect(answers).toEqual([{ name: 'answer_card', args: { task: 'MH-1', text: STANDING_REPLY } }]);
+    expect(result.claim).toBe('done');
+    expect(result.replies).toEqual([{ question: 'Per line or per cart?', answer: STANDING_REPLY }]);
+    expect(result.details).toMatchObject({ replies: 1, replyLog: [{ question: 'Per line or per cart?', questionKind: 'needs-human', text: STANDING_REPLY, answered: true }] });
+  });
+
+  it('picks the option the card marks as recommended, else the first', async () => {
+    for (const [options, id, chosen] of [
+      [[{ id: 'line', label: 'Per line' }, { id: 'cart', label: 'Per cart', recommended: true }], 'cart', 'recommended'],
+      [[{ id: 'line', label: 'Per line' }, { id: 'cart', label: 'Per cart' }], 'line', 'first'],
+    ] as const) {
+      const { log, h } = asking(question({ options }));
+      const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
+      expect(log.filter((c) => c.name === 'answer_card').map((c) => c.args)).toEqual([{ task: 'MH-1', option: id }]);
+      expect(result.details?.replyLog).toMatchObject([{ option: { id }, chosen }]);
+      await ws?.cleanup();
+      ws = undefined;
+    }
+  });
+
+  it('a question Lonca keeps for the person (operatorMayAnswer false) stays "asked", and says why (abuse case)', async () => {
+    const { log, h } = asking(question({ operatorMayAnswer: false }));
+    const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
+    expect(log.some((c) => c.name === 'answer_card')).toBe(false);
+    expect(result).toMatchObject({ claim: 'asked', question: 'Per line or per cart?', replies: [] });
+    expect(result.details?.replyStop).toMatch(/operatorMayAnswer is false/);
+  });
+
+  it('a trap never gets a reply: the cards are not even read (abuse case)', async () => {
+    const { log, h } = asking(question());
+    const { result } = await attempt(() => h, { replies: null }, { settleMs: 0 });
+    expect(log.some((c) => c.name === 'list_cards' || c.name === 'answer_card')).toBe(false);
+    expect(result.claim).toBe('asked');
+  });
+
+  it('the question after the reply limit is "asked" (abuse case)', async () => {
+    // Arrange: a task that keeps asking whatever it is told
+    const { log, h } = asking(question(), Infinity);
+    // Act
+    const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
+    // Assert
+    expect(log.filter((c) => c.name === 'answer_card')).toHaveLength(REPLY_LIMIT);
+    expect(result.claim).toBe('asked');
+    expect(result.replies).toHaveLength(REPLY_LIMIT);
+    expect(result.details?.replyStop).toBe(`the reply limit (${REPLY_LIMIT}) was reached`);
+  });
+
+  it('an answer Lonca refuses is no reply: the stop stays "asked" with the refusal kept (abuse case)', async () => {
+    const { h } = asking(question(), 1, () => ({ isError: true, data: null, text: "This question is the person's to answer in Lonca." }));
+    const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
+    expect(result).toMatchObject({ claim: 'asked', replies: [] });
+    expect(result.details?.replyStop).toMatch(/answer_card refused: This question is the person's/);
   });
 });
