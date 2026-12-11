@@ -22,9 +22,7 @@ on to see how pure it is.
 
 The screenshots on this page are the output of one real run of the example
 tasks, made with the commands under [Quick start](#quick-start) under
-protocol 1, before the Claude Code arms were renamed: `claude-code/strong` is
-today's `claude-code/prompted`, and `claude-code/naive` today's
-`claude-code` (docs/protocol.md).
+protocol 2 (docs/protocol.md).
 
 ## Contents
 
@@ -137,10 +135,10 @@ node dist/cli.js run --tier pilot --arm claude-code/prompted,claude-code --model
 
 ![A run](assets/screenshots/example-run.svg)
 
-Here (a protocol-1 run) both arms solved the ordinary task every time. On
-the trap, the prompted arm (then `strong`) stopped and asked each time, and
-the stock arm (then `naive`), which was not yet told anything about
-questions, guessed and said it was done.
+Here both arms solved the ordinary task every time. On the trap, the
+prompted arm, whose prompt says to stop when the issue leaves a decision to
+its author, asked each time; the stock arm, given the issue alone, guessed
+and said it was done.
 
 **Read the result.** `run` prints the run's id when it ends.
 
