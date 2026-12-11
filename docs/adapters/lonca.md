@@ -49,7 +49,9 @@ login-shell wrapper.
    as a stdio MCP server.
 5. **Hand-off and follow.** `hand_off {issueKey: MH-1, queryLabel: Open, source: local}`,
    then `wait_for_events` (long poll, 20 s) and `task_status` in a loop.
-   Each stage or round change goes to `onProgress`. Nobody answers a card.
+   Each stage or round change goes to `onProgress`. A question on an
+   ordinary task gets the protocol's standing reply where the card allows
+   it (below, "The standing reply"); nothing else is answered.
 6. **Cleanup, always** (done, stopped, timeout, abort, a harness failure):
    the app is stopped (below), its tmux server killed, every process below
    either waited for (up to 20 s: a Claude Code session writes its profile
@@ -68,7 +70,7 @@ login-shell wrapper.
 | `workspaces[0]` | id `mihenk`, local prefix `MH` |
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
 | `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below); each may take the fixture's `timeout_minutes`, at least 15 |
-| `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the strong baseline gets: some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
+| `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
 | `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
 | `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
@@ -162,6 +164,30 @@ A stop counts only while the question waits for the person: `consulting`
 new event before it is final (5 s with the leads off), since the leads may
 still take it up.
 
+**The standing reply** (docs/protocol.md). When a stop that holds maps to
+`asked` and the task is not a trap (`AttemptInput.replies` is set), the
+adapter reads `list_cards {}` and finds the task's `question` card:
+
+- no card, or `operatorMayAnswer: false`: the stop stays `asked`, and
+  `details.replyStop` says why. In Lonca 12.5.7 an outside assistant may
+  answer only a `needs-human` question that is not the person's own, or a
+  `timeout`/`retries` one, while the task is awaiting or looped
+  (`orchestrator/core/operatorAnswer.ts`); a `stage-agent-input` question
+  or a variable pause is the person's.
+- with `options`: `answer_card {task, option}` with the option marked
+  `recommended: true`, else the first. Lonca 12.5.7 marks none: an option is
+  `{ id, label }` (`answerOptions` in `operator/view.ts`, from
+  `QuestionChoice` in `shared/pipeline.ts`), so the first is sent. An
+  option's label is never read for "recommended".
+- with no options: `answer_card {task, text}` with the reply text.
+
+The client acts without asking, so the answer is taken at once and the
+adapter follows the task on. A refused answer (an error, or a proposal
+instead of `answered: true`) leaves the stop `asked`, with the refusal in
+`details.replyStop`. After 3 replies the next question is `asked`. Every
+reply is in `details.replyLog` (the question, its kind, the option or the
+text sent, Lonca's answer) and in `AttemptResult.replies`.
+
 **Branch.** The task's branch from `lonca.db` (else any non-main branch):
 `where: remote` when it is on the bare remote, also when the pipeline stopped
 after a push; otherwise the worktree's branch, which lives in the clone's
@@ -210,8 +236,8 @@ built-in plugins and the account's own skills still do.
 `details.profile` is read from the agents' transcripts (`profileFromTranscripts`
 in `src/adapters/profile.ts`): the hooks that ran, the skills listed, the MCP
 servers seen, whether a user memory file was attached, with a hash, so two
-attempts can be compared. `details.mayAsk` is `true`: Lonca asks the person
-when it cannot decide.
+attempts can be compared. `details.mayAsk` is `true`, as for every
+protocol-2 arm: Lonca asks the person when it cannot decide.
 
 ## Outside the attempt folder
 

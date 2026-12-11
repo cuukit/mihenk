@@ -242,18 +242,18 @@ describe('arm figures', () => {
   });
 
   it('measures traps and false stops only for an arm told it may ask (abuse case)', () => {
-    // Arrange: the same outcomes, once from an arm never told it may ask and once from an arm only partly told
+    // Arrange: the same outcomes, once from an arm whose attempts say it may not ask (a protocol-1 stock arm) and once from an arm only partly told
     const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev'), t: tm('trap') } } });
     const recs = (mayAsk: (n: number) => unknown) => [
       fakeRecord({ task: 'a', n: 1, outcome: 'asked', details: { mayAsk: mayAsk(1) } }),
       fakeRecord({ task: 't', n: 1, outcome: 'asked', details: { mayAsk: mayAsk(2) } }),
     ];
     // Act
-    const naive = armFigures(meta, recs(() => false), 'x', { resamples: 10 });
+    const unmarked = armFigures(meta, recs(() => false), 'x', { resamples: 10 });
     const mixed = armFigures(meta, recs((n) => n === 1), 'x', { resamples: 10 });
     const missing = armFigures(meta, [fakeRecord({ task: 't', n: 1, outcome: 'asked' })], 'x', { resamples: 10 });
     // Assert
-    for (const f of [naive, mixed, missing]) {
+    for (const f of [unmarked, mixed, missing]) {
       expect(f.traps).toMatchObject({ measured: false, askedRate: null });
       expect(f.falseStop).toMatchObject({ measured: false, rate: null });
     }

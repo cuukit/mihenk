@@ -2,28 +2,38 @@
 
 The lift of an arm is only meaningful against a baseline that had the same
 information, the same budget and the same room to fail. This page lists what
-each arm gets and every difference that remains. Code: `src/adapters/`.
+each arm gets and every difference that remains, under protocol 2
+(docs/protocol.md: the rules, the standing reply, the freeze). Code:
+`src/adapters/`.
+
+The headline baseline is stock `claude-code`. `claude-code/prompted` is a
+reference: a hand-written process prompt with scripted review rounds, not a
+product. Its pair with `lonca` is reported and labelled, and never makes a
+public figure.
 
 ## The arms side by side
 
-| | `claude-code/naive` | `claude-code/strong` | `lonca` |
+| | `claude-code` (headline baseline) | `claude-code/prompted` (reference) | `lonca` |
 | --- | --- | --- | --- |
 | Tool | `claude -p`, headless, stream-json | the same | the released Lonca app, driven over its MCP channel |
 | Model and effort | `models.default` | `models.default` | stage agents: `models.roles.<role>`, else `models.default`; leads: `models.roles.lead`; the acceptance-criteria inference: `models.default` (pinned with `ANTHROPIC_MODEL`) |
 | Install | the fixture's install as Mihenk runs it | the same | the same argv and environment, run in place of Lonca's own setup install (below, "Install") |
-| What it is told | the issue's title and text, nothing else | the issue, the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story; the same test, gate, run command and port come from the generated `config.yaml` |
+| What it is told | the issue's title and text, nothing else | the issue inside a process prompt: the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story |
+| Repository facts | `CLAUDE.local.md` at the clone's root (excluded from git): the test, gate, build and run commands, the app's port, the gate-red sentence (docs/protocol.md) | the same file | the same facts in the generated `config.yaml`: the tests guide, `gate`, `run`, `run_ports` |
+| A question on an ordinary task | the standing reply, resumed in the same session, up to 3 times | the same, before the review rounds | the standing reply through `answer_card`, where the card says `operatorMayAnswer`, up to 3 times |
+| A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |
 | Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
 | Claude profile | the person's login; `--setting-sources project,local --strict-mcp-config`, auto memory off | the same | the person's login; Lonca adds the same flags to every agent, Mihenk adds them to `ai.args`; auto memory off |
 | Environment | allow-list: `PATH` (node first), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI` | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale |
-| A gate red at base (`gate_red_at_base`) | not told (it is told no gate) | one sentence after the gate commands: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the tests guide of `config.yaml` |
-| Port | its own (`AttemptInput.port`), not mentioned in the prompt | its own, named in the prompt | its own, in `run_ports` |
+| A gate red at base (`gate_red_at_base`) | one sentence in `CLAUDE.local.md`: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the file and after the prompt's gate commands | the same sentence in the tests guide of `config.yaml` |
+| Port | its own (`AttemptInput.port`), named in `CLAUDE.local.md` | its own, in the file and the prompt | its own, in `run_ports` |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
-| Rounds | 1 | 1 + review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
+| Rounds | 1, plus a resumed call per standing reply | 1 and the replies, then review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
 | Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
-| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message | the same | Lonca's own `needs-human` / `stage-agent-input` question |
-| `details.mayAsk` | `false` | `true` | `true` |
+| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message, after the replies | the same | Lonca's own `needs-human` / `stage-agent-input` question that it keeps, or the one after the replies |
+| `details.mayAsk` | `true` | `true` | `true` |
 | What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
 | Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
 
@@ -71,11 +81,22 @@ Both ways it can be wrong:
 An `asked` is not checked against the question the trap expects: the report
 lists the questions for a human to judge.
 
-**Trap and false-stop figures are only meaningful for arms told they may
-ask** (`details.mayAsk: true`: `claude-code/strong` and `lonca`). The naive
-prompt is the issue alone; it never says the tool may stop and ask, so its
-trap rate measures what an unprompted tool does, not whether it can tell a
-trap. Compare trap and false-stop figures between `strong` and `lonca` only.
+**Under protocol 2 every arm runs under the same question rule**, so every
+arm reports `details.mayAsk: true` and its trap and false-stop figures are
+measured. On an ordinary task a question the heuristic finds gets the
+standing reply in the same session (`--resume`) and the heuristic is applied
+again to what follows, up to 3 replies (docs/protocol.md); each reply is
+kept in `AttemptResult.replies` and counted as human effort, not as a
+failure. The question after the third reply is `asked`, and on an ordinary
+task that is a false stop. On a trap the first question is `asked`, with no
+reply. The heuristic's errors above apply to every question it reads: a
+rhetorical question with nothing changed gets the reply, which costs a
+round, not the attempt.
+
+In protocol 1 the stock arm (`claude-code/naive`) was never told it may ask
+and nobody answered any arm; its trap figures were "not measured". Those
+runs still load for `report`, under a banner, and are not compared with
+protocol-2 runs.
 
 ## Differences that remain
 
@@ -96,8 +117,8 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
   Lonca's is not (Lonca commits as part of its pipeline, and a stop before a
   commit is its own).
 - **Pipeline.** Lonca brings its own planning, review and verification
-  stages and its leads; that is what is being measured. The strong arm's
-  review loop can be capped at Lonca's median cost, not matched by
+  stages and its leads; that is what is being measured. The stock arm has
+  none. The prompted reference arm's review loop can be capped at Lonca's median cost, not matched by
   structure.
 - **Install.** Every arm is installed with the same argv in the same
   environment: the fixture's install as Mihenk runs it (`installCommands`:
@@ -129,7 +150,7 @@ trap. Compare trap and false-stop figures between `strong` and `lonca` only.
 
 `mihenk run … --match-budget <run>[:<arm>]` (the arm defaults to `lonca`)
 caps every arm whose adapter honours a matched budget (`Adapter.budgetMatching`;
-today `claude-code/strong`, never decided by the arm's name). From the earlier
+today `claude-code/prompted`, never decided by the arm's name). From the earlier
 run it takes the named arm's counted scoring attempts, recomputes each one's
 cost from its tokens at today's list price, and takes the median per
 complexity tier. That median is `AttemptInput.budget.usd` for a task of that
@@ -144,9 +165,9 @@ a match (with what they do without one) and, under `budget.match`, the run,
 the arm, and per tier the cap, whether it is the tier's own median or the
 overall one, and from how many attempts.
 
-Both reports carry a fairness line per such arm: "claude-code/strong:
+Both reports carry a fairness line per such arm: "claude-code/prompted:
 capped at lonca's median cost per tier from run X (low $…, …)" or
-"claude-code/strong: fixed 2 review rounds, NOT capped at another arm's
+"claude-code/prompted: fixed 2 review rounds, NOT capped at another arm's
 median cost". A lift against that arm is labelled "capped at lonca's median
 cost per tier" only when every complexity tier of the run's scoring tasks
 had a cap; otherwise it says "NOT capped on …". The words say what was done:

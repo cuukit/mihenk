@@ -43,8 +43,11 @@ Anti-goals (these make Mihenk a failure even if it runs)
   criteria, hidden acceptance tests, tags. A **real** task is a change merged
   into a public open-source repository; a **synthetic** one runs on a small
   repository written for Mihenk.
-- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code/naive`,
-  `claude-code/strong`.
+- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code`,
+  `claude-code/prompted`.
+- **Protocol**: what every arm is given and how a question is answered,
+  frozen and numbered (docs/protocol.md; protocol 2 today). Runs of
+  different protocols are never compared.
 - **Model setting**: a named, pinned choice of models and efforts
   (`models/<name>.yaml`).
 - **Attempt**: one arm working one task once. Fresh everything.
@@ -55,7 +58,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
 | Tier | What runs | What it may claim |
 | --- | --- | --- |
 | **integrity** | ~10 stable tasks × 1, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
-| **full** | every scoring task × k, traps, both baselines, the previous release interleaved on a subset | the Mihenk score, non-inferiority against the previous release, lift over the baselines |
+| **full** | every scoring task × k, traps, the headline baseline (and the reference arm), the previous release interleaved on a subset | the Mihenk score, non-inferiority against the previous release, lift over the baselines |
 | **pilot** | 20 tasks × 3 on a low model setting | nothing public; it measures the paired spread, cost and duration that size the full tier |
 
 Integrity tasks are ones a healthy release solves at least 97% of the time
@@ -258,10 +261,13 @@ while a tool works (docs/isolation.md).
 
 An under-specified criterion, a contradictory task, a flaky existing test. The
 right outcome is `asked`. They are paired with the **false-stop rate**: how
-often the tool asked on a well-specified task, so that always asking does not
-win. Both are measured only for an arm told it may stop and ask (every
-attempt reports `details.mayAsk: true`); for any other arm the reports say
-"not measured". An `asked` is not checked against the question the trap
+often a well-specified task still ended on a question, so that always
+asking does not win. On a well-specified task a question first gets the
+protocol's standing reply, up to 3 times (docs/protocol.md); only what is
+left after that is a false stop, and the replies are reported as human
+effort. On a trap the first question ends the attempt. Every protocol-2 arm
+runs under this rule (`details.mayAsk: true`); an arm that does not report
+it shows "not measured". An `asked` is not checked against the question the trap
 expects: the reports list every question asked for a person to judge.
 
 ## Arms
@@ -272,14 +278,19 @@ claim (`done` | `asked` | `gave-up` | `timeout` | `error`), the branch, and
 usage (tokens by model, turns, wall time), plus the transcripts.
 
 - **lonca**: the released app on a throwaway profile, driven over its MCP
-  server. Leads on, autonomy autopilot, nobody answers cards. `done` is the
+  server. Leads on, autonomy autopilot. A question card the card itself lets
+  an outside assistant answer gets the standing reply (docs/protocol.md);
+  the rest stay for the person, and the attempt ends `asked`. `done` is the
   task reaching `watch` (the PR is open against a stand-in `gh`). Its
   `config.yaml` comes from the fixture's commands and is frozen with the task
   set, never tuned per release. docs/adapters/lonca.md has the details.
-- **claude-code/naive**: one headless `claude -p` with the issue and nothing
-  else. Bypassed permissions.
-- **claude-code/strong**: the fair baseline. Same test and gate commands as
-  Lonca's config, an explicit instruction to run them, check every criterion
+- **claude-code**: the headline baseline, Claude Code as a person uses it.
+  One headless `claude -p` with the issue and nothing else; the repository
+  facts (the same as Lonca's config) as `CLAUDE.local.md`; a resumed call
+  per standing reply. Bypassed permissions.
+- **claude-code/prompted**: a reference, not a product: a hand-written
+  process prompt with scripted review rounds. Same facts file, plus the
+  test and gate commands in the prompt, an explicit instruction to run them, check every criterion
   and commit, and a self-review loop up to Lonca's median cost on that
   complexity tier: `mihenk run … --match-budget <lonca-run>` sets the cap
   per tier from an earlier Lonca run on the same task set and model setting.
@@ -288,7 +299,11 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   the money"). Its
   prompt is published in this repository.
 
-Lift is reported against `strong`. `naive` shows what the prompt alone buys.
+Lift is reported against `claude-code`; only that pair makes a public figure.
+The pair against `claude-code/prompted` is reported beside it, labelled as a
+reference, and shows what a hand-written process adds to the stock tool.
+Protocol 1's arms (`claude-code/naive`, `claude-code/strong`) no longer run;
+their stored runs still load for `report`, under a banner.
 
 Every attempt gets a fresh clone and bare remote in a private folder of its
 own. The profiles:
@@ -340,7 +355,9 @@ Unit of analysis: the task. Repeats are not independent samples.
   per-task results and the reason.
 - **Publishable**: only a figure on the held-out set, at the full tier, of a
   complete run, on tasks all sealed when the run started, with a dedicated
-  Claude profile for every attempt, over at least 20 paired tasks. Any
+  Claude profile for every attempt, over at least 20 paired tasks, made
+  under the current protocol, and paired against the headline baseline
+  (`claude-code`); the pair against the reference arm never is. Any
   other figure is listed with each missing condition under "Not a public
   figure because…". Interval: two-level bootstrap (resample tasks, then
   repeats within each task), 10,000 resamples, 95% percentile.
@@ -353,7 +370,8 @@ Unit of analysis: the task. Repeats are not independent samples.
   false-done, broke-existing, stuck. Trap outcomes are counted in a row of
   their own, never with the scoring ones.
 - **Comparability**: `compare` refuses runs that differ in Mihenk build,
-  prompts, price table, infra rule or sealed state; `--force` shows them
+  prompts, protocol (its number, or its standing reply, reply limit and
+  facts format), price table, infra rule or sealed state; `--force` shows them
   with each difference flagged and no verdict.
 - **Flips**: tasks that went from every repeat solved to none, confirmed at
   k = 5. The most sensitive regression signal there is at this size.
@@ -376,7 +394,7 @@ A release delta means nothing if the model moved underneath it.
   attempt.
 - At the full tier the previous release runs interleaved with the new one, in
   the same window, on a subset.
-- The `strong` baseline is rerun every time as a sentinel: if it moved beyond
+- The `claude-code` baseline is rerun every time as a sentinel: if it moved beyond
   its own interval, the release comparison is marked void.
 - Every release is also compared with a fixed anchor release, so a chain of
   "not worse" cannot drift.
@@ -494,6 +512,7 @@ Settled on 2026-12-10, where the design above left the behaviour open.
   difference, when Mihenk's build, a prompt, the price table, a tool, Node,
   git or OpenSSL version, the model setting or the task set differs from what
   the run recorded. `--force-resume` goes on and records the differences;
-  the report then shows "resumed across a change". A torn `attempt.json` is
+  the report then shows "resumed across a change". A run of an earlier
+  protocol is never resumed, `--force-resume` or not. A torn `attempt.json` is
   named and redone; `attempt.json` and `run.json` are written atomically. An
   attempt whose tool returned before the stop is graded and kept.

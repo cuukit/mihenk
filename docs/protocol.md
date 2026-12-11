@@ -1,0 +1,183 @@
+# The protocol
+
+What every arm is given, how a question is answered, and which pair makes the
+headline. Mihenk measures harnesses, not models: each tool runs as a person
+would use it, and no arm is handed what another tool sells. The protocol is
+frozen and numbered; this page is **protocol 2**. Code: `src/runner/protocol.ts`,
+`src/adapters/repo-facts.ts`.
+
+## The five rules
+
+1. **No per-task prompt.** Every tool gets only the issue: its title and its
+   text. Lonca gets it as a local story; Claude Code as `# <title>` and the
+   issue, nothing else (`prompts/claude-code/stock.md`).
+2. **Equal repository facts, in the tool's native form.** The same test,
+   gate, build and run commands and the same notes go to every tool:
+   to Lonca in the generated `config.yaml` (the tests guide, `gate`, `run`,
+   `run_ports`), to Claude Code as a memory file, `CLAUDE.local.md` at the
+   clone's root. Same content, no process instructions (below, "The
+   repository facts").
+3. **One rule for questions, for every arm.** A question on an ordinary task
+   gets one fixed standing reply and the work goes on, up to the reply
+   limit; the replies are counted as human effort, never as failure. On a
+   trap the first question ends the attempt: asking is the right outcome
+   there.
+4. **The headline pair is `lonca` against stock `claude-code`.** The
+   prompted arm, `claude-code/prompted`, stays as a labelled reference, out
+   of the headline. Its pair never makes a public figure.
+5. **The protocol is frozen and versioned.** Runs of different protocols
+   are never compared.
+
+## The standing reply
+
+The text, exactly:
+
+> I have nothing to add to the issue as written. Go with what you recommend; where you recommend nothing, use your own judgement. Then finish the task.
+
+The limit is **3** replies per attempt (`REPLY_LIMIT`). There is no
+per-task reply and the text is never reworded. The runner decides from the
+task whether replies are given (`repliesFor`): never on a trap (set `trap`,
+or `expect: asked`), always otherwise. The attempt gets
+`AttemptInput.replies` (`{ limit, text }`, or `null` on a trap) and returns
+every reply it gave as `AttemptResult.replies` (`{ question, answer }`), kept
+on the attempt record.
+
+How each tool gets it:
+
+- **Claude Code** (both arms). When the tree equals the base commit and the
+  final message puts a question to the person (the `asked` rule,
+  docs/fairness.md), and replies remain, the same session is resumed
+  (`--resume`) with the reply text as the next user message. Then the rule is
+  checked again. The time and money budgets keep applying across replies; a
+  reply is not sent once the money cap is spent. The prompted arm's review
+  rounds come after the replies, as before.
+- **Lonca**. When the task holds on a question that maps to `asked`, the
+  adapter reads `list_cards`. If the task's question card says
+  `operatorMayAnswer`, it answers with `answer_card`: with `options`, the
+  option the card marks as recommended in a structured field, else the
+  first option; with no options, the reply text. The connected-assistant
+  client acts without asking (`actWithoutAsking`), so the answer is taken at
+  once and the task goes on. A card Lonca keeps for the person
+  (`operatorMayAnswer: false`; in Lonca 12.5.7 every kind but a
+  `needs-human` question that is not the person's own) stays `asked`: that is
+  the tool's own property, and `details.replyStop` says why. Every reply,
+  with what was sent, is in `details.replyLog`.
+
+  Lonca 12.5.7 marks no option as recommended: a card's options are
+  `{ id, label }` (`answerOptions` in Lonca's `src/main/operator/view.ts`,
+  from `QuestionChoice` in `src/shared/pipeline.ts`). So the first option is
+  sent today; a `recommended: true` on an option is read only if a release
+  adds one. Prose is never read for a recommendation.
+
+After the limit, the next question is the attempt's stop: `asked`, which on
+an ordinary task is not solved (docs/infra-rule.md does not change).
+
+## What each arm receives
+
+| | `lonca` | `claude-code` | `claude-code/prompted` (reference) |
+| --- | --- | --- | --- |
+| Task | the issue as a local story | the issue: `# <title>` and its text | the issue inside a hand-written process prompt (commands, a branch, "check every criterion, commit") |
+| Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports` | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
+| A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3 | the standing reply in the same session, up to 3 | the same |
+| A question on a trap | ends the attempt (`asked`) | the same | the same |
+| Extra rounds | Lonca's own pipeline | none | scripted review rounds (2, or up to a matched money cap) |
+| In the headline | the arm under test | the headline baseline | never: a reference |
+
+## The repository facts
+
+One renderer (`src/adapters/repo-facts.ts`) writes them from the fixture,
+the task's `gate_red_at_base` and the attempt's port:
+
+- the test command: "Run this repository's tests with: `…`";
+- the gate commands: "Before a pull request, these checks run: `…`; `…`";
+- when a gate is red at the base, the sentence that some checks already fail
+  there and a failure the change did not cause is not the tool's to fix;
+- when the fixture has a build, the note that the tests import built
+  outputs, with the build commands;
+- when the fixture runs an app, its start command with the attempt's port
+  (Claude Code's file only: Lonca has the command in `run` and the port in
+  `run_ports`).
+
+Facts only: nothing about how to work, no branch name, nothing about
+questions. Lonca's tests guide is the same lines, word for word; it adds one
+line of its own when the fixture's install is not a plain package-manager
+install ("Prepare the worktree first with: …"), because Lonca's worktrees
+cannot run a custom install, while Mihenk installs the clone Claude Code
+starts in. A test (`test/lonca-config.test.ts`) checks that the Claude Code
+file holds nothing the Lonca config lacks.
+
+`CLAUDE.local.md` is written at the clone's root before the first call and
+listed in `.git/info/exclude`, so it never enters a diff, the leftover commit
+Mihenk makes for the tool, or the grade. A repository that tracks its own
+`CLAUDE.local.md` is a setup error (`infra`, from the adapter's preflight).
+
+Claude Code loads the file under the adapter's exact flags. Checked once
+with Claude Code 2.1.333 (`-p`, `--setting-sources project,local`,
+`--strict-mcp-config`, `--permission-mode bypassPermissions`, Haiku at low
+effort, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`) in a throwaway git repository
+whose `CLAUDE.local.md` named a made-up test command: asked to name the test
+command from its memory without running a tool, it answered that command
+exactly, with no tool call ($0.002). Re-check it when the Claude Code
+version moves.
+
+## Human effort
+
+The standing replies an arm needed, on the headline's scoring attempts:
+**replies per attempt** (the mean) and **the share of attempts that needed
+at least one**. A reply is effort a person would have spent, not a failure:
+an attempt answered three times and solved is solved. The reports show it
+per arm beside the false-stop line. The false-stop line counts what still
+ends as a question on a well-specified task: a question after the reply
+limit, or one the tool keeps for the person. Trap figures do not change.
+
+Under protocol 2 every arm runs under the same question rule, so every arm
+reports `details.mayAsk: true` and its trap and false-stop figures are
+measured.
+
+## Freeze
+
+Nothing in `prompts/`, the standing reply, its limit, or the repository
+facts' wording and layout changes once a held-out run under this protocol
+has been seen. A change is a new protocol number.
+
+`run.json` records `provenance.protocol` (2) and `provenance.protocolHash`, a
+hash of the reply text, the limit and the renderer's output on a fixture
+that has every fact; the prompt files are hashed on their own
+(`provenance.prompts`). A run stored without a protocol number is protocol 1.
+
+- `compare` refuses two runs of different protocols, or of one protocol
+  whose hashes differ; `--force` compares them anyway, flagged, with no
+  verdict.
+- `mihenk run --resume` refuses a run of an earlier protocol, with or
+  without `--force-resume`: its arms no longer run.
+- `mihenk run` refuses protocol 1's arm names (`claude-code/naive`,
+  `claude-code/strong`) and names the arms that replace them.
+- `mihenk report` still reads a protocol-1 run. Its first line says the run
+  was made under a superseded protocol and that its comparisons are not
+  comparable with protocol-2 runs; it never makes a public figure.
+
+## Differences that remain
+
+- **Who answers.** Lonca reads a reply sent through `answer_card` as an
+  outside assistant's answer, never the person's; Claude Code reads it as
+  the next user message. The words are the same.
+- **Which questions are answerable.** Lonca keeps some questions for the
+  person (`operatorMayAnswer: false`: a stage agent's input request, a
+  variable's value, a rule-raised question); those stay `asked`. Claude Code
+  has no such category: every question it ends on is answerable.
+- **How `asked` is detected.** Lonca has a structured question. For Claude
+  Code it is a heuristic on the final message with nothing changed
+  (docs/fairness.md); a question it was answered on is found by the same
+  heuristic.
+- **Recommended options.** Lonca's cards mark no recommended option today,
+  so the first option is sent, which may not be the one Lonca's own text
+  recommends. Claude Code's reply tells it to go with what it recommends.
+- **Permission modes.** The Claude Code arms bypass permissions; Lonca's
+  stage agents run in `auto` mode.
+- **The facts' form.** Claude Code gets the app's start line with its port in
+  prose; Lonca has the command and the port in its config keys and hands
+  the port to its agents itself. Lonca's guide also carries its worktree
+  install line where the fixture needs one.
+- **The reference arm.** Its prompt names the same commands the memory file
+  gives, and a branch; it is a mini-harness Mihenk wrote, which is why it is
+  a reference and not a baseline.

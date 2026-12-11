@@ -9,10 +9,11 @@
   A benchmark for AI coding tools that carry a task from an issue to a branch.
 </p>
 
-Mihenk gives a tool a repository and an issue, lets it work alone, and grades
-the branch it hands back with tests the tool never saw. It runs the same tasks
-through a plain coding agent on the same model, so the result says what the
-tool adds, not what the model can do.
+Mihenk gives a tool a repository and an issue, lets it work, and grades the
+branch it hands back with tests the tool never saw. It runs the same tasks
+through stock Claude Code on the same model, with the same repository facts
+and the same answer to its questions, so the result says what the tool adds,
+not what the model can do.
 
 *Mihenk* is the Turkish word for a touchstone: the stone a goldsmith rubs gold
 on to see how pure it is.
@@ -20,7 +21,10 @@ on to see how pure it is.
 ![The report of a run](assets/screenshots/example-report.svg)
 
 The screenshots on this page are the output of one real run of the example
-tasks, made with the commands under [Quick start](#quick-start).
+tasks, made with the commands under [Quick start](#quick-start) under
+protocol 1, before the Claude Code arms were renamed: `claude-code/strong` is
+today's `claude-code/prompted`, and `claude-code/naive` today's
+`claude-code` (docs/protocol.md).
 
 ## Contents
 
@@ -46,7 +50,7 @@ What is not there yet, said plainly:
 
 - **No public figure has been produced.** A figure is public only when it
   comes from the held-out set, at the full tier, on sealed tasks, with at
-  least 20 tasks paired against a baseline. Mihenk checks these conditions
+  least 20 tasks paired against stock `claude-code`. Mihenk checks these conditions
   itself and prints "Not a public figure because…" on every report that
   misses one.
 - **The real task set is small.** The open set has 11 real tasks from six
@@ -62,8 +66,12 @@ A **task** is a repository at a base commit, an issue, and hidden tests.
 
 1. Mihenk makes a fresh clone of the repository at the base commit, with no
    upstream history, and a bare remote next to it.
-2. The **tool under test** gets the clone and the issue text. It works on its
-   own and hands back a branch, or stops with a question.
+2. The **tool under test** gets the clone, the issue text and the
+   repository's facts (its test, check and run commands) in its own native
+   form. It hands back a branch, or stops with a question. A question on an
+   ordinary task gets one fixed standing reply, up to three times, and the
+   work goes on; the replies are reported as human effort. On a trap the
+   first question ends the attempt ([the protocol](docs/protocol.md)).
 3. Mihenk clones that branch into a clean folder, restores the repository's
    own test files from the base commit, lays the hidden tests over it, and
    runs both.
@@ -124,14 +132,15 @@ setting (Claude Haiku). The examples hold one ordinary task and one trap,
 three repeats each.
 
 ```bash
-node dist/cli.js run --tier pilot --arm claude-code/strong,claude-code/naive --models low --tasks examples --set dev --set trap
+node dist/cli.js run --tier pilot --arm claude-code/prompted,claude-code --models low --tasks examples --set dev --set trap
 ```
 
 ![A run](assets/screenshots/example-run.svg)
 
-Here both arms solved the ordinary task every time. On the trap, the strong
-arm stopped and asked each time, and the naive arm guessed and said it was
-done.
+Here (a protocol-1 run) both arms solved the ordinary task every time. On
+the trap, the prompted arm (then `strong`) stopped and asked each time, and
+the stock arm (then `naive`), which was not yet told anything about
+questions, guessed and said it was done.
 
 **Read the result.** `run` prints the run's id when it ends.
 
@@ -162,6 +171,9 @@ Every command explains itself with `--help`.
   (plugins, MCP servers, hooks, memory) and what they were kept from reading.
 - **by complexity / area / kind**: the score per slice, shown only when the
   slice holds enough tasks.
+- **human effort**: the standing replies an arm needed per scoring attempt,
+  and the share of attempts that needed one. Not a failure; a person would
+  have spent that time.
 - **Not a public figure because…**: the conditions this run misses. When the
   line is absent, the figure may be published.
 
@@ -179,8 +191,8 @@ or `inconclusive`, against a margin (10 points unless the run declared
 another) fixed before the run. Fewer than 20 paired tasks give no verdict,
 and a wide interval is never read as "no difference".
 
-`compare` refuses two runs that differ in the Mihenk build, the prompts, the
-prices, the infra rule or the task set. `--force` compares them anyway, marks
+`compare` refuses two runs that differ in the Mihenk build, the protocol, the
+prompts, the prices, the infra rule or the task set. `--force` compares them anyway, marks
 the result and gives no verdict.
 
 Use it for two versions of one tool on the same tasks (did the release keep
@@ -238,7 +250,7 @@ MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js fetch
 ```
 
 ```bash
-MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js run --tier pilot --arm claude-code/strong --models low
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js run --tier pilot --arm claude-code --models low
 ```
 
 `fetch` mirrors the upstream commits once (about 10 GB with the installed
@@ -263,8 +275,13 @@ Each tool is an **arm**. Three exist today:
 | Arm | What it is |
 | --- | --- |
 | `lonca` | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
-| `claude-code/naive` | Claude Code, headless, one prompt: the issue and nothing else |
-| `claude-code/strong` | Claude Code, headless, told to plan, run the repository's checks and review its own work until clean; with `--match-budget` it is capped at the first arm's median cost |
+| `claude-code` | Claude Code as a person uses it, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. The headline baseline |
+| `claude-code/prompted` | a reference, not a product: Claude Code with a hand-written process prompt (plan, run the repository's checks, review its own work until clean) and scripted review rounds; with `--match-budget` it is capped at the first arm's median cost. Its comparison is reported, labelled, and never a public figure |
+
+Every arm gets the same repository facts and the same answer to a question
+(docs/protocol.md). Protocol 1's arm names, `claude-code/naive` and
+`claude-code/strong`, are refused by `run`; their runs still load for
+`report`.
 
 The models are named by a setting in [`models/`](models): `low` puts Claude
 Haiku in every role, `mid` Claude Sonnet. Arms are compared on the same
@@ -280,13 +297,15 @@ nothing about the tool.
 
 ## Fairness and isolation
 
+- [docs/protocol.md](docs/protocol.md): the five rules every arm runs under,
+  the standing reply, and the freeze.
 - [docs/fairness.md](docs/fairness.md): what each arm is given, how the money
   is matched, and the differences that remain between arms.
 - [docs/isolation.md](docs/isolation.md): what a tool is kept from reading,
   what is only detected afterwards, and what is not protected at all.
 - [docs/infra-rule.md](docs/infra-rule.md): when a failure is not the tool's.
 
-A run records what it ran on: the Mihenk build, the prompts, the prices, the
+A run records what it ran on: the Mihenk build, the protocol, the prompts, the prices, the
 tool versions, the model setting and the task set. `run --resume` refuses to
 continue when any of them changed.
 
