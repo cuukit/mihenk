@@ -49,8 +49,9 @@ What is not there yet, said plainly:
   least 20 tasks paired against a baseline. Mihenk checks these conditions
   itself and prints "Not a public figure because…" on every report that
   misses one.
-- **The real task set is small.** It has to grow to several dozen tasks from
-  many repositories before a score means much.
+- **The real task set is small.** The open set has 11 real tasks from six
+  repositories. It has to grow to several dozen from many repositories
+  before a score means much.
 - **Only macOS has been used.** The read sandbox for the Claude Code arms
   uses `sandbox-exec`; elsewhere those arms run without it and the report
   says so.
@@ -221,7 +222,28 @@ tasks/<id>/SOURCE.md             where a real task comes from, and its licence
 ```
 
 [`examples/`](examples) is a complete small task repository. Point Mihenk at
-your own with `--tasks <folder>` or the `MIHENK_TASKS` variable.
+another with `--tasks <folder>` or the `MIHENK_TASKS` variable.
+
+**The open task set** is [cuukit/mihenk-tasks](https://github.com/cuukit/mihenk-tasks):
+the development, integrity and trap tasks of task set 0.4, with their hidden
+tests and solutions. Real tasks come from Mantine, Radix Primitives, React
+Hook Form, Strapi, Zod and ESLint.
+
+```bash
+git clone https://github.com/cuukit/mihenk-tasks.git
+```
+
+```bash
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js fetch
+```
+
+```bash
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js run --tier pilot --arm claude-code/strong --models low
+```
+
+`fetch` mirrors the upstream commits once (about 10 GB with the installed
+dependencies). The held-out tasks are not published; a score from the open
+set is a development figure, never a public one.
 
 - **Writing tasks**: [docs/authoring-tasks.md](docs/authoring-tasks.md) covers
   choosing a change, the format, what makes a hidden test unfair, and
