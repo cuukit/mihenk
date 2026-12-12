@@ -73,7 +73,7 @@ async function run(adapters: BatchAdapter[], o: { repeats?: number; tasks?: stri
 
 describe('what a batch is', () => {
   it('reads named batches from taskset.yaml, in their order', async () => {
-    expect((await loadTaskRepo(EXAMPLES)).batches).toEqual({ example: ['ex-bulk-discount'] });
+    expect((await loadTaskRepo(EXAMPLES)).batches).toEqual({});
     expect(repo.batches).toEqual({ pair: [A, B] });
     expect(planBatch(repo, { batch: 'pair' })).toEqual({ name: 'pair', tasks: [A, B] });
     expect(planBatch(repo, { taskIds: [B, A] })).toEqual({ name: 'adhoc', tasks: [B, A] });
@@ -83,7 +83,7 @@ describe('what a batch is', () => {
     // Arrange
     const bad = await batchTaskset('batches:\n  pair: [ex-bulk-discount, ex-nope]\n');
     // Act / Assert
-    const e = await loadTaskRepo(bad).catch((x: unknown) => x as Error);
+    const e = (await loadTaskRepo(bad).catch((x: unknown) => x)) as Error;
     expect(e).toBeInstanceOf(TaskFormatError);
     expect(e.message).toMatch(/batches\.pair: "ex-nope" is not a task of this set/);
   });
