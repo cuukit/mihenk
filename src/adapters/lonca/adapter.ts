@@ -22,7 +22,7 @@ import { cardAnswer, questionCard, readTaskView, verdictOf, type TaskView, type 
 import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
 import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
-import { connectOperator, type Operator } from './mcp.js';
+import { connectOperator, type Operator, type ToolAnswer } from './mcp.js';
 import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } from './paths.js';
 import { installShim } from './install.js';
 import { installerProblem, loncaManager } from './preflight.js';
@@ -43,9 +43,38 @@ export type LoncaOptions = {
   settleMs?: number;
   /** The first wait after a task status Mihenk cannot read; it doubles up to eight times this. Default 1 s, so the limit spans about 95 s. For tests. */
   unreadableBackoffMs?: number;
+  /** How long a write Lonca refused for its rate limit waits before it is sent again; default 61 s (Lonca's window is a minute). For tests. */
+  writeLimitWaitMs?: number;
   /** Stand-ins for the app and its channels, for tests of what follows a launch: never set in a run. */
   harness?: Partial<LoncaHarness>;
 };
+
+/** Lonca's refusal of a connected assistant's eleventh write in a minute. */
+const WRITE_LIMITED = /At most \d+ writes a minute/;
+const WRITE_LIMIT_TRIES = 3;
+
+/**
+ * A write to Lonca that waits out its rate limit. Lonca allows a connected
+ * assistant ten writes a minute and says to wait a minute and call again;
+ * a batch of more than ten tasks reaches that on its hand-offs alone. The
+ * wait is the channel's, not the tool's work: it is counted in `waits`.
+ */
+export async function writeCall(
+  op: Operator,
+  name: string,
+  args: Record<string, unknown>,
+  waits: { count: number; ms: number },
+  waitMs = 61_000,
+  signal?: AbortSignal,
+): Promise<ToolAnswer> {
+  for (let tries = 0; ; tries++) {
+    const answer = await op.call(name, args);
+    if (!answer.isError || !WRITE_LIMITED.test(answer.text) || tries >= WRITE_LIMIT_TRIES) return answer;
+    waits.count++;
+    waits.ms += waitMs;
+    await sleep(waitMs, signal);
+  }
+}
 
 /** What the adapter does to the app: launched, reached over DevTools and MCP, stopped. */
 export type LoncaHarness = {
@@ -795,7 +824,7 @@ export async function replyOnCard(
   if (!card.operatorMayAnswer) return { ...no(`Lonca keeps this question (${questionKind ?? 'unknown kind'}) for the person: list_cards says operatorMayAnswer is false`), personOnly: true };
   const choice = cardAnswer(card, rule.text);
   const sent = 'option' in choice ? { option: choice.option.id } : { text: choice.text };
-  const answer = await op.call('answer_card', { task, ...sent });
+  const answer = await writeCall(op, 'answer_card', { task, ...sent }, { count: 0, ms: 0 });
   await followLog('answer_card', answer);
   const what = 'option' in choice ? { option: choice.option, chosen: choice.why } : { text: choice.text };
   if (answer.isError) return no(`answer_card refused: ${answer.text.slice(0, 300)}`, what);

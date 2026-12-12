@@ -76,7 +76,7 @@ the next.
 
 | Arm | What it is | Headline |
 | --- | --- | --- |
-| `lonca` | ONE app instance on ONE throwaway profile. One workspace holds N repositories (one clone per task, each at its own base commit; two tasks from one upstream are two clones with two ids). There are N local stories, and N `hand_off` calls are made back to back at t0. Mihenk then follows events until every task has settled or the budget ends. | the arm under test |
+| `lonca` | ONE app instance on ONE throwaway profile. One workspace holds N repositories (one clone per task, each at its own base commit; two tasks from one upstream are two clones with two ids). There are N local stories, and N `hand_off` calls are made back to back at t0. Mihenk then follows events until every task has settled or the budget ends. Lonca takes ten writes a minute from a connected assistant, so in a batch of more than ten tasks the eleventh hand-off waits out that window (about a minute) and is sent again; t0 stays at the first hand-off, the wait counts against Lonca's wall time, and the record carries it as `writeLimitWaits`. | the arm under test |
 | `claude-code` | ONE stock session, ONE `claude -p` call. The working folder holds the N clones as subfolders named by task id. | the headline baseline |
 | `claude-code/fanout` | N independent per-task stock sessions, exactly like the per-task `claude-code` arm, all started at t0. | never: a labelled reference |
 

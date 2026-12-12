@@ -24,6 +24,7 @@ import {
   sleep,
   UNREADABLE_LIMIT,
   unreadableWait,
+  writeCall,
   type AppProcess,
   type LoncaHarness,
   type LoncaOptions,
@@ -262,13 +263,17 @@ export class LoncaBatchAdapter implements BatchAdapter {
       await followLog('workspaces', (await op.call('list_workspaces')).data);
       t0 = Date.now();
       details.launchMs = t0 - started;
+      // Lonca takes ten writes a minute from a connected assistant: a larger batch waits
+      // out the window inside the hand-over, and t0 stays at the first hand-off.
+      const writeWaits = { count: 0, ms: 0 };
       for (const u of units) {
-        const handed = await op.call('hand_off', { issueKey: u.key, queryLabel: QUERY_LABEL, source: 'local', repoId: u.repoId });
+        const handed = await writeCall(op, 'hand_off', { issueKey: u.key, queryLabel: QUERY_LABEL, source: 'local', repoId: u.repoId }, writeWaits, this.opts.writeLimitWaitMs, input.signal);
         await followLog('hand_off', { task: u.t.issue.key, ...handed });
         if (handed.isError) throw new LoncaHarnessError(`hand_off of ${u.t.issue.key} (${u.key}) refused: ${handed.text.slice(0, 1000)}`);
         handedOff++;
       }
       details.handOffMs = Date.now() - t0;
+      details.writeLimitWaits = writeWaits;
 
       const settleMs = this.opts.settleMs ?? (leads ? 60_000 : 5_000);
       let lastBudgetCheck = Date.now();

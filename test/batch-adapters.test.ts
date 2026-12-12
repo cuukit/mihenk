@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BATCH_FACTS_LEAD, batchPrompt } from '../src/adapters/claude-code/batch.js';
 import { ClaudeCodeBatchAdapter } from '../src/adapters/claude-code/batch.js';
 import { FanoutBatchAdapter } from '../src/adapters/fanout.js';
-import type { LoncaHarness } from '../src/adapters/lonca/adapter.js';
+import { writeCall, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import { LoncaBatchAdapter } from '../src/adapters/lonca/batch.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
 import type { BatchInput } from '../src/adapters/types.js';
@@ -293,5 +293,82 @@ describe('the fanout reference', () => {
     expect(Date.now() - t0).toBeLessThan(600 + 250);
     expect(r.peakParallelism).toBe(2);
     expect(single.calls.every((c) => c.budget.minutes === repo.tasks.get(A)!.spec.budget.minutes)).toBe(true);
+  });
+});
+
+describe("a write Lonca's rate limit refuses", () => {
+  const limited: ToolAnswer = { isError: true, data: null, text: 'At most 10 writes a minute: wait a minute and call again.' };
+  const opOf = (answers: ToolAnswer[], log: string[] = []): Operator => ({
+    async call(name) {
+      log.push(name);
+      return answers.shift() ?? ok({});
+    },
+    stderr: () => '',
+    close: async () => undefined,
+  });
+
+  it('waits and is sent again, and the wait is counted', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    // Act
+    const answer = await writeCall(opOf([limited, ok({ task: 'MH-11' })], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer.isError).toBe(false);
+    expect(log).toEqual(['hand_off', 'hand_off']);
+    expect(waits).toEqual({ count: 1, ms: 1 });
+  });
+
+  it('is not sent again for any other refusal', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    const other: ToolAnswer = { isError: true, data: null, text: 'This issue has an earlier task' };
+    // Act
+    const answer = await writeCall(opOf([other], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer).toBe(other);
+    expect(log).toEqual(['hand_off']);
+    expect(waits.count).toBe(0);
+  });
+
+  it('gives up after three waits instead of waiting for ever', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    // Act
+    const answer = await writeCall(opOf([limited, limited, limited, limited, limited], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer.isError).toBe(true);
+    expect(log).toHaveLength(4);
+    expect(waits.count).toBe(3);
+  });
+});
+
+describe("Lonca's batch arm under the write limit", () => {
+  it('hands the refused story over again after the wait, keeps the order and records the wait', async () => {
+    // Arrange: the second hand_off is refused once
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const input = await batchInput();
+    const base = lonca((_k, i) => ({ pipeline: { stage: i < 3 ? 'implement' : 'watch', status: 'active', round: 1 } }), [], log);
+    const inner = await base.connectOperator!('', '');
+    let handOffs = 0;
+    const op: Operator = {
+      ...inner,
+      async call(name, args = {}) {
+        if (name === 'hand_off' && ++handOffs === 2) {
+          log.push({ name, args });
+          return { isError: true, data: null, text: 'At most 10 writes a minute: wait a minute and call again.' };
+        }
+        return inner.call(name, args);
+      },
+    };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, writeLimitWaitMs: 1, harness: { ...base, connectOperator: async () => op } });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(log.filter((x) => x.name === 'hand_off').map((x) => x.args.issueKey)).toEqual(['MH-1', 'MH-2', 'MH-2']);
+    expect((r.details as { writeLimitWaits?: unknown }).writeLimitWaits).toEqual({ count: 1, ms: 1 });
+    expect(r.endedBy).not.toBe('infra');
   });
 });
