@@ -41,8 +41,8 @@ export type Share = { count: number; of: number; share: number | null };
 export type EvidenceFigure = {
   /** Among the solved scoring attempts whose evidence was measured. */
   solved: Share & { notMeasured: number };
-  /** Among every counted scoring attempt; one the grader never graded (no done claim, a leak) has none. */
-  all: Share & { notMeasured: number };
+  /** Among every counted scoring attempt; one the grader never graded (no done claim, a leak) has none, and `ungraded` says how many those are. */
+  all: Share & { notMeasured: number; ungraded: number };
   /** Not measured: an older record, a timeout, a step that failed. Not measurable: the fixture gives no way to run a list of test files. */
   notMeasurable: number;
 };
@@ -123,7 +123,7 @@ export function evidenceFigure(scoring: AttemptRecord[]): EvidenceFigure {
   };
   return {
     solved: tally(scoring.filter((r) => r.outcome === 'solved')),
-    all: tally(scoring),
+    all: { ...tally(scoring), ungraded: scoring.filter((r) => !r.grader).length },
     notMeasurable: scoring.map(evidenceClass).filter((x) => x === 'not measurable').length,
   };
 }

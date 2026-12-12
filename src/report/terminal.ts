@@ -138,7 +138,7 @@ export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEA
         ? 'no counted scoring attempt'
         : `${rs.solved} of ${rs.tasks} tasks (${pct(rs.share)})${rs.interval ? ` [${pct(rs.interval.lo)}, ${pct(rs.interval.hi)}]` : ''} · ${rs.repeats} repeats`;
   const e = r.evidence;
-  const evidence = `solved: ${shareOf(e.solved, 'attempts')} · all scoring: ${shareOf(e.all, 'attempts')}${besides(e.all.notMeasured, e.notMeasurable)}`;
+  const evidence = `solved: ${shareOf(e.solved, 'attempts')} · all scoring: ${shareOf(e.all, 'attempts')}${e.all.ungraded ? `, ${e.all.ungraded} of them never graded` : ''}${besides(e.all.notMeasured, e.notMeasurable)}`;
   const t = r.touchedTests;
   const behind = [...t.behind.named.slice(0, 5), ...(t.behind.named.length > 5 ? [`${t.behind.named.length - 5} more`] : []), ...(t.behind.heldOut ? [`${t.behind.heldOut} held-out`] : [])];
   const touched = `${shareOf(t, 'attempts')}${behind.length ? `: ${behind.join(', ')}` : ''}${besides(t.notMeasured, t.notMeasurable)}`;

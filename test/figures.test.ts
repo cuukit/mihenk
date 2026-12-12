@@ -698,7 +698,7 @@ describe('repeatable and verifiable figures', () => {
     ];
     const e = evidenceFigure(scoring);
     expect(e.solved).toEqual({ count: 1, of: 2, share: 0.5, notMeasured: 1 });
-    expect(e.all).toEqual({ count: 2, of: 4, share: 0.5, notMeasured: 1 });
+    expect(e.all).toEqual({ count: 2, of: 4, share: 0.5, notMeasured: 1, ungraded: 1 });
     expect(e.notMeasurable).toBe(1);
   });
 
@@ -725,7 +725,7 @@ describe('repeatable and verifiable figures', () => {
     const a = armFigures(meta, old, 'x', { resamples: 200 });
     const b = armFigures(meta, fresh, 'x', { resamples: 200 });
     // Assert
-    expect(a.repeatable!.evidence.all).toEqual({ count: 0, of: 0, share: null, notMeasured: 2 });
+    expect(a.repeatable!.evidence.all).toEqual({ count: 0, of: 0, share: null, notMeasured: 2, ungraded: 0 });
     expect(a.repeatable!.touchedTests).toMatchObject({ of: 0, share: null, notMeasured: 2 });
     expect(b.repeatable!.evidence.all).toMatchObject({ count: 2, of: 2 });
     expect(b.score).toEqual(a.score);
