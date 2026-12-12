@@ -35,6 +35,7 @@ protocol 2 (docs/protocol.md); protocol 3 changed what a tool can reach
 - [Tiers, sets and tracks](#tiers-sets-and-tracks)
 - [Tasks](#tasks)
 - [Tools under test](#tools-under-test)
+- [Batches](#batches)
 - [Fairness and isolation](#fairness-and-isolation)
 - [Limits](#limits)
 
@@ -304,6 +305,20 @@ the clone, the issue, the model setting and a budget; it returns what the tool
 claimed (`done`, `asked`, `gave-up`, …), the branch, and the token usage. It
 knows nothing about hidden tests or grading, and the tasks and the grader know
 nothing about the tool.
+
+## Batches
+
+A per-task run hides what an orchestrating tool is for, because Mihenk does
+the orchestrating. `mihenk batch` hands N tasks to an arm once, at t0, and
+then withdraws. It then reports how much of the batch comes back solved, how
+fast, and with how many person actions. The arms are:
+
+- Lonca, on one app instance;
+- stock Claude Code in one session (the headline baseline);
+- a fanout reference, which Mihenk starts as N stock sessions at once.
+
+A batch's per-task results never enter a per-task score. See
+[docs/batch.md](docs/batch.md) for the rules, the figures and their limits.
 
 ## Fairness and isolation
 

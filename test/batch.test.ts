@@ -41,7 +41,9 @@ async function batchTaskset(extra = `batches:\n  pair: [${A}, ${B}]\n`): Promise
   const spec = path.join(dir, 'tasks', B, 'task.yaml');
   await writeFile(spec, (await readFile(spec, 'utf8')).replace(`id: ${A}`, `id: ${B}`));
   const ts = path.join(dir, 'taskset.yaml');
-  await writeFile(ts, `${(await readFile(ts, 'utf8')).replace(`  - ${A}\n`, `  - ${A}\n  - ${B}\n`)}${extra}`);
+  // the examples' own batches give way to the test's
+  const own = (await readFile(ts, 'utf8')).replace(/\n# Named batches[\s\S]*$/, '\n');
+  await writeFile(ts, `${own.replace(`  - ${A}\n`, `  - ${A}\n  - ${B}\n`)}${extra}`);
   return dir;
 }
 
@@ -70,7 +72,8 @@ async function run(adapters: BatchAdapter[], o: { repeats?: number; tasks?: stri
 }
 
 describe('what a batch is', () => {
-  it('reads named batches from taskset.yaml, in their order', () => {
+  it('reads named batches from taskset.yaml, in their order', async () => {
+    expect((await loadTaskRepo(EXAMPLES)).batches).toEqual({ example: ['ex-bulk-discount'] });
     expect(repo.batches).toEqual({ pair: [A, B] });
     expect(planBatch(repo, { batch: 'pair' })).toEqual({ name: 'pair', tasks: [A, B] });
     expect(planBatch(repo, { taskIds: [B, A] })).toEqual({ name: 'adhoc', tasks: [B, A] });

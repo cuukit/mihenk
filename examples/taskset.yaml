@@ -3,3 +3,8 @@ canary: "MIHENK-CANARY-EXAMPLE-3f1c9a52"
 tasks:
   - ex-bulk-discount
   - ex-trap-currency
+# Named batches for `mihenk batch --batch <name>` (docs/batch.md): ordered
+# task ids, traps excluded. A real batch holds several tasks, for example
+#   radix-pair: [fe-real-04, fe-real-05]
+batches:
+  example: [ex-bulk-discount]

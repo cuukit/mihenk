@@ -6,6 +6,9 @@ would use it, and no arm is handed what another tool sells. The protocol is
 frozen and numbered; this page is **protocol 3**. Code: `src/runner/protocol.ts`,
 `src/adapters/repo-facts.ts`.
 
+The batch measurement, N tasks handed over at once, runs under this
+protocol. It adds its own frozen rules (batch rules 1, docs/batch.md).
+
 ## What changed from protocol 2
 
 Under protocol 2 the Claude Code arms ran the person's own, signed-in GitHub
