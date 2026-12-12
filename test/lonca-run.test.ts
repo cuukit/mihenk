@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { LoncaAdapter, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
+import { LoncaAdapter, LoncaHarnessError, unreadableWait, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
 import { projectDirName } from '../src/adapters/lonca/paths.js';
 import type { AttemptInput } from '../src/adapters/types.js';
@@ -72,7 +72,7 @@ function harness(status: (call: number) => Promise<ToolAnswer>, over: Partial<Lo
   };
 }
 
-async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number } = {}) {
+async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number; unreadableBackoffMs?: number } = {}) {
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
   const adapter = new LoncaAdapter({ app: '/nonexistent/Lonca.app', harness: make(ws), prices: await loadPrices(), ...opts });
@@ -154,6 +154,50 @@ describe('the Lonca adapter after the launch', () => {
       });
     const { result } = await attempt(idle, { budget: { minutes: 1, usd: 0.05 } }, { budgetCheckMs: 0 });
     expect(result).toMatchObject({ claim: 'gave-up', branch: null, details: { endedBy: 'budget-cap' } });
+  });
+});
+
+describe('a task status Mihenk cannot read', () => {
+  const notRunning: ToolAnswer = { isError: true, data: null, text: 'Lonca is not running; open it to continue' };
+  const unreadable = (over: Partial<LoncaHarness>) => harness(async () => notRunning, { appPid: async () => 4242, ...over });
+
+  it('spaces the reads: fifteen failures span about a minute and a half, not milliseconds', () => {
+    let total = 0;
+    for (let f = 1; f < 15; f++) total += unreadableWait(f, 1_000);
+    expect(unreadableWait(1, 1_000)).toBe(1_000);
+    expect(unreadableWait(10, 1_000)).toBe(8_000);
+    expect(total).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it('an app still running but unreachable after the spaced reads is the harness\'s failure, with the app\'s state kept (abuse case: not stuck)', async () => {
+    // Arrange: every status read fails while the app's process is still there
+    const h = unreadable({ appRunning: async () => true });
+    // Act
+    const run = attempt(() => h, {}, { unreadableBackoffMs: 5 });
+    // Assert
+    const e = (await run.then(() => null, (x: unknown) => x)) as LoncaHarnessError;
+    expect(e).toBeInstanceOf(LoncaHarnessError);
+    expect(e.message).toMatch(/could not be read 15 times in a row over \d+ s: Lonca is not running.*the app \(pid 4242\) was still running/);
+    const u = e.details?.unreadableStatus as { reads: number; spanMs: number; app: unknown };
+    expect(u.reads).toBe(15);
+    // 5 + 10 + 20 + 40 × 11 ms of waits between the fifteen reads
+    expect(u.spanMs).toBeGreaterThanOrEqual(475);
+    expect(u.app).toEqual({ pid: 4242, running: true });
+  });
+
+  it('an app that exited on its own is Lonca\'s failure: gave-up, and the record says it had exited', async () => {
+    const h = unreadable({ appRunning: async () => false });
+    const { result } = await attempt(() => h, {}, { unreadableBackoffMs: 1 });
+    expect(result.claim).toBe('gave-up');
+    expect(result.error).toMatch(/could not be read 15 times in a row.*the app \(pid 4242\) had exited/);
+    expect((result.details?.unreadableStatus as { app: unknown }).app).toEqual({ pid: 4242, running: false, exit: expect.stringMatching(/^unknown: started through LaunchServices/) });
+  });
+
+  it('a single failed read followed by a good one does not end the attempt', async () => {
+    const h = harness(async (n) => (n === 1 ? notRunning : ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } })), { appPid: async () => 4242, appRunning: async () => true });
+    const { result } = await attempt(() => h, {}, { unreadableBackoffMs: 1 });
+    expect(result.claim).toBe('done');
+    expect(result.details?.unreadableStatus).toBeUndefined();
   });
 });
 

@@ -69,7 +69,8 @@ export class FakeAdapter implements Adapter {
         await new Promise((res) => setTimeout(res, 50));
       }
     }
-    if (s.throws) throw new Error(s.throws);
+    // an adapter's error may carry what it recorded (LoncaHarnessError.details)
+    if (s.throws) throw Object.assign(new Error(s.throws), s.details ? { details: s.details } : {});
     let branch: string | null = null;
     if (s.patch) {
       branch = s.branch ?? `fake/${input.issue.key}`;

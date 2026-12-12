@@ -264,6 +264,8 @@ type ToolTry = {
   prepError?: string;
   preflightError?: string;
   adapterThrew?: string;
+  /** What an adapter that threw had recorded (an error's `details`), kept so the record says what it saw. */
+  thrownDetails?: Record<string, unknown>;
   result?: AttemptResult;
   diff: string;
   branch: string | null;
@@ -367,6 +369,8 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       t.resultBeforeStop = !ctx.signal.aborted;
     } catch (e) {
       t.adapterThrew = (e as Error).message;
+      const d = (e as { details?: unknown }).details;
+      if (d && typeof d === 'object') t.thrownDetails = d as Record<string, unknown>;
     } finally {
       release();
       clearTimeout(hard);
@@ -454,7 +458,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     toolVersion: result?.toolVersion ?? null,
     ...(t.port !== undefined ? { port: t.port } : {}),
     ...(t.budget.usd !== undefined ? { budgetUsd: t.budget.usd } : {}),
-    ...(result?.details ? { details: result.details } : {}),
+    ...(result?.details ? { details: result.details } : t.thrownDetails ? { details: t.thrownDetails } : {}),
     ...(t.ws ? { install: { ms: t.ws.installMs, cached: t.ws.installCached } } : {}),
     grader: grade
       ? {

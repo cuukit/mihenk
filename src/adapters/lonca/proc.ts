@@ -118,6 +118,17 @@ export async function listeners(port: number): Promise<ProcInfo[]> {
   return out;
 }
 
+/** The app this attempt started, found by its DevTools port and binary as a stop would find it; null when none listens. */
+export async function appPid(o: { debugPort: number; appBinary: string }): Promise<number | null> {
+  return shutdownTargets({ dbHolders: [], debugListeners: await listeners(o.debugPort), debugPort: o.debugPort, appBinary: o.appBinary })[0] ?? null;
+}
+
+/** Whether `pid` is still that app: a pid the system gave to another program since is not. */
+export async function appRunning(pid: number, appBinary: string): Promise<boolean> {
+  const a = await exec(['ps', '-p', String(pid), '-o', 'args='], quiet);
+  return a.code === 0 && a.stdout.trim().startsWith(appBinary);
+}
+
 export async function alive(pid: number): Promise<boolean> {
   try {
     process.kill(pid, 0);

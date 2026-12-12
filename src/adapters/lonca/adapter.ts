@@ -25,7 +25,7 @@ import { connectOperator, type Operator } from './mcp.js';
 import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } from './paths.js';
 import { installShim } from './install.js';
 import { installerProblem, loncaManager } from './preflight.js';
-import { freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
+import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
@@ -40,6 +40,8 @@ export type LoncaOptions = {
   budgetCheckMs?: number;
   /** How long a stop must hold before it counts (the leads may take it up first); default 60 s with the leads, 5 s without. For tests. */
   settleMs?: number;
+  /** The first wait after a task status Mihenk cannot read; it doubles up to eight times this. Default 1 s, so the limit spans about 95 s. For tests. */
+  unreadableBackoffMs?: number;
   /** Stand-ins for the app and its channels, for tests of what follows a launch: never set in a run. */
   harness?: Partial<LoncaHarness>;
 };
@@ -53,20 +55,47 @@ export type LoncaHarness = {
   connectRenderer(port: number): Promise<{ invoke<T = unknown>(op: string, input?: unknown): Promise<T>; close(): void }>;
   connectOperator(launcher: string, clientId: string): Promise<Operator>;
   stopLonca: typeof stopLonca;
+  /** The pid of the app this attempt started; null when none is found. */
+  appPid(o: { debugPort: number; appBinary: string }): Promise<number | null>;
+  /** Whether that pid is still the app. */
+  appRunning(pid: number, appBinary: string): Promise<boolean>;
+};
+
+/** The app process Mihenk started, when its task status could not be read: still there, or gone and how. */
+export type AppProcess = {
+  pid: number | null;
+  /** null: no pid was found to check. */
+  running: boolean | null;
+  /** How it ended, when Mihenk started it as its own child; otherwise why that is not known. */
+  exit?: { code: number | null; signal: string | null } | string;
 };
 
 /**
  * Thrown for a failure before the task was handed off (launch, DevTools, MCP,
- * the hand-off itself), or for a stop that Mihenk's own stand-in caused: the
+ * the hand-off itself), for a stop that Mihenk's own stand-in caused, or for
+ * a task status that stays unreadable while the app is still running: the
  * runner records it as `infra`. After a successful hand-off, a crash of the
- * app, an MCP timeout or a status that cannot be read is Lonca's failure.
+ * app, an MCP timeout or a status unreadable because the app exited is
+ * Lonca's failure.
  */
 export class LoncaHarnessError extends Error {
   override name = 'LoncaHarnessError';
+  /** What the attempt recorded before the harness failed; the runner keeps it in the attempt's record. */
+  details?: Record<string, unknown>;
 }
 
 /** Consecutive task_status answers Mihenk cannot read before the task counts as stopped. */
 const UNREADABLE_LIMIT = 15;
+
+/**
+ * The wait before the next read after `failures` unreadable ones: doubling
+ * from `base` to eight times it. A failed read returns at once, so without a
+ * wait the limit was reached in milliseconds, too soon to tell an app that
+ * went away from one that missed an instant.
+ */
+export function unreadableWait(failures: number, base: number): number {
+  return Math.min(base * 2 ** Math.max(0, failures - 1), base * 8);
+}
 
 /** The files under transcripts/ that Mihenk writes about the harness, not the tool's words: scanned for the canary only. */
 const HARNESS_FILES = [
@@ -114,12 +143,13 @@ export function loncaSandboxWanted(env: NodeJS.ProcessEnv = process.env): boolea
   return env.MIHENK_LONCA_SANDBOX === '1';
 }
 
-async function launchSandboxed(o: { app: string; env: Record<string, string>; root: string; debugPort: number; isolation: Isolation; allowRead: string[]; binary: string }): Promise<SandboxReport> {
+async function launchSandboxed(o: { app: string; env: Record<string, string>; root: string; debugPort: number; isolation: Isolation; allowRead: string[]; binary: string; onExit: (code: number | null, signal: string | null) => void }): Promise<SandboxReport> {
   const args = [o.binary, `--remote-debugging-port=${o.debugPort}`, '--use-mock-keychain'];
   const { argv, report } = await sandboxed(args, o.isolation, o.allowRead);
   const out = openSync(path.join(o.root, 'app.out'), 'a');
   const err = openSync(path.join(o.root, 'app.err'), 'a');
   const child = spawn(argv[0]!, argv.slice(1), { detached: true, stdio: ['ignore', out, err], env: { ...toolEnv(o.root), ...o.env } });
+  child.on('exit', (code, signal) => o.onExit(code, signal));
   child.unref();
   return report;
 }
@@ -253,6 +283,8 @@ export class LoncaAdapter implements Adapter {
       connectRenderer,
       connectOperator,
       stopLonca,
+      appPid,
+      appRunning,
       ...(this.opts.harness ?? {}),
     };
   }
@@ -396,6 +428,11 @@ export class LoncaAdapter implements Adapter {
     let handedOff = false;
     let budgetCapped: string | null = null;
     let unreadable = 0;
+    let unreadableSince = 0;
+    let pid: number | null = null;
+    // known only for an app started as Mihenk's own child (the sandboxed launch)
+    let appExit: { code: number | null; signal: string | null } | null = null;
+    let ownChild = false;
     let lastView: TaskView | null = null;
     const stages: { at: number; stage: string | null; status: string | null; round: number | null }[] = [];
     let op: Operator | null = null;
@@ -411,13 +448,16 @@ export class LoncaAdapter implements Adapter {
       input.onProgress({ stage: 'launch' });
       const H = this.h();
       if (loncaSandboxWanted() && input.isolation && !this.opts.harness?.launch) {
-        details.sandbox = await launchSandboxed({ app: this.app(), env, root: L.root, debugPort, isolation: input.isolation, allowRead: [...roots, path.resolve(input.remoteDir), L.root, this.app()], binary: appBinary });
+        ownChild = true;
+        details.sandbox = await launchSandboxed({ app: this.app(), env, root: L.root, debugPort, isolation: input.isolation, allowRead: [...roots, path.resolve(input.remoteDir), L.root, this.app()], binary: appBinary, onExit: (code, signal) => (appExit = { code, signal }) });
         details.sandboxUntested = true;
       } else {
         await H.launch({ app: this.app(), env, root: L.root, debugPort });
         details.sandbox = { kind: 'none', reason: loncaSandboxWanted() ? 'no isolation was asked for' : 'off for the Lonca arm (MIHENK_LONCA_SANDBOX=1 turns it on, untested)' } satisfies SandboxReport;
       }
       await H.waitForDevtools(debugPort, 90_000, input.signal);
+      pid = await H.appPid({ debugPort, appBinary }).catch(() => null);
+      details.appPid = pid;
 
       // 3. Connected assistants on, one client that may act without asking.
       renderer = await H.connectRenderer(debugPort);
@@ -464,11 +504,24 @@ export class LoncaAdapter implements Adapter {
         const view = readTaskView(st.data);
         if (!view) {
           if (st.isError) await followLog('status-error', st.text);
-          if (++unreadable >= UNREADABLE_LIMIT) {
+          if (unreadable++ === 0) unreadableSince = Date.now();
+          if (unreadable >= UNREADABLE_LIMIT) {
+            const app: AppProcess = { pid, running: pid === null ? null : await H.appRunning(pid, appBinary).catch(() => null) };
+            if (app.running === false) app.exit = appExit ?? (ownChild ? 'not seen: the app ended without an exit Mihenk saw' : 'unknown: started through LaunchServices, not a child of Mihenk (see app.err)');
+            const spanMs = Date.now() - unreadableSince;
+            details.unreadableStatus = { reads: unreadable, spanMs, last: st.isError ? st.text.slice(0, 300) : 'an answer without a task view', app };
+            await followLog('unreadable', details.unreadableStatus);
+            const what = `Lonca's task status could not be read ${unreadable} times in a row over ${Math.round(spanMs / 1000)} s${st.isError ? `: ${st.text.slice(0, 300)}` : ''}`;
+            if (app.running === true) {
+              // the app is there and Mihenk cannot reach it: Mihenk could not drive it, the tool did not stop
+              harness = new LoncaHarnessError(`${what}; the app (pid ${pid}) was still running`);
+              break;
+            }
             claim = 'gave-up';
-            error = `Lonca's task status could not be read ${unreadable} times in a row${st.isError ? `: ${st.text.slice(0, 300)}` : ''}`;
+            error = `${what}; ${app.running === false ? `the app (pid ${pid}) had exited` : 'no app process was found to check'}`;
             break;
           }
+          await sleep(Math.min(unreadableWait(unreadable, this.opts.unreadableBackoffMs ?? 1_000), Math.max(0, deadline - Date.now())), input.signal);
           continue;
         }
         unreadable = 0;
@@ -564,6 +617,7 @@ export class LoncaAdapter implements Adapter {
     if (harness && !(harness instanceof LoncaHarnessError)) harness = new LoncaHarnessError(harness.message);
     if (harness) {
       await writeFile(path.join(L.inspect, 'harness-error.txt'), `${harness.stack ?? harness.message}\n`).catch(() => undefined);
+      (harness as LoncaHarnessError).details = details;
       throw harness;
     }
 

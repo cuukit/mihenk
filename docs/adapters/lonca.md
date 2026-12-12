@@ -49,7 +49,18 @@ login-shell wrapper.
    as a stdio MCP server.
 5. **Hand-off and follow.** `hand_off {issueKey: MH-1, queryLabel: Open, source: local}`,
    then `wait_for_events` (long poll, 20 s) and `task_status` in a loop.
-   Each stage or round change goes to `onProgress`. A question on an
+   A status that cannot be read is read again after a wait that doubles
+   from 1 s to 8 s, so the fifteen reads that end the attempt span about
+   95 s (in the pilot, fifteen failed reads with no wait came within 12 ms
+   and nothing told whether the app had gone). When the fifteenth fails,
+   `details.unreadableStatus` records the reads, their span, the last
+   answer and the app's process: its pid (found after the launch by its
+   DevTools port and binary, `details.appPid`), whether it was still that
+   app, and, once it had exited, its exit code and signal when Mihenk
+   started it as its own child (`MIHENK_LONCA_SANDBOX=1`); through
+   LaunchServices it is not Mihenk's child and the exit is recorded as
+   unknown (`app.err` may say more). A good read in between starts the
+   count again. Each stage or round change goes to `onProgress`. A question on an
    ordinary task gets the protocol's standing reply where the card allows
    it (below, "The standing reply"); nothing else is answered.
 6. **Cleanup, always** (done, stopped, timeout, abort, a harness failure):
@@ -133,7 +144,9 @@ first in the gate and is named in the tests guide.
 | `signal` aborted | `error: aborted` |
 | the package manager Lonca's setup will pick (by lock file) does not start in the clone with Lonca's PATH (`<manager> --version`), checked before the launch | the adapter throws: `infra`, `details.installerProblem` |
 | launch, DevTools, MCP or hand-off failed **before** a successful hand-off | the adapter throws: `infra` |
-| after the hand-off: the app crashed, an MCP call timed out, `task_status` unreadable 15 times in a row | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
+| after the hand-off: the app crashed, an MCP call timed out | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
+| `task_status` unreadable 15 times in a row (spaced reads, below), and the app's process had exited | `gave-up`, the error says the app had exited; `details.unreadableStatus` |
+| `task_status` unreadable 15 times in a row, and the app's process still running | the adapter throws: `infra` (Mihenk could not reach an app that had not stopped); `details.unreadableStatus` is kept in the record |
 
 **Outside stops, by kind** (Infra rule version 2). Lonca's questions carry
 free text and an optional place, never a structured cause, and the text can

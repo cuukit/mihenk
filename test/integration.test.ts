@@ -485,6 +485,13 @@ describe('the harness self-check', () => {
     expect(tool.preflights).toBe(1);
     expect(r.records[0]).toMatchObject({ outcome: 'stuck', infraRetries: 0 });
   });
+
+  it('a tool whose harness failed is infra, and the record keeps what the adapter had recorded', async () => {
+    const tool = new FakeAdapter('fake/thrown', () => ({ claim: 'done', throws: "Lonca's task status could not be read 15 times in a row; the app (pid 4242) was still running", details: { unreadableStatus: { reads: 15, app: { pid: 4242, running: true } } } }));
+    const r = await run([tool], { tier: 'pilot', repeats: 1, taskIds: ['ex-bulk-discount'] });
+    expect(r.records[0]).toMatchObject({ outcome: 'infra', details: { unreadableStatus: { reads: 15, app: { pid: 4242, running: true } } } });
+    expect(r.records[0]!.reason).toMatch(/^adapter failed: .*was still running/);
+  });
 });
 
 describe('--retry-infra', () => {
