@@ -118,7 +118,7 @@ tasks/<id>/
   solutions.enc    solutions/ once sealed, with solutions.sha256
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
-                   timeout_minutes, install_scripts; a real repository's
+                   timeout_minutes, install_scripts, test_files; a real repository's
                    fixture also source: { git, license }
   repo/            a synthetic fixture's source tree; Mihenk makes the git
                    repository from it. A fixture has repo/ or source:, never both
@@ -165,6 +165,9 @@ fixtures/<name>/
   and a `prepare`/`postinstall` script writes git hooks.
 - `source: { git: <url>, license: <spdx> }`: a real repository, fetched by
   commit instead of a `repo/` folder.
+- `test_files: { command: [..., "{files}"], match: [globs] }`: how to run
+  a list of the repository's test files, for the evidence figure
+  (docs/figures.md). Optional; one line; kept out of the fixture's hash.
 
 **Real repositories.** Each source URL gets one mirror under Mihenk's cache
 (`<cache>/sources/`), made with `git clone --mirror` and fetched again only
@@ -380,6 +383,16 @@ Unit of analysis: the task. Repeats are not independent samples.
   and per solved task.
 - **Consistency**: the distribution of p, and the share of tasks with mixed
   outcomes.
+- **Repeatable and verifiable work** (docs/figures.md), beside the score
+  and never part of it, on the score's attempts: *reliably solved* (the
+  share of scoring tasks solved in every repeat, not measured with one
+  repeat), *done precision* (of the attempts that claimed done, the share
+  solved), *evidence* (the branch carries a test of its own that fails on
+  the base's source and passes on the branch: presence, not relevance) and
+  *existing tests touched* (the share of attempts that modified or deleted
+  a protected test the repository had: information, not a fault). With
+  `claude-code` in the run, a **ceiling note** lists the scoring tasks it
+  solved in every repeat, where a harness can only match or lose.
 - **Slices**: by complexity, by area, by kind and by source (real or
   synthetic), over every scoring task, separately (never crossed), and only
   where a slice has at least 15 tasks; descriptive, without verdicts.

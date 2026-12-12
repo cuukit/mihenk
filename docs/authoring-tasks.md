@@ -90,6 +90,7 @@ install_scripts: false                          # true only if install cannot wo
 build: [[pnpm, build]]                          # optional: what the tests need built, run on the graded tree after install and the overlay
 license_excludes: ["**/ee/**"]                  # paths of the repository under another licence; no hidden file or patch hunk may touch them
 timeout_minutes: 15                             # the limit of each grading command
+test_files: { command: [pnpm, vitest, run, "{files}"], match: ["**/*.test.ts"] }   # optional, one line: runs a list of test files for the evidence figure
 ```
 
 `license` is the repository's SPDX identifier. Manifests, lockfiles and
@@ -105,6 +106,14 @@ attempt's workspace, and the tools are told it as the build command. Its
 outputs are never taken from the dependency cache, so a branch is always
 tested against what it builds, not against the base's build. A build that
 fails on the branch but not at the base is `broke-existing`.
+
+`test_files` tells the grader how to run a list of test files from the
+repository's root, for the evidence figure (docs/figures.md): `{files}` is
+replaced by the branch's test files, `match` narrows which of them are
+named. Add it only where one root command runs any test file of the
+repository, and check it once on a reference solution with the upstream
+tests as the branch's own: evidence should read `yes`. Write it on one
+line: it is kept out of the fixture's hash.
 
 `license_excludes` lists globs of paths under a licence other than
 `license` (an enterprise edition's folders, say). Check every LICENSE file

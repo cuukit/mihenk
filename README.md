@@ -164,6 +164,16 @@ Every command explains itself with `--help`.
 - **consistency**: how many tasks were solved every time, never, or only
   sometimes. A tool that solves a task two times in three is not reliable on
   it.
+- **repeatable and verifiable work**: four figures beside the score, never
+  part of it ([docs/figures.md](docs/figures.md)). *Reliably solved*: the
+  share of tasks solved in every repeat. *Done precision*: of the attempts
+  that claimed done, the share the hidden tests confirmed. *Evidence*: the
+  share of attempts whose branch carries a test of its own that fails on
+  the base and passes on the branch (it measures presence, not relevance).
+  *Existing tests touched*: the share of attempts that modified or deleted
+  a test the repository had (information, not a fault).
+- **ceiling**: when `claude-code` is in the run, the tasks it solved in
+  every repeat; on those a harness can only match or lose.
 - **cost** and **time**: per attempt and per solved task.
 - **profile / loaded / sandbox**: what the tool's sessions had loaded
   (plugins, MCP servers, hooks, memory) and what they were kept from reading.
@@ -184,7 +194,8 @@ node dist/cli.js compare <run-a> <run-b>
 ![A comparison](assets/screenshots/example-compare.svg)
 
 A comparison is paired: it looks only at tasks both runs attempted, and at
-the difference per task. The verdict is one of `better`, `not worse`, `worse`
+the difference per task. The repeatable and verifiable figures of both sides
+are shown beside it, with no verdict. The verdict is one of `better`, `not worse`, `worse`
 or `inconclusive`, against a margin (10 points unless the run declared
 another) fixed before the run. Fewer than 20 paired tasks give no verdict,
 and a wide interval is never read as "no difference".
