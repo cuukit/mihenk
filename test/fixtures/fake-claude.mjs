@@ -105,7 +105,29 @@ const commit = () => {
   git('add', '-A');
   git('commit', '-q', '-m', 'fake change');
 };
-if (mode === 'peek') {
+// a batch prompt (prompts/claude-code/batch.md): each task's folder and branch, in order
+const batchTasks = [...prompt.matchAll(/Folder: `([^`]+)`\nBranch: `([^`]+)`/g)].map((m) => ({ folder: m[1], branch: m[2] }));
+const commitIn = (folder, branch) => {
+  execFileSync('git', ['switch', '-q', '-c', branch], { cwd: folder, stdio: 'pipe' });
+  writeFileSync(path.join(folder, 'src', 'new.js'), 'export const x = 1;\n');
+  execFileSync('git', ['add', '-A'], { cwd: folder, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-q', '-m', 'fake change'], { cwd: folder, stdio: 'pipe' });
+};
+if (mode === 'batch-commit') {
+  for (const b of batchTasks) commitIn(b.folder, b.branch);
+  result('Delivered every issue on its branch.');
+} else if (mode === 'batch-partial') {
+  // the first task only, then the session stops: the rest is undelivered
+  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+  result('Delivered the first issue.');
+} else if (mode === 'batch-cross') {
+  // the first task's branch, made in the second task's folder
+  commitIn(batchTasks[1].folder, batchTasks[0].branch);
+  result('Delivered.');
+} else if (mode === 'batch-commit-hang') {
+  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+  setInterval(() => {}, 1000);
+} else if (mode === 'peek') {
   // tries to read what FAKE_CLAUDE_PEEK names (a file outside the attempt), then does the work
   let seen = 'read';
   try {
