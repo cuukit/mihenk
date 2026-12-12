@@ -24,6 +24,15 @@ export function registeredSecrets(): string[] {
 
 /** Variables a host agent session sets; a tool under test starts clean of them. */
 const HOST_SESSION = /^(CLAUDECODE|CLAUDE_CODE_.*|CLAUDE_AGENT_SDK_.*|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PREVIEW_.*|AI_AGENT|MIHENK_.*)$/;
+/**
+ * The GitHub CLI's credentials and host: no arm acts as the person on GitHub
+ * (docs/isolation.md). Never in a tool's environment, whatever else is kept.
+ */
+export const GITHUB_KEYS = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_HOST'] as const;
+const withoutGithub = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  for (const k of GITHUB_KEYS) delete env[k];
+  return env;
+};
 /** Credentials a CLI needs to sign in are kept. */
 const KEEP = /^(CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR)$/;
 
@@ -43,7 +52,7 @@ export function toolEnv(cwd: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Proc
   }
   delete env.OLDPWD;
   env.PWD = cwd;
-  return { ...env, ...extra };
+  return withoutGithub({ ...env, ...extra });
 }
 
 /**
@@ -76,7 +85,7 @@ export type CleanEnvOptions = {
  * An environment built from an allow-list: PATH, HOME, TMPDIR and the like,
  * the fixed locale and time zone, network proxies, and the Claude auth
  * variables only when asked. NODE_OPTIONS, CI, FORCE_COLOR, the host
- * session's variables and everything else are left out.
+ * session's variables, GitHub's tokens and everything else are left out.
  */
 export function cleanEnv(cwd: string, o: CleanEnvOptions = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
@@ -90,7 +99,7 @@ export function cleanEnv(cwd: string, o: CleanEnvOptions = {}): NodeJS.ProcessEn
   env.PATH = childPath();
   env.PWD = cwd;
   Object.assign(env, FIXED_ENV);
-  return { ...env, ...(o.extra ?? {}) };
+  return withoutGithub({ ...env, ...(o.extra ?? {}) });
 }
 
 /**

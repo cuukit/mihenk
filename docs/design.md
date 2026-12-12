@@ -46,7 +46,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
 - **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code`,
   `claude-code/prompted`.
 - **Protocol**: what every arm is given and how a question is answered,
-  frozen and numbered (docs/protocol.md; protocol 2 today). Runs of
+  frozen and numbered (docs/protocol.md; protocol 3 today). Runs of
   different protocols are never compared.
 - **Model setting**: a named, pinned choice of models and efforts
   (`models/<name>.yaml`).
@@ -268,8 +268,8 @@ often a well-specified task still ended on a question, so that always
 asking does not win. On a well-specified task a question first gets the
 protocol's standing reply, up to 3 times (docs/protocol.md); only what is
 left after that is a false stop, and the replies are reported as human
-effort. On a trap the first question ends the attempt. Every protocol-2 arm
-runs under this rule (`details.mayAsk: true`); an arm that does not report
+effort. On a trap the first question ends the attempt. Every arm since
+protocol 2 runs under this rule (`details.mayAsk: true`); an arm that does not report
 it shows "not measured". An `asked` is not checked against the question the trap
 expects: the reports list every question asked for a person to judge.
 

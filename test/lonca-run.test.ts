@@ -1,6 +1,7 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { toolEnv } from '../src/adapters/env.js';
 import { LoncaAdapter, LoncaHarnessError, unreadableWait, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
 import { projectDirName } from '../src/adapters/lonca/paths.js';
@@ -94,6 +95,40 @@ async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Part
 }
 
 describe('the Lonca adapter after the launch', () => {
+  it('a stand-in gh replaced while Lonca ran is not named in the scan manifest (abuse case)', async () => {
+    // Act: the app overwrites the stand-in as soon as it is launched
+    const { result, ws } = await attempt(() =>
+      harness(async () => ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } }), { launch: async (o) => void (await writeFile(path.join(o.env.PATH!.split(':')[0]!, 'gh'), '#!/bin/sh\nexit 0\n')) }),
+    );
+    // Assert
+    expect(result.details?.ghStubIntact).toBe(false);
+    const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { ghStub?: unknown };
+    expect(manifest.ghStub).toBeUndefined();
+  });
+
+  it("starts the app with Mihenk's stand-in gh first on PATH and no GitHub token; the scan manifest names the stand-in's log (abuse case)", async () => {
+    // Arrange: the person's GitHub token in Mihenk's environment
+    process.env.GH_TOKEN = 'ghp_person';
+    process.env.GITHUB_TOKEN = 'ghp_person2';
+    let launched: Record<string, string> = {};
+    try {
+      // Act
+      const { result, ws } = await attempt(() => harness(async () => ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } }), { launch: async (o) => void (launched = o.env) }));
+      // Assert: what the app gets, and what `open` itself runs with
+      const bin = launched.PATH!.split(':')[0]!;
+      expect(bin).toBe(path.join(path.resolve(ws.attemptDir), 'lonca', 'bin'));
+      expect(await readFile(path.join(bin, 'gh'), 'utf8')).toMatch(/MIHENK_GH_STATE=.*fake-gh/);
+      for (const env of [launched, toolEnv(ws.root)]) for (const k of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST']) expect(env[k]).toBeUndefined();
+      const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { ghStub?: { log: string }; harness: string[] };
+      expect(manifest.ghStub).toEqual({ log: 'lonca/gh-calls.jsonl' });
+      expect(result.details?.ghStubIntact).toBe(true);
+      expect(manifest.harness).toContain('lonca/gh-calls.jsonl');
+    } finally {
+      delete process.env.GH_TOKEN;
+      delete process.env.GITHUB_TOKEN;
+    }
+  });
+
   it('a crash after the hand-off is Lonca\'s failure: gave-up, with the cause kept (abuse case: not infra)', async () => {
     // Arrange: the MCP channel breaks on the first status read
     const h = harness(async () => {

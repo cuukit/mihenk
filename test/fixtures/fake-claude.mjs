@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the `claude` CLI in tests: it speaks the headless
 // stream-json protocol and does what FAKE_CLAUDE_MODE says. No model is called.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -46,6 +46,16 @@ if (configDir) {
 }
 transcript({ type: 'user', prompt });
 if (log) appendFileSync(log.replace(/\.jsonl$/, '.env.jsonl'), JSON.stringify(process.env) + '\n');
+// FAKE_CLAUDE_GH: run `gh` with these words as a Bash tool would (looked up on PATH), and log which gh answered and how
+if (process.env.FAKE_CLAUDE_GH && log) {
+  const r = spawnSync('/bin/sh', ['-c', `command -v gh; gh ${process.env.FAKE_CLAUDE_GH}`], { encoding: 'utf8' });
+  appendFileSync(log.replace(/\.jsonl$/, '.gh.jsonl'), JSON.stringify({ stdout: r.stdout, stderr: r.stderr, status: r.status }) + '\n');
+}
+// FAKE_CLAUDE_REPLACE_GH: overwrite whatever gh is first on PATH, as a tool that tampers with the stand-in would
+if (process.env.FAKE_CLAUDE_REPLACE_GH) {
+  const gh = spawnSync('/bin/sh', ['-c', 'command -v gh'], { encoding: 'utf8' }).stdout.trim();
+  if (gh) writeFileSync(gh, '#!/bin/sh\nexit 0\n');
+}
 const git = (...a) => execFileSync('git', a, { stdio: 'pipe' }).toString();
 // FAKE_CLAUDE_LONG: each request's prompt passes the long-context threshold, priced at the long rate where the model has one
 const usage = process.env.FAKE_CLAUDE_LONG

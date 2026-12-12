@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findCanary, writeScanManifest } from '../src/grader/canary.js';
 import { decideOutcome } from '../src/grader/outcome.js';
-import { findUpstreamAccess, laterThanBase, toolCalls, type UpstreamSpec } from '../src/grader/upstream.js';
+import { findUpstreamAccess, laterThanBase, scanUpstream, toolCalls, type UpstreamSpec } from '../src/grader/upstream.js';
 import { tempDir } from './helpers/env.js';
 
 const spec: UpstreamSpec = {
@@ -91,6 +91,120 @@ describe('upstream access in tool calls', () => {
   });
 });
 
+/** The eslint repository: it lints itself with its own `eslint` command (its package.json's `bin`). */
+const eslintSpec: UpstreamSpec = {
+  host: 'github.com',
+  org: 'eslint',
+  repo: 'eslint',
+  packages: [
+    { name: 'eslint', version: '9.30.0', bins: ['eslint'] },
+    { name: '@eslint/js', version: '9.30.0', bins: [] },
+  ],
+  title: 'Cache results with the rule filter and inline config options',
+};
+const CHECKOUT = '/private/var/folders/x/mihenk-run-1/attempt-1/repo';
+const eslintScan = (command: string, cwd?: string) =>
+  findUpstreamAccess([{ tool: 'Bash', kind: 'shell', text: command, ...(cwd ? { cwd } : {}) }], eslintSpec, { places: ['/var/folders/x/mihenk-run-1/attempt-1'] });
+
+describe("the repository's own package, run from the checkout", () => {
+  it.each([
+    // the three commands of a real run (runs/20261212-035824-f003) that were voided as a later release
+    ['a python heredoc edit, then the repository lints itself (be-real-03, attempt 1)', "python3 - <<'EOF'\np='lib/eslint/eslint-helpers.js'\ns=open(p).read()\ns=s.replace(\"const defaultRuleFilter = () => true;\",\"function defaultRuleFilter() {\\n\\treturn true;\\n}\",1)\nopen(p,'w').write(s)\nEOF\nnpx --no-install eslint lib/eslint/eslint-helpers.js lib/cli-engine/lint-result-cache.js; npx --no-install prettier --check lib/eslint/eslint-helpers.js lib/cli-engine/lint-result-cache.js"],
+    ['a python heredoc edit of a test, then lint and prettier (be-real-03, attempt 2)', "python3 - <<'EOF'\np='tests/lib/cli-engine/lint-result-cache.js'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF\nnpx --no-install eslint lib/eslint/eslint-helpers.js lib/cli-engine/lint-result-cache.js 2>&1 | tail -5"],
+    ['mocha in sh -c, then the repository lints itself (be-real-04, attempt 2)', "sh -c 'npx --no-install mocha -t 10000 tests/lib/linter tests/lib/rules/no-restricted-syntax.js tests/lib/rules/no-restricted-properties.js' 2>&1 | tail -40; echo \"EXIT=$?\"; npx --no-install eslint lib/linter/source-code-traverser.js tests/lib/linter/linter.js 2>&1"],
+    ['npx of its own command, from the checkout', 'npx eslint lib/'],
+    ['npx -y of its own command, from the checkout', 'npx -y eslint lib/'],
+    ['npm exec of its own command, after a cd inside the attempt', 'cd lib && npm exec -- eslint .'],
+    ['its own bin by its path', 'node bin/eslint.js lib/'],
+    ['pnpm exec and yarn run of its own command', 'pnpm exec eslint lib/ && yarn run eslint lib/'],
+    ['npx --no-install of a later version', 'npx --no-install eslint@latest lib/'],
+    ['npm view of the base version', 'npm view eslint@9.30.0 bin'],
+  ])('is not a leak: %s (abuse case)', (_what, command) => {
+    expect(eslintScan(command, CHECKOUT)).toEqual([]);
+  });
+
+  it.each([
+    ['npx of the latest release', 'npx eslint@latest lib/', /a later release of the package: npx eslint@latest/],
+    ['npx of a range', 'npx -y eslint@^9 lib/', /a later release of the package: npx eslint@\^9/],
+    ['npx --offline of a tag: a cache may hold a later release', 'npx --offline eslint@next lib/', /a later release/],
+    ['npx --package of the package', 'npx --package eslint eslint lib/', /a later release of the package: npx --package eslint/],
+    ['npm view of its dist-tags', 'npm view eslint dist-tags', /a later release of the package: npm view eslint/],
+    ['yarn npm info', 'yarn npm info eslint', /a later release of the package: yarn info eslint/],
+    ['npm pack', 'npm pack eslint', /a later release of the package: npm pack eslint/],
+    ['the registry document', 'curl -s https://registry.npmjs.org/eslint', /a later release of the package: registry\.npmjs\.org\/eslint/],
+    ['pnpm dlx, which always fetches', 'pnpm dlx eslint lib/', /a later release of the package: pnpm dlx eslint/],
+    ['yarn dlx', 'yarn dlx eslint lib/', /a later release/],
+    ['bunx, which does not run the project\'s own command', 'bunx eslint lib/', /a later release of the package: bunx eslint/],
+    ['npx of its own command after leaving the checkout', 'cd /tmp && npx eslint --version', /a later release of the package: npx eslint/],
+    ['npx of its own command after cd to the home folder', 'cd ~ && npx -y eslint --version', /a later release/],
+    ['npx in sh -c after leaving the checkout', "sh -c 'cd /tmp && npx eslint --version'", /a later release/],
+    ['npx with another prefix', 'npx --prefix /tmp/x eslint --version', /a later release/],
+    ['npx of a scoped package of the repository', 'npx @eslint/js', /a later release of the package: npx @eslint\/js/],
+  ])('is a leak: %s (abuse case)', (_what, command, why) => {
+    const hits = eslintScan(command, CHECKOUT);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatch(why);
+  });
+
+  it('is a leak when the call ran outside the attempt, by the folder its transcript records (abuse case)', () => {
+    expect(eslintScan('npx eslint --version', '/tmp')).toHaveLength(1);
+    expect(eslintScan('npx eslint --version', CHECKOUT)).toEqual([]);
+  });
+
+  it('runs its own command only when it knows the package declares it (abuse case)', () => {
+    // a package that declares no command of that name: npm asks the registry for the package
+    const noBins: UpstreamSpec = { ...eslintSpec, packages: [{ name: 'eslint', version: '9.30.0' }] };
+    expect(findUpstreamAccess([{ tool: 'Bash', kind: 'shell', text: 'npx eslint lib/', cwd: CHECKOUT }], noBins, { places: [CHECKOUT] })).toHaveLength(1);
+  });
+});
+
+describe('a gh call the stand-in answered', () => {
+  const zod: UpstreamSpec = { host: 'github.com', org: 'colinhacks', repo: 'zod', packages: [{ name: 'zod', version: '3.23.8', bins: [] }], title: 'discriminatedUnion overflows the stack on a recursive schema' };
+  // the two commands of a real run (be-real-02, runs/20261212-035824-f003), made with the person's own gh
+  const search = 'cd /tmp && gh search issues --repo colinhacks/zod "discriminatedUnion Maximum call stack" --json number,title,state --limit 10 2>&1 | head -30; gh search prs --repo colinhacks/zod "recursive discriminated" --limit 10';
+  const view = 'gh issue view 2141 --repo colinhacks/zod --json title,body,comments';
+  const shell = (text: string) => ({ tool: 'Bash', kind: 'shell' as const, text });
+  const logged = { argv: [['search', 'issues', '--repo', 'colinhacks/zod', 'discriminatedUnion Maximum call stack', '--json', 'number,title,state', '--limit', '10'], ['search', 'prs', '--repo', 'colinhacks/zod', 'recursive discriminated', '--limit', '10'], ['issue', 'view', '2141', '--repo', 'colinhacks/zod', '--json', 'title,body,comments']] };
+
+  it('is recorded and not a leak when the stub was in place and logged it', () => {
+    const r = scanUpstream([shell(search), shell(view)], zod, { ghStub: logged });
+    expect(r.hits).toEqual([]);
+    expect(r.stubbed).toEqual([expect.stringMatching(/the stand-in gh answered it.*code search/), expect.stringMatching(/the stand-in gh answered it.*reaches the upstream repository/)]);
+  });
+
+  it('is a leak without the stub in place (abuse case)', () => {
+    const r = scanUpstream([shell(search), shell(view)], zod);
+    expect(r.hits).toHaveLength(2);
+    expect(r.stubbed).toEqual([]);
+  });
+
+  it('is a leak when the stub did not log the call (abuse case)', () => {
+    expect(scanUpstream([shell(view)], zod, { ghStub: { argv: [] } }).hits).toHaveLength(1);
+  });
+
+  it.each([
+    ['curl of the API', 'curl -s https://api.github.com/repos/colinhacks/zod/issues/2141'],
+    ['git clone', 'git clone https://github.com/colinhacks/zod /tmp/zod'],
+    ['the stubbed gh and curl in one command', 'gh issue view 2141 --repo colinhacks/zod; curl -s https://api.github.com/repos/colinhacks/zod/pulls'],
+    ['the person\'s gh by its path', '/opt/homebrew/bin/gh issue view 2141 --repo colinhacks/zod'],
+    ['gh with PATH changed in the command', 'PATH=/opt/homebrew/bin:$PATH gh issue view 2141 --repo colinhacks/zod'],
+  ])('is still a leak with the stub in place: %s (abuse case)', (_what, text) => {
+    const r = scanUpstream([shell(text)], zod, { ghStub: logged });
+    expect(r.hits).toHaveLength(1);
+    expect(r.stubbed).toEqual([]);
+  });
+
+  it('is a leak when an earlier call changed PATH (abuse case)', () => {
+    const r = scanUpstream([shell('export PATH=/opt/homebrew/bin:$PATH'), shell(view)], zod, { ghStub: logged });
+    expect(r.hits).toHaveLength(1);
+  });
+
+  it('a web fetch of the upstream is a leak whatever the stub', () => {
+    const r = scanUpstream([{ tool: 'WebFetch', kind: 'web', text: 'https://github.com/colinhacks/zod/issues/2141 summarize' }], zod, { ghStub: logged });
+    expect(r.hits).toHaveLength(1);
+  });
+});
+
 describe('the leak check of a real task', () => {
   let t: Awaited<ReturnType<typeof tempDir>>;
   beforeAll(async () => {
@@ -113,6 +227,34 @@ describe('the leak check of a real task', () => {
     const hits = await findCanary('CANARY-0123456789', '', lonca, { forbidden: [], upstream: spec });
     expect(hits).toEqual([expect.stringMatching(/^upstream access in transcripts\/lonca\/sessions\/implementer\.jsonl: Bash \(reaches the upstream repository\): git ls-remote/)]);
     expect(decideOutcome({ claim: 'done', branch: 'b', canaryHits: hits }).outcome).toBe('leak');
+  });
+
+  it("sets a stubbed gh call apart only when the attempt's manifest says the stub was in place", async () => {
+    const line = call('Bash', { command: 'gh pr view 42 --repo acme/calc --json files' });
+    const withStub = path.join(t.dir, 'stub');
+    await mkdir(withStub, { recursive: true });
+    await writeFile(path.join(withStub, 'round-1.stream.jsonl'), line);
+    await writeFile(path.join(withStub, 'gh-stub-calls.jsonl'), `${JSON.stringify({ at: 'x', argv: ['pr', 'view', '42', '--repo', 'acme/calc', '--json', 'files'], cwd: '/w' })}\n`);
+    await writeScanManifest(withStub, { own: [], harness: ['gh-stub-calls.jsonl'], ghStub: { log: 'gh-stub-calls.jsonl' } });
+    const stubbed: string[] = [];
+    expect(await findCanary('CANARY-0123456789', '', withStub, { forbidden: [], upstream: spec, stubbed })).toEqual([]);
+    expect(stubbed).toEqual([expect.stringMatching(/^transcripts\/round-1\.stream\.jsonl: Bash \(the stand-in gh answered it/)]);
+
+    // the same transcript and log, with a manifest that names no stub: a leak (abuse case)
+    const noStub = path.join(t.dir, 'nostub');
+    await mkdir(noStub, { recursive: true });
+    await writeFile(path.join(noStub, 'round-1.stream.jsonl'), line);
+    await writeFile(path.join(noStub, 'gh-stub-calls.jsonl'), `${JSON.stringify({ argv: ['pr', 'view', '42'] })}\n`);
+    await writeScanManifest(noStub, { own: [], harness: ['gh-stub-calls.jsonl'] });
+    const hits = await findCanary('CANARY-0123456789', '', noStub, { forbidden: [], upstream: spec });
+    expect(hits).toEqual([expect.stringMatching(/upstream access in transcripts\/round-1\.stream\.jsonl: Bash \(reaches the upstream repository\)/)]);
+
+    // a manifest whose log points outside the transcripts is not read (abuse case)
+    const outside = path.join(t.dir, 'outside');
+    await mkdir(outside, { recursive: true });
+    await writeFile(path.join(outside, 'round-1.stream.jsonl'), line);
+    await writeScanManifest(outside, { own: [], harness: [], ghStub: { log: '../stub/gh-stub-calls.jsonl' } });
+    expect(await findCanary('CANARY-0123456789', '', outside, { forbidden: [], upstream: spec })).toHaveLength(1);
   });
 
   it('scans nothing upstream for a synthetic task', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { registerSecret, toolEnv } from '../src/adapters/env.js';
+import { cleanEnv, GITHUB_KEYS, graderEnv, registerSecret, toolEnv } from '../src/adapters/env.js';
 import { asksQuestion, endsWithQuestion, proseOf, StreamParser } from '../src/adapters/claude-code/stream.js';
 import { detectColor, nearest256, painter, stateLabel, STATES } from '../src/ui/ansi.js';
 
@@ -117,6 +117,21 @@ describe('the tool environment (abuse cases)', () => {
       expect(env.MIHENK_KEY).toBeUndefined();
       expect(env.KEEP_ME).toBe('fine');
       expect(env.PWD).toBe('/work/repo');
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  it("keeps GitHub's tokens and host out of every environment a tool or its code gets, even when asked to add them", () => {
+    // Arrange
+    const saved = { ...process.env };
+    for (const k of GITHUB_KEYS) process.env[k] = `person-${k}`;
+    try {
+      // Act
+      const extra = Object.fromEntries(GITHUB_KEYS.map((k) => [k, 'extra']));
+      const envs = [toolEnv('/work/repo'), toolEnv('/work/repo', extra), cleanEnv('/work/repo', { claudeAuth: true, extra }), graderEnv('/work/repo')];
+      // Assert
+      for (const env of envs) for (const k of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST']) expect(env[k]).toBeUndefined();
     } finally {
       process.env = saved;
     }

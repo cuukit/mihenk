@@ -3,8 +3,18 @@
 What every arm is given, how a question is answered, and which pair makes the
 headline. Mihenk measures harnesses, not models: each tool runs as a person
 would use it, and no arm is handed what another tool sells. The protocol is
-frozen and numbered; this page is **protocol 2**. Code: `src/runner/protocol.ts`,
+frozen and numbered; this page is **protocol 3**. Code: `src/runner/protocol.ts`,
 `src/adapters/repo-facts.ts`.
+
+## What changed from protocol 2
+
+Under protocol 2 the Claude Code arms ran the person's own, signed-in GitHub
+CLI, while Lonca's arm found Mihenk's stand-in `gh` first on its PATH: the
+arms did not run in the same environment, and a run could read the upstream's
+issues as the person. Protocol 3 puts a stand-in `gh` that answers nothing
+first on the Claude Code arms' PATH and keeps GitHub's tokens out of every
+arm's environment (docs/isolation.md, "GitHub"); the prompts, the reply and
+the repository facts are unchanged.
 
 ## The five rules
 
@@ -131,7 +141,7 @@ per arm beside the false-stop line. The false-stop line counts what still
 ends as a question on a well-specified task: a question after the reply
 limit, or one the tool keeps for the person. Trap figures do not change.
 
-Under protocol 2 every arm runs under the same question rule, so every arm
+Since protocol 2 every arm runs under the same question rule, so every arm
 reports `details.mayAsk: true` and its trap and false-stop figures are
 measured.
 
@@ -141,7 +151,7 @@ Nothing in `prompts/`, the standing reply, its limit, or the repository
 facts' wording and layout changes once a held-out run under this protocol
 has been seen. A change is a new protocol number.
 
-`run.json` records `provenance.protocol` (2) and `provenance.protocolHash`, a
+`run.json` records `provenance.protocol` (3) and `provenance.protocolHash`, a
 hash of the reply text, the limit and the renderer's output on a fixture
 that has every fact; the prompt files are hashed on their own
 (`provenance.prompts`). A run stored without a protocol number is protocol 1.
@@ -149,13 +159,13 @@ that has every fact; the prompt files are hashed on their own
 - `compare` refuses two runs of different protocols, or of one protocol
   whose hashes differ; `--force` compares them anyway, flagged, with no
   verdict.
-- `mihenk run --resume` refuses a run of an earlier protocol, with or
-  without `--force-resume`: its arms no longer run.
+- `mihenk run --resume` refuses a run of an earlier protocol (1 or 2), with
+  or without `--force-resume`: its arms no longer run as they did.
 - `mihenk run` refuses protocol 1's arm names (`claude-code/naive`,
   `claude-code/strong`) and names the arms that replace them.
-- `mihenk report` still reads a protocol-1 run. Its first line says the run
-  was made under a superseded protocol and that its comparisons are not
-  comparable with protocol-2 runs; it never makes a public figure.
+- `mihenk report` still reads a run of protocol 1 or 2. Its first line says
+  the run was made under a superseded protocol and that its figures are not
+  comparable with protocol-3 runs; it never makes a public figure.
 
 ## Differences that remain
 
@@ -175,6 +185,9 @@ that has every fact; the prompt files are hashed on their own
   recommends. Claude Code's reply tells it to go with what it recommends.
 - **Permission modes.** The Claude Code arms bypass permissions; Lonca's
   stage agents run in `auto` mode.
+- **The stand-in `gh`.** Lonca's answers the pull-request calls its
+  pipeline makes; the Claude Code arms', which open no pull request, answers
+  nothing. Both refuse everything else, and neither is the person's.
 - **The facts' form.** Claude Code gets the app's start line with its port in
   prose; Lonca has the command and the port in its config keys and hands
   the port to its agents itself. Lonca's guide also carries its worktree

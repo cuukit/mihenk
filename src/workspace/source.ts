@@ -245,18 +245,25 @@ export async function lfsPatternsOf(url: string, sha: string): Promise<string[]>
 }
 
 /** The repository's published packages at the commit: the name and version of every package.json that is not private. */
-export async function packagesOf(url: string, sha: string): Promise<{ name: string; version: string | null }[]> {
-  const out: { name: string; version: string | null }[] = [];
+export async function packagesOf(url: string, sha: string): Promise<{ name: string; version: string | null; bins: string[] }[]> {
+  const out: { name: string; version: string | null; bins: string[] }[] = [];
   for (const e of await treeEntries(url, sha)) {
     if (path.posix.basename(e.path) !== 'package.json' || e.type !== 'blob' || e.path.split('/').includes('node_modules')) continue;
     try {
-      const doc = JSON.parse((await readBlob(url, e.blob)).toString('utf8')) as { name?: unknown; version?: unknown; private?: unknown };
-      if (typeof doc.name === 'string' && doc.name && doc.private !== true) out.push({ name: doc.name, version: typeof doc.version === 'string' ? doc.version : null });
+      const doc = JSON.parse((await readBlob(url, e.blob)).toString('utf8')) as { name?: unknown; version?: unknown; private?: unknown; bin?: unknown };
+      if (typeof doc.name === 'string' && doc.name && doc.private !== true) out.push({ name: doc.name, version: typeof doc.version === 'string' ? doc.version : null, bins: binsOf(doc.name, doc.bin) });
     } catch {
       // a fixture's broken package.json names no package
     }
   }
   return out;
+}
+
+/** The commands a package.json's `bin` declares: a string is one named after the package (its scope dropped). */
+export function binsOf(name: string, bin: unknown): string[] {
+  if (typeof bin === 'string') return [name.replace(/^@[^/]+\//, '')];
+  if (bin && typeof bin === 'object' && !Array.isArray(bin)) return Object.keys(bin);
+  return [];
 }
 
 /**

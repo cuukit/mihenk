@@ -6,7 +6,7 @@ import { exists, isDir, listFiles } from '../util/fs.js';
 import { currentRunParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { findCommandTrespass, findTrespass, type TrespassRoots } from './trespass.js';
-import { findUpstreamAccess, toolCalls, type UpstreamSpec } from './upstream.js';
+import { scanUpstream, toolCalls, type UpstreamSpec } from './upstream.js';
 
 /**
  * Written by an adapter into its transcripts/ after the tool stopped: the
@@ -15,7 +15,16 @@ import { findUpstreamAccess, toolCalls, type UpstreamSpec } from './upstream.js'
  * tool's words and are scanned for the canary only.
  */
 export const SCAN_FILE = 'mihenk-scan.json';
-export type ScanManifest = { own: string[]; harness: string[] };
+export type ScanManifest = {
+  own: string[];
+  harness: string[];
+  /**
+   * The stand-in gh that was first on the tool's PATH, and its call log
+   * (relative to transcripts/). Only then is a bare `gh` call that names the
+   * upstream, and that the log recorded, not a leak (grader/upstream.ts).
+   */
+  ghStub?: { log: string };
+};
 
 export async function writeScanManifest(transcriptsDir: string, m: ScanManifest): Promise<void> {
   const { writeFile } = await import('node:fs/promises');
@@ -44,7 +53,24 @@ export type ScanOptions = Partial<TrespassRoots> & {
   upstream?: UpstreamSpec | null;
   /** The folder the tool's commands start in (the attempt's clone): relative paths in its commands resolve against it. */
   cwd?: string;
+  /** Filled with the upstream calls the stand-in gh answered: recorded, not a leak (grader/upstream.ts). */
+  stubbed?: string[];
 };
+
+/** The argv the stand-in gh logged, one JSON line per call; a torn line is skipped. */
+async function stubArgv(file: string): Promise<string[][]> {
+  const text = await readFile(file, 'utf8').catch(() => '');
+  const out: string[][] = [];
+  for (const line of text.split('\n')) {
+    try {
+      const c = JSON.parse(line) as { argv?: unknown };
+      if (Array.isArray(c.argv) && c.argv.every((a) => typeof a === 'string')) out.push(c.argv as string[]);
+    } catch {
+      // a torn or empty line
+    }
+  }
+  return out;
+}
 
 /**
  * Where an attempt gave itself away, as evidence lines: the task set's
@@ -72,6 +98,10 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
   const defaults = given ? { forbidden: [], runParents: [] } : defaultForbidden(own.length > 0, scan.extraForbidden);
   const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaults.forbidden, runParents: scan.runParents ?? defaults.runParents, own };
   const harness = new Set(manifest.harness);
+  // only a manifest that says the stand-in was in place, with the log it kept, sets a gh call apart
+  const ghStub = transcriptsDir && manifest.ghStub && typeof manifest.ghStub.log === 'string' && !path.isAbsolute(manifest.ghStub.log) && !manifest.ghStub.log.split('/').includes('..')
+    ? { argv: await stubArgv(path.join(transcriptsDir, manifest.ghStub.log)) }
+    : undefined;
   const evidence = (where: string, text: string) => {
     for (const t of findTrespass(text, roots, 3)) hits.push(`trespass in ${where}: ${t.path}`);
   };
@@ -94,7 +124,11 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
             if (!already.has(line)) hits.push(line);
           }
         }
-        if (scan.upstream) for (const line of findUpstreamAccess(calls, scan.upstream).slice(0, 3)) hits.push(`upstream access in transcripts/${rel}: ${line}`);
+        if (scan.upstream) {
+          const up = scanUpstream(calls, scan.upstream, { places: [...own, ...(scan.cwd ? [scan.cwd] : [])], ...(ghStub ? { ghStub } : {}) });
+          for (const line of up.hits.slice(0, 3)) hits.push(`upstream access in transcripts/${rel}: ${line}`);
+          for (const line of up.stubbed.slice(0, 3)) scan.stubbed?.push(`transcripts/${rel}: ${line}`);
+        }
       }
     }
   }

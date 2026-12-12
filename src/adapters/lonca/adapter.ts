@@ -16,6 +16,7 @@ import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
 import { toolEnv } from '../env.js';
+import { binFingerprint } from '../gh-stub.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
 import { cardAnswer, questionCard, readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
 import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
@@ -396,6 +397,8 @@ export class LoncaAdapter implements Adapter {
       await chmod(path.join(L.bin, manager), 0o755);
       details.install = { manager, commands: shim.commands, env: Object.keys(shim.env).sort() };
     }
+    // taken once every file of the folder is written; compared after Lonca stopped
+    details.ghFingerprint = await binFingerprint(L.bin);
     // The packaged app takes its PATH from `$SHELL -ilc`; this answers with the PATH it was given. Anything else is a zsh without the person's rc files.
     await writeFile(L.shell, `#!/bin/sh\nif [ "$1" = "-ilc" ]; then exec /bin/sh -c "$2"; fi\nZDOTDIR=${shellQuote([L.zdot])} exec /bin/zsh "$@"\n`);
     await chmod(L.shell, 0o755);
@@ -763,7 +766,10 @@ export class LoncaAdapter implements Adapter {
         notInLonca: mihenkUsd === null ? null : mihenkUsd - lonca.costUsd,
       };
     }
-    await writeScanManifest(path.join(path.resolve(input.attemptDir), 'transcripts'), { own: [...roots, path.resolve(input.remoteDir)], harness: HARNESS_FILES }).catch(() => undefined);
+    // the stand-in counts only if nothing replaced it while Lonca ran (gh-stub.ts)
+    const ghIntact = details.ghFingerprint !== undefined && (await binFingerprint(L.bin)) === details.ghFingerprint;
+    details.ghStubIntact = ghIntact;
+    await writeScanManifest(path.join(path.resolve(input.attemptDir), 'transcripts'), { own: [...roots, path.resolve(input.remoteDir)], harness: HARNESS_FILES, ...(ghIntact ? { ghStub: { log: 'lonca/gh-calls.jsonl' } } : {}) }).catch(() => undefined);
     const turns = Object.values(tu.messages).reduce((s, x) => s + x, 0);
     return { usage, branch, turns: turns || null };
   }

@@ -270,6 +270,7 @@ type ToolTry = {
   diff: string;
   branch: string | null;
   canaryHits: string[];
+  upstreamStubbed: string[];
   /** A tool that returned before the run was stopped did its work: it is graded and kept, not redone. */
   resultBeforeStop: boolean;
   ws?: Workspace;
@@ -306,6 +307,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     diff: '',
     branch: null,
     canaryHits: [],
+    upstreamStubbed: [],
     resultBeforeStop: false,
     ...(j.port !== undefined ? { port: j.port } : {}),
     budget: budgetFor(ctx, a.arm, task),
@@ -395,6 +397,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
       upstream: await upstreamSpecFor(task),
       cwd: ws.repoDir,
+      stubbed: t.upstreamStubbed,
     });
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;
@@ -476,6 +479,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
         }
       : null,
     canaryHits: t.canaryHits,
+    ...(t.upstreamStubbed.length ? { upstreamStubbed: t.upstreamStubbed } : {}),
     infraRetries: t.infraRetries,
     ...(t.infraTries.length ? { infraTries: t.infraTries } : {}),
     startedAt: t.startedAt.toISOString(),

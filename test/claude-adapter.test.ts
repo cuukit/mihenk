@@ -132,6 +132,47 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     }
   });
 
+  it.each(['stock', 'prompted'] as const)("%s: the stand-in gh is first on PATH, refuses every call and logs it; the person's gh never runs (abuse case)", async (variant) => {
+    // Arrange: a GitHub token in Mihenk's environment and in the adapter's extra variables
+    process.env.GH_TOKEN = 'ghp_person';
+    process.env.GITHUB_TOKEN = 'ghp_person2';
+    process.env.GH_HOST = 'github.example.com';
+    const ghLog = process.env.FAKE_CLAUDE_LOG!.replace(/\.jsonl$/, '.gh.jsonl');
+    const before = (await readFile(ghLog, 'utf8').catch(() => '')).split('\n').filter(Boolean).length;
+    try {
+      // Act
+      const { result, ws } = await attempt(variant, 'commit', {}, { FAKE_CLAUDE_GH: 'issue view 1 --repo acme/calc', GH_ENTERPRISE_TOKEN: 'ghe_person' });
+      // Assert: every call of the session found the stub first
+      const runs = (await readFile(ghLog, 'utf8')).split('\n').filter(Boolean).slice(before).map((l) => JSON.parse(l) as { stdout: string; stderr: string; status: number });
+      expect(runs.length).toBe(variant === 'stock' ? 1 : 2);
+      const stub = path.join(ws.attemptDir, 'claude-code', 'bin', 'gh');
+      for (const r of runs) expect(r).toEqual({ stdout: `${stub}\n`, stderr: 'gh: not available in this environment\n', status: 1 });
+      const logged = (await readFile(path.join(ws.attemptDir, 'transcripts', 'gh-stub-calls.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as { argv: string[] });
+      expect(logged.map((l) => l.argv)).toEqual(runs.map(() => ['issue', 'view', '1', '--repo', 'acme/calc']));
+      expect(result.details?.ghStub).toEqual({ bin: stub, log: 'transcripts/gh-stub-calls.jsonl', intact: true });
+      const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { harness: string[]; ghStub: unknown };
+      expect(manifest).toMatchObject({ harness: ['gh-stub-calls.jsonl'], ghStub: { log: 'gh-stub-calls.jsonl' } });
+      // no GitHub credential or host reached the tool
+      const envs = (await readFile(process.env.FAKE_CLAUDE_LOG!.replace(/\.jsonl$/, '.env.jsonl'), 'utf8')).trim().split('\n');
+      const env = JSON.parse(envs[envs.length - 1]!) as Record<string, string>;
+      for (const k of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GH_HOST']) expect(env[k]).toBeUndefined();
+      expect(env.PATH!.split(':')[0]).toBe(path.dirname(stub));
+    } finally {
+      delete process.env.GH_TOKEN;
+      delete process.env.GITHUB_TOKEN;
+      delete process.env.GH_HOST;
+    }
+  });
+
+  it('a stand-in the tool replaced is not named in the scan manifest, so its gh calls stay leaks (abuse case)', async () => {
+    // Act
+    const { result, ws } = await attempt('stock', 'commit', {}, { FAKE_CLAUDE_REPLACE_GH: '1' });
+    // Assert
+    expect(result.details?.ghStub).toMatchObject({ intact: false });
+    const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { ghStub?: unknown };
+    expect(manifest.ghStub).toBeUndefined();
+  });
+
   it('prompted: names the test and gate commands and the branch, then resumes the same session to review', async () => {
     const before = (await calls()).length;
     const { result } = await attempt('prompted', 'commit');

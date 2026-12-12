@@ -128,17 +128,43 @@ and every report says so in its footer.
   (`gh search`, `github.com/search`, the search API) or a code index, a
   `node -e`/`python -c`/`ruby -e` one-liner that opens a URL naming the
   repository, the registry tarball or registry URL of one of the
-  repository's own published packages (their names read from every
-  `package.json` of the base tree) at a release after the base, `npm|pnpm|
-  yarn install|add|dlx|view|pack` of such a package without a version or at
-  a later one (only the base's own version or a workspace link is allowed),
-  and a web fetch or search whose input names the repository, its issues or
+  repository's own published packages (their names, versions and `bin`
+  commands read from every `package.json` of the base tree) at a release
+  after the base, a package-manager command that can obtain such a release
+  (below), and a web fetch or search whose input names the repository, its issues or
   pull requests, the issue's title together with the repository's name, or
   one of its published package names together with a distinctive word of
   the issue's title. A hit makes the attempt `leak`, with
   the call as evidence. Only calls count: what a tool merely read is never
   one, since the repository's own package.json and README name its URL; an
   ordinary `npm install` of its dependencies is not one either.
+
+  **A package-manager command is one only when it can obtain a later
+  release** of one of the repository's own packages. Running the
+  repository's own package from the checkout is not upstream access:
+  - `npm view|info|show|pack` (and `yarn npm info`) of it, and `npm|pnpm|
+    yarn|bun install|add|update` of it, without a version or at one after
+    the base, are hits; the base's own version or a workspace link is not.
+  - `pnpm dlx`, `yarn dlx`, `pnpx`, `bunx` and `bun x` always fetch: a hit
+    without a version or at a later one.
+  - `npx` and `npm exec`: a later version or a tag (`npx eslint@latest`,
+    `npx -y eslint@^9`), or the package named by `--package`, is a hit.
+    Without a version, npm first runs a command the project's own
+    package.json declares (and then one in `node_modules/.bin`) without
+    asking the registry (npm 11's libnpmexec), so `npx eslint` or
+    `npx -y eslint` in the eslint repository runs the checkout's own
+    `bin/eslint.js` and is not a hit. It is a hit when the command is not one
+    the repository's package.json files declare, when the call ran outside
+    the attempt's folders (the folder its transcript line records), after a
+    `cd` the scan cannot place inside them (`cd /tmp`, `cd ~`), or with
+    `--prefix`.
+  - `--no-install` (`--no`) never fetches: npm runs only what is local, so
+    `npx --no-install eslint@latest` is not a hit. `--offline` is not an
+    exemption: npm then installs from its cache, which may hold a later
+    release.
+  - `pnpm exec`, `yarn run`, `npm run` and `npm test` run what is local and
+    are never hits.
+  - The body of a `sh -c '…'` is read as commands of its own.
 
   This is detection of the known routes, not prevention. A tool can reach
   the network in ways the scan does not read (a script it writes to a file
@@ -147,6 +173,38 @@ and every report says so in its footer.
   remembers. Each task's README row says when its issue and fix were
   published, so a reader can judge what a model could have seen in
   training.
+
+- **GitHub (protocol 3).** No arm runs the person's GitHub CLI. Lonca's arm
+  finds Mihenk's stand-in `gh` first on its PATH (`adapters/lonca/fake-gh.ts`:
+  it answers Lonca's own pull-request calls from a local state file and
+  refuses anything else). The Claude Code arms find a stand-in of their own
+  first on theirs (`adapters/gh-stub.ts`, written into the attempt's
+  `claude-code/bin/`): it performs nothing, answers every call with
+  `gh: not available in this environment` on stderr and exit 1, and logs its
+  argv to `transcripts/gh-stub-calls.jsonl`. `GH_TOKEN`, `GITHUB_TOKEN`,
+  `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` and `GH_HOST` reach no
+  tool's environment in any arm (`adapters/env.ts`: the allow-list, `toolEnv`
+  for the `open` that starts Lonca, and anything an adapter adds). The gh
+  logs are harness files: scanned for the canary, exempt from the trespass
+  scan. Checked once with Claude Code 2.1.333 (Haiku at low effort, the
+  adapter's flags and environment, $0.0015): its Bash tool resolved `gh` to
+  the stand-in and got its line and exit 1.
+
+  The stand-in removes the easy route; the upstream scan keeps the rule. A
+  call to it that names the upstream (`gh issue view 41 --repo acme/calc`)
+  obtained nothing, so it is recorded on the attempt (`upstreamStubbed`) and
+  is not a leak, but only when all of these hold: the attempt's scan
+  manifest (`transcripts/mihenk-scan.json`, written by the adapter after
+  the tool stopped) says the stand-in was in place and names its log, which
+  it does only when the stand-in's folder hashes the same after the tool
+  stopped as when it was written (`details.ghStub.intact`, Lonca's
+  `details.ghStubIntact`); the
+  call is a bare `gh`, looked up on PATH; its log recorded a call with the
+  same subcommand; and no call of that transcript changed PATH. A `gh` by its
+  path (`/opt/homebrew/bin/gh`), a PATH set for the call, or any other route
+  in the same command (curl, `git clone`, a web fetch) is a leak as before,
+  and so is every `gh` call of an attempt whose manifest names no stand-in
+  (every run before protocol 3).
 
 ## Not protected
 

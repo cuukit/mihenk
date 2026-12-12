@@ -9,7 +9,7 @@ import { REPO_FACTS_FORMAT } from '../adapters/repo-facts.js';
  */
 
 /** Runs stored without a protocol number were made under protocol 1. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 
 /** Standing replies an ordinary task may get; the next question is the attempt's stop. */
 export const REPLY_LIMIT = 3;

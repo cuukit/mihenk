@@ -22,7 +22,8 @@ on to see how pure it is.
 
 The screenshots on this page are the output of one real run of the example
 tasks, made with the commands under [Quick start](#quick-start) under
-protocol 2 (docs/protocol.md).
+protocol 2 (docs/protocol.md); protocol 3 changed what a tool can reach
+(the stand-in `gh`), not what a report shows.
 
 ## Contents
 

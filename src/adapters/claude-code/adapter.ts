@@ -12,6 +12,7 @@ import { exists, isDir } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
 import { cleanEnv } from '../env.js';
+import { binFingerprint, GH_STUB_LOG, installGhStub } from '../gh-stub.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust } from '../lonca/forget.js';
 import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths.js';
 import { freePort } from '../lonca/proc.js';
@@ -101,12 +102,15 @@ export class ClaudeCodeAdapter implements Adapter {
     return this.opts.bin ?? 'claude';
   }
 
-  private env(cwd: string): NodeJS.ProcessEnv {
+  /** `ghBin`: the folder of the attempt's stand-in gh, put first on PATH (gh-stub.ts). */
+  private env(cwd: string, ghBin?: string): NodeJS.ProcessEnv {
     const profile = claudeProfile();
-    return cleanEnv(cwd, {
+    const env = cleanEnv(cwd, {
       claudeAuth: true,
       extra: { ...ISOLATION_ENV, ...(profile.configDir ? { CLAUDE_CONFIG_DIR: profile.configDir } : {}), ...(this.opts.env ?? {}) },
     });
+    if (ghBin) env.PATH = `${ghBin}:${env.PATH ?? ''}`;
+    return env;
   }
 
   async versions(): Promise<Record<string, string>> {
@@ -161,6 +165,9 @@ export class ClaudeCodeAdapter implements Adapter {
     const sessionId = randomUUID();
     const transcripts = path.join(input.attemptDir, 'transcripts');
     await mkdir(transcripts, { recursive: true });
+    // the person's own gh never runs: the same stand-in place Lonca's arm has (docs/isolation.md)
+    const ghBin = await installGhStub(path.join(path.resolve(input.attemptDir), 'claude-code', 'bin'), path.join(transcripts, GH_STUB_LOG));
+    const ghPrint = await binFingerprint(ghBin);
     const branch = `mihenk/${input.issue.key}`;
     const { model, effort } = input.models.default;
     const profile = claudeProfile();
@@ -226,7 +233,7 @@ export class ClaudeCodeAdapter implements Adapter {
       sandbox = wrapped.report;
       const r = await exec(wrapped.argv, {
         cwd: input.repoDir,
-        env: this.env(input.repoDir),
+        env: this.env(input.repoDir, ghBin),
         input: text,
         signal: input.signal,
         timeoutMs: Math.max(1_000, deadline - Date.now()),
@@ -354,6 +361,8 @@ export class ClaudeCodeAdapter implements Adapter {
     }
 
     const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    // a stand-in the tool changed may not have been the gh it ran
+    const ghIntact = (await binFingerprint(ghBin)) === ghPrint;
     const forget = await this.forget(input, profile, sessionId);
     // Usage counted the way Lonca's is, from the session's transcripts; the CLI's figure stays as a cross-check.
     const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;
@@ -391,6 +400,7 @@ export class ClaudeCodeAdapter implements Adapter {
       // protocol 2: every arm runs under the same question rule, so its trap and false-stop figures are measured
       mayAsk: true,
       sandbox,
+      ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact },
       port,
       wallMs: Date.now() - started,
     };
@@ -400,7 +410,7 @@ export class ClaudeCodeAdapter implements Adapter {
     const auto = await this.commitLeftovers(input);
     details.autoCommitted = auto;
     const found = (await this.committedBranch(input, branch)) ?? auto;
-    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [] });
+    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG], ...(ghIntact ? { ghStub: { log: GH_STUB_LOG } } : {}) });
 
     const answered = { replies };
     if (mainFail?.endedBy === 'budget-cap') {

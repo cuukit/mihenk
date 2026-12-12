@@ -34,10 +34,10 @@ function protocolOne(arms: string[]): { meta: RunMeta; records: AttemptRecord[] 
 }
 
 describe('the protocol constants', () => {
-  it('holds the standing reply word for word, a limit of three, and protocol 2', () => {
+  it('holds the standing reply word for word, a limit of three, and protocol 3', () => {
     expect(STANDING_REPLY).toBe('I have nothing to add to the issue as written. Go with what you recommend; where you recommend nothing, use your own judgement. Then finish the task.');
     expect(REPLY_LIMIT).toBe(3);
-    expect(PROTOCOL).toBe(2);
+    expect(PROTOCOL).toBe(3);
     expect(protocolHash()).toMatch(/^[0-9a-f]{64}$/);
   });
 
@@ -152,14 +152,33 @@ describe('protocol 1 runs', () => {
       ['claude-code/naive', 'legacy'],
     ]);
     expect(fig.public.publishable).toBe(false);
-    expect(fig.public.reasons[0]).toBe('the run was made under protocol 1, superseded by protocol 2');
+    expect(fig.public.reasons[0]).toBe('the run was made under protocol 1, superseded by protocol 3');
     const text = renderRun(painter('none'), fig);
     expect(text.split('\n')[0]).toMatch(/^! protocol 1, superseded: this run's arms and comparisons were made under an earlier protocol/);
     expect(renderRunHtml(fig)).toContain('data-flag="superseded"');
-    // a protocol-2 run carries no banner
+    // a run of the current protocol carries no banner
     const now = runFigures(publishable(['lonca', 'claude-code']).meta, publishable(['lonca', 'claude-code']).records, { resamples: 20 });
     expect(now.superseded).toBeNull();
     expect(renderRun(painter('none'), now)).not.toContain('superseded');
+  });
+});
+
+describe('protocol 2 runs', () => {
+  it('carry the same first-line banner, are never public, and are not compared with the current protocol (abuse case)', () => {
+    // Arrange: a run as protocol 2 stored it (the person's own gh on the Claude Code arms' PATH)
+    const r = publishable(['lonca', 'claude-code']);
+    const two = { ...r.meta, provenance: { ...r.meta.provenance!, protocol: 2 } };
+    // Act
+    const fig = runFigures(two, r.records, { resamples: 20 });
+    // Assert
+    expect(fig.protocol).toBe(2);
+    expect(fig.superseded).toMatch(/^protocol 2, superseded: this run's arms and comparisons were made under an earlier protocol \(protocol 3 is current/);
+    expect(renderRun(painter('none'), fig).split('\n')[0]).toMatch(/^! protocol 2, superseded/);
+    expect(fig.public.reasons[0]).toBe('the run was made under protocol 2, superseded by protocol 3');
+    // human effort is measured from protocol 2 on
+    expect(fig.arms[0]!.humanEffort.measured).toBe(true);
+    const side = (meta: RunMeta) => ({ meta, records: r.records, arm: 'lonca' });
+    expect(() => compareRuns(side(two), side(publishable(['lonca', 'claude-code']).meta), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 2; run-a: protocol 3\)/);
   });
 });
 
@@ -170,16 +189,16 @@ describe('compare across protocols', () => {
     const b = publishable(['lonca']);
     const side = (r: typeof a) => ({ meta: r.meta, records: r.records, arm: 'lonca' });
     // Act and assert
-    expect(() => compareRuns(side(a), side(b), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 1; run-a: protocol 2\)/);
+    expect(() => compareRuns(side(a), side(b), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 1; run-a: protocol 3\)/);
     const c = compareRuns(side(a), side(b), { margin: 10, resamples: 50, force: true });
-    expect(c.forced).toContain('the protocols differ (run-a: protocol 1; run-a: protocol 2)');
+    expect(c.forced).toContain('the protocols differ (run-a: protocol 1; run-a: protocol 3)');
     expect(c.paired.descriptive).toBe(true);
     expect(c.paired.reasons.join(' ')).toMatch(/forced across a difference: the protocols differ/);
     expect(renderComparison(painter('none'), c)).toMatch(/FORCED: the protocols differ/);
     expect(renderComparisonHtml(c)).toContain('data-flag="superseded"');
   });
 
-  it('refuses two protocol-2 runs whose standing reply, limit or facts format differ (abuse case)', () => {
+  it('refuses two runs of the current protocol whose standing reply, limit or facts format differ (abuse case)', () => {
     const a = publishable(['lonca']);
     const b = publishable(['lonca']);
     const doctored = { ...b.meta, provenance: { ...b.meta.provenance!, protocolHash: '0'.repeat(64) } };

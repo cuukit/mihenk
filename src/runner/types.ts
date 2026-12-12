@@ -210,6 +210,8 @@ export type AttemptRecord = {
   install?: { ms: number; cached: boolean };
   grader: GraderSummary | null;
   canaryHits: string[];
+  /** Calls to the stand-in gh that named the upstream: refused, so they obtained nothing and are not a leak (docs/isolation.md). */
+  upstreamStubbed?: string[];
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */
   infraRetries: number;
   /** The earlier infra tries' cost, so money spent on them is reported, never lost. */

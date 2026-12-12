@@ -372,7 +372,12 @@ describe('resume', () => {
         delete m.provenance!.protocol;
         delete m.provenance!.protocolHash;
       });
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 1 and Mihenk now runs protocol 2/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 1 and Mihenk now runs protocol 3/);
+    });
+
+    it('refuses a protocol-2 run, even with --force-resume (abuse case)', async () => {
+      await doctor((m) => (m.provenance!.protocol = 2));
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 2 and Mihenk now runs protocol 3/);
     });
 
     it('refuses a changed standing reply, reply limit or repository facts format', async () => {

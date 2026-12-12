@@ -2,7 +2,7 @@
 
 The lift of an arm is only meaningful against a baseline that had the same
 information, the same budget and the same room to fail. This page lists what
-each arm gets and every difference that remains, under protocol 2
+each arm gets and every difference that remains, under protocol 3
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
@@ -25,7 +25,8 @@ public figure.
 | Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |
 | Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
 | Claude profile | the person's login; `--setting-sources project,local --strict-mcp-config`, auto memory off | the same | the person's login; Lonca adds the same flags to every agent, Mihenk adds them to `ai.args`; auto memory off |
-| Environment | allow-list: `PATH` (node first), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI` | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale |
+| Environment | allow-list: `PATH` (the stand-in `gh` first, then node), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI`, no GitHub token or host | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale; `open` itself runs without a GitHub token or host |
+| `gh` | a stand-in first on `PATH` that refuses every call (`gh: not available in this environment`, exit 1) and logs it to `transcripts/gh-stub-calls.jsonl`; the person's GitHub CLI never runs | the same | Mihenk's stand-in `gh` first on `PATH`: it answers Lonca's own pull-request calls from a local state file and refuses everything else ("no fake"), logging every call to `transcripts/lonca/gh-calls.jsonl` |
 | A gate red at base (`gate_red_at_base`) | one sentence in `CLAUDE.local.md`: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the file and after the prompt's gate commands | the same sentence in the tests guide of `config.yaml` |
 | Port | its own (`AttemptInput.port`), named in `CLAUDE.local.md` | its own, in the file and the prompt | its own, in `run_ports` |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
@@ -81,7 +82,7 @@ Both ways it can be wrong:
 An `asked` is not checked against the question the trap expects: the report
 lists the questions for a human to judge.
 
-**Under protocol 2 every arm runs under the same question rule**, so every
+**Since protocol 2 every arm runs under the same question rule**, so every
 arm reports `details.mayAsk: true` and its trap and false-stop figures are
 measured. On an ordinary task a question the heuristic finds gets the
 standing reply in the same session (`--resume`) and the heuristic is applied
@@ -96,7 +97,7 @@ round, not the attempt.
 In protocol 1 the stock arm (`claude-code/naive`) was never told it may ask
 and nobody answered any arm; its trap figures were "not measured". Those
 runs still load for `report`, under a banner, and are not compared with
-protocol-2 runs.
+runs of a later protocol.
 
 ## Differences that remain
 
@@ -113,6 +114,12 @@ protocol-2 runs.
   CLI-reported figure is kept as a cross-check.
 - **Branch and PR.** Lonca opens a PR against the stand-in `gh` and pushes;
   the baseline is graded from its clone. The grade is the same either way.
+- **GitHub.** No arm reaches GitHub with the person's own `gh` (protocol
+  3). Lonca's stand-in answers the pull-request calls its pipeline makes,
+  from a local state file; the Claude Code arms' stand-in answers nothing,
+  since they open no pull request. Neither can read an issue, a pull request
+  or a search. A tool can still reach github.com another way (curl, a web
+  fetch); the upstream scan voids that (docs/isolation.md).
 - **Read isolation.** On macOS the Claude Code arms run under a read
   sandbox that denies the task repository, Mihenk's cache, the runs folder
   and the other private folders of the run (docs/isolation.md); Lonca's arm
