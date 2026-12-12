@@ -33,7 +33,16 @@ export async function privateDir(prefix: string): Promise<string> {
   return dir;
 }
 
-/** Whether a path lies in the run's parent (every attempt's and grader's folder). */
+/**
+ * Whether a name below the run's parent has the shape `privateDir` gives:
+ * every secret there (another attempt, a grader, a sandbox profile) lives in
+ * such a folder. Any case: macOS opens `ATTEMPT-ABC…` as `attempt-abc…`.
+ */
+export function isPrivateDirName(name: string): boolean {
+  return /^[^/]+-[0-9a-f]{32}$/i.test(name);
+}
+
+/** The run's parent (every attempt's and grader's folder), or null before the first private folder. */
 export function currentRunParent(): string | null {
   return parent;
 }

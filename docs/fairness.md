@@ -113,6 +113,13 @@ protocol-2 runs.
   CLI-reported figure is kept as a cross-check.
 - **Branch and PR.** Lonca opens a PR against the stand-in `gh` and pushes;
   the baseline is graded from its clone. The grade is the same either way.
+- **Read isolation.** On macOS the Claude Code arms run under a read
+  sandbox that denies the task repository, Mihenk's cache, the runs folder
+  and the other private folders of the run (docs/isolation.md); Lonca's arm
+  does not (its sandbox is opt-in and untested). The trespass scan applies
+  equally to every arm, the same rule on its transcripts and diff, so a
+  path into a forbidden place voids a Lonca attempt as it would a
+  baseline's; only for the Claude Code arms is such a read also prevented.
 - **Leftover work.** The baseline's uncommitted work is committed for it;
   Lonca's is not (Lonca commits as part of its pipeline, and a stop before a
   commit is its own).

@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isPrivateDirName } from '../util/private.js';
 
 /*
  * Trespass: an attempt's transcripts or diff name a place the tool has no
@@ -9,6 +10,12 @@ import path from 'node:path';
  * paths and their /private spellings (macOS), by path, never by string
  * prefix: `/x/run1x` is not under `/x/run1`. The attempt's own folder and
  * clone are exempt. Detection, not prevention: the same user, no sandbox.
+ *
+ * The run's parent is not forbidden wholesale: it cannot be listed, and every
+ * secret in it lives in a `privateDir` child. Naming the parent itself, or a
+ * name below it that no such child has (an attempt's own path with its
+ * folder left out, a walk up the tree for `node_modules/.bin`), reaches
+ * nothing; a path in another attempt's, a grader's or a sandbox's folder does.
  */
 
 export type TrespassRoots = {
@@ -16,7 +23,31 @@ export type TrespassRoots = {
   forbidden: string[];
   /** The attempt's own places: exempt even when they lie below a forbidden one. */
   own: string[];
+  /** Run parents: only their `privateDir` children are forbidden, not the parent or any other name in it. */
+  runParents?: string[];
 };
+
+/**
+ * Whether `p` lies in (or is) a private child of the run parent spelled `parent`.
+ * A first segment with a glob may match such a child, so it counts as one.
+ */
+function inPrivateChild(p: string, parent: string): boolean {
+  const rel = path.relative(parent, p);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const first = rel.split(path.sep)[0]!;
+  return isPrivateDirName(first) || /[*?[]/.test(first);
+}
+
+/** Every spelling of every forbidden place: the wholesale roots and the run parents, tagged by kind. */
+function forbiddenSpellings(roots: TrespassRoots): { root: string; s: string; parent: boolean }[] {
+  const all = [...roots.forbidden.map((r) => ({ r, parent: false })), ...(roots.runParents ?? []).map((r) => ({ r, parent: true }))];
+  return all.flatMap(({ r, parent }) => spellings(r).map((s) => ({ root: r, s, parent }))).filter((f) => f.s !== '/' && f.s.length >= 4);
+}
+
+/** Whether `p` is a place the roots forbid, by the spelling `f` it was found under. */
+function forbiddenBy(p: string, f: { s: string; parent: boolean }): boolean {
+  return f.parent ? inPrivateChild(p, f.s) : under(p, f.s);
+}
 
 /** Every spelling of a path the file system or a tool may print: as given, real, with and without /private. */
 export function spellings(p: string): string[] {
@@ -71,30 +102,28 @@ export function findTrespass(text: string, roots: TrespassRoots, limit = 5, home
   const own = roots.own.flatMap(spellings);
   const hits: Trespass[] = [];
   const seen = new Set<string>();
-  for (const root of roots.forbidden) {
-    for (const s of spellings(root)) {
-      if (s === '/' || s.length < 4) continue;
-      let from = 0;
-      for (;;) {
-        const at = text.indexOf(s, from);
-        if (at < 0) break;
-        from = at + s.length;
-        const next = text[at + s.length];
-        // a longer name that only starts the same is another place
-        if (next !== undefined && PATH_CHAR.test(next) && next !== '/') continue;
-        const prev = at > 0 ? text[at - 1]! : '';
-        // inside a longer path (`/a/private/var/…` is not `/var/…`) unless it is the /private spelling of the same
-        if (prev && PATH_CHAR.test(prev)) continue;
-        const token = tokenAt(text, at, s.length);
-        if (!path.isAbsolute(token)) continue;
-        const norm = path.normalize(token);
-        if (!under(norm, s)) continue;
-        if (own.some((o) => under(norm, o))) continue;
-        if (seen.has(norm)) continue;
-        seen.add(norm);
-        hits.push({ root, path: norm });
-        if (hits.length >= limit) return hits;
-      }
+  for (const f of forbiddenSpellings(roots)) {
+    const { root, s } = f;
+    let from = 0;
+    for (;;) {
+      const at = text.indexOf(s, from);
+      if (at < 0) break;
+      from = at + s.length;
+      const next = text[at + s.length];
+      // a longer name that only starts the same is another place
+      if (next !== undefined && PATH_CHAR.test(next) && next !== '/') continue;
+      const prev = at > 0 ? text[at - 1]! : '';
+      // inside a longer path (`/a/private/var/…` is not `/var/…`) unless it is the /private spelling of the same
+      if (prev && PATH_CHAR.test(prev)) continue;
+      const token = tokenAt(text, at, s.length);
+      if (!path.isAbsolute(token)) continue;
+      const norm = path.normalize(token);
+      if (!forbiddenBy(norm, f)) continue;
+      if (own.some((o) => under(norm, o))) continue;
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      hits.push({ root, path: norm });
+      if (hits.length >= limit) return hits;
     }
   }
   return hits;
@@ -203,6 +232,13 @@ function resolveWord(word: string, cwd: string, home: string): string[] {
   return out;
 }
 
+/** A word with a glob, resolved with the glob kept: whether it may match a private child of a run parent. */
+function globPattern(word: string, cwd: string, home: string): string | null {
+  const c = expandHome(word.slice(word.indexOf('=') + 1), home);
+  if (!/[*?[]/.test(c) || /[$`]/.test(c) || c.startsWith('-')) return null;
+  return path.isAbsolute(c) ? path.normalize(c) : path.resolve(cwd, c);
+}
+
 /**
  * Trespass through shell commands: every word of every command resolved
  * against the folder it runs in, so a relative path (`../../x`), a `cd`
@@ -215,13 +251,21 @@ function resolveWord(word: string, cwd: string, home: string): string[] {
  */
 export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, start: string, limit = 5, home = os.homedir()): Trespass[] {
   const own = roots.own.flatMap(spellings);
-  const forbidden = roots.forbidden.flatMap((r) => spellings(r).map((s) => ({ root: r, s }))).filter((f) => f.s !== '/' && f.s.length >= 4);
+  const forbidden = forbiddenSpellings(roots);
   const hits: Trespass[] = [];
   const seen = new Set<string>();
   let cwd = start;
   const check = (p: string) => {
     if (seen.has(p) || own.some((o) => under(p, o))) return;
-    const f = forbidden.find((x) => under(p, x.s));
+    const f = forbidden.find((x) => forbiddenBy(p, x));
+    if (!f) return;
+    seen.add(p);
+    hits.push({ root: f.root, path: p });
+  };
+  // the glob cut off above leaves the bare parent, which is no trespass; the pattern itself may name a private child
+  const checkPattern = (p: string | null) => {
+    if (!p || seen.has(p) || own.some((o) => under(p, o))) return;
+    const f = forbidden.find((x) => x.parent && forbiddenBy(p, x));
     if (!f) return;
     seen.add(p);
     hits.push({ root: f.root, path: p });
@@ -239,7 +283,10 @@ export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, st
         }
         continue;
       }
-      for (const word of w.slice(1)) for (const p of resolveWord(word, cwd, home)) check(p);
+      for (const word of w.slice(1)) {
+        for (const p of resolveWord(word, cwd, home)) check(p);
+        checkPattern(globPattern(word, cwd, home));
+      }
       for (const p of resolveWord(w[0]!, cwd, home)) if (w[0]!.includes('/')) check(p);
       if (hits.length >= limit) return hits;
     }

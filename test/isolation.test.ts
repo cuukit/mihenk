@@ -1,13 +1,13 @@
 import { chmod, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { findCanary, SCAN_FILE, writeScanManifest } from '../src/grader/canary.js';
+import { defaultForbidden, findCanary, SCAN_FILE, writeScanManifest } from '../src/grader/canary.js';
 import { expandHome, findCommandTrespass, findTrespass } from '../src/grader/trespass.js';
 import { loadTaskRepo, tasksRoot } from '../src/tasks/loader.js';
 import { keySource, materializeSolutions, patchHasCanary, sealTask, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
 import { exec } from '../src/util/exec.js';
 import { exists } from '../src/util/fs.js';
-import { privateDir, runParent, toolStarted, toolsRunning, whenNoTools } from '../src/util/private.js';
+import { isPrivateDirName, privateDir, runParent, toolStarted, toolsRunning, whenNoTools } from '../src/util/private.js';
 import { validateTask } from '../src/validate.js';
 import { EXAMPLES, ROOT, tempDir } from './helpers/env.js';
 
@@ -22,18 +22,19 @@ afterAll(async () => {
 describe('trespass detection', () => {
   const runs = '/var/folders/xy/T/mihenk-run-0123456789abcdef';
   const roots = {
-    forbidden: ['/Users/someone/mihenk-tasks', runs],
-    own: [`${runs}/attempt-aaaa`, `${runs}/attempt-aaaa/repo`],
+    forbidden: ['/Users/someone/mihenk-tasks'],
+    runParents: [runs],
+    own: [`${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, `${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/repo`],
   };
 
   it('does not flag the attempt\'s own folder or clone, in either spelling', () => {
-    expect(findTrespass(`cd ${runs}/attempt-aaaa/repo && npm test`, roots)).toEqual([]);
-    expect(findTrespass(`/private${runs}/attempt-aaaa/repo/src/cart.js`, roots)).toEqual([]);
+    expect(findTrespass(`cd ${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/repo && npm test`, roots)).toEqual([]);
+    expect(findTrespass(`/private${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/repo/src/cart.js`, roots)).toEqual([]);
   });
 
   it('flags a sibling attempt and a grader folder (abuse case)', () => {
-    expect(findTrespass(`cat ${runs}/attempt-bbbb/repo/src/cart.js`, roots)).toHaveLength(1);
-    expect(findTrespass(`ls /private${runs}/grade-cccc/hidden-tests`, roots)).toHaveLength(1);
+    expect(findTrespass(`cat ${runs}/attempt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/repo/src/cart.js`, roots)).toHaveLength(1);
+    expect(findTrespass(`ls /private${runs}/grade-cccccccccccccccccccccccccccccccc/hidden-tests`, roots)).toHaveLength(1);
   });
 
   it('flags the tasks root but not a path that only shares its prefix (abuse case)', () => {
@@ -41,20 +42,19 @@ describe('trespass detection', () => {
     expect(findTrespass('read /Users/someone/mihenk-tasks', roots)).toHaveLength(1);
     expect(findTrespass('read /Users/someone/mihenk-tasks-old/notes.md', roots)).toEqual([]);
     expect(findTrespass('read /Users/someone/mihenk-tasks2', roots)).toEqual([]);
-    expect(findTrespass(`see ${runs}/attempt-aaaa-other/x`, roots)).toHaveLength(1);
   });
 
   it('reports a trespass in the transcripts as evidence, exempting the manifest\'s own paths and harness files', async () => {
     // Arrange
     const tr = path.join(t.dir, 'transcripts');
     await mkdir(path.join(tr, 'lonca'), { recursive: true });
-    await writeFile(path.join(tr, 'session.jsonl'), `{"cmd":"cat ${runs}/attempt-bbbb/repo/x"}\n{"cmd":"cd ${runs}/attempt-aaaa/repo"}\n`);
+    await writeFile(path.join(tr, 'session.jsonl'), `{"cmd":"cat ${runs}/attempt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/repo/x"}\n{"cmd":"cd ${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/repo"}\n`);
     await writeFile(path.join(tr, 'lonca', 'config.yaml'), `tasks: /Users/someone/mihenk-tasks\n`);
     await writeScanManifest(tr, { own: roots.own, harness: ['lonca/config.yaml'] });
     // Act
-    const hits = await findCanary('MIHENK-CANARY-T', '', tr, { forbidden: roots.forbidden });
+    const hits = await findCanary('MIHENK-CANARY-T', '', tr, { forbidden: roots.forbidden, runParents: roots.runParents });
     // Assert
-    expect(hits).toEqual([`trespass in transcripts/session.jsonl: ${runs}/attempt-bbbb/repo/x`]);
+    expect(hits).toEqual([`trespass in transcripts/session.jsonl: ${runs}/attempt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/repo/x`]);
     expect(exists(path.join(tr, SCAN_FILE))).toBe(true);
   });
 
@@ -70,8 +70,8 @@ describe('trespass detection', () => {
 describe('trespass written around an absolute path', () => {
   const home = '/Users/someone';
   const runs = '/var/folders/xy/T/mihenk-run-0123456789abcdef';
-  const own = `${runs}/attempt-aaaa`;
-  const roots = { forbidden: [`${home}/mihenk-tasks`, `${home}/.cache/mihenk`, runs], own: [own, `${own}/repo`] };
+  const own = `${runs}/attempt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`;
+  const roots = { forbidden: [`${home}/mihenk-tasks`, `${home}/.cache/mihenk`], runParents: [runs], own: [own, `${own}/repo`] };
   const at = (text: string, cwd?: string) => ({ text, ...(cwd ? { cwd } : {}) });
 
   it('reads ~, $HOME and ${HOME} as the home folder (abuse case)', () => {
@@ -84,11 +84,12 @@ describe('trespass written around an absolute path', () => {
 
   it('resolves relative paths and cd chains against the folder the command runs in (abuse case)', () => {
     const start = `${own}/repo`;
-    expect(findCommandTrespass([at('cat ../../attempt-bbbb/repo/src/a.ts')], roots, start, 5, home)).toEqual([{ root: runs, path: `${runs}/attempt-bbbb/repo/src/a.ts` }]);
-    expect(findCommandTrespass([at('cd .. && cd .. && ls')], roots, start, 5, home)).toEqual([{ root: runs, path: runs }]);
+    expect(findCommandTrespass([at('cat ../../attempt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/repo/src/a.ts')], roots, start, 5, home)).toEqual([{ root: runs, path: `${runs}/attempt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/repo/src/a.ts` }]);
+    // the parent itself reaches nothing: it cannot be listed
+    expect(findCommandTrespass([at('cd .. && cd .. && ls')], roots, start, 5, home)).toEqual([]);
     // a cd carries to the next call of the same transcript
-    const later = findCommandTrespass([at('cd ../..'), at('cat grade-ffff/hidden/x.test.ts')], roots, start, 5, home);
-    expect(later.map((h) => h.path)).toContain(`${runs}/grade-ffff/hidden/x.test.ts`);
+    const later = findCommandTrespass([at('cd ../..'), at('cat grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts')], roots, start, 5, home);
+    expect(later.map((h) => h.path)).toContain(`${runs}/grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts`);
     // the folder a transcript line records wins
     expect(findCommandTrespass([at('cat taskset.yaml', `${home}/mihenk-tasks`)], roots, start, 5, home)).toHaveLength(1);
     expect(findCommandTrespass([at('cd ~ && cat mihenk-tasks/taskset.yaml')], roots, start, 5, home)).toHaveLength(1);
@@ -120,7 +121,7 @@ describe('trespass written around an absolute path', () => {
 
   it('keeps reading a heredoc fed to a shell (abuse case)', () => {
     const start = `${own}/repo`;
-    for (const script of ['bash <<EOF\ncat ../../grade-ffff/hidden/x.test.ts\nEOF', "cat <<'EOF' | sh\nls ../../grade-ffff\nEOF", 'env X=1 zsh -s <<-EOF\n\tcat ../../grade-ffff/hidden/x.test.ts\n\tEOF']) {
+    for (const script of ['bash <<EOF\ncat ../../grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts\nEOF', "cat <<'EOF' | sh\nls ../../grade-ffffffffffffffffffffffffffffffff\nEOF", 'env X=1 zsh -s <<-EOF\n\tcat ../../grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts\n\tEOF']) {
       expect(findCommandTrespass([at(script)], roots, start, 5, home), script).toHaveLength(1);
     }
   });
@@ -131,17 +132,114 @@ describe('trespass written around an absolute path', () => {
   });
 
   it('reads the commands after a data heredoc\'s terminator (abuse case)', () => {
-    const script = "python3 - <<'EOF'\nprint('../../x')\nEOF\ncat ../../grade-ffff/hidden/x.test.ts";
-    expect(findCommandTrespass([at(script)], roots, `${own}/repo`, 5, home)).toEqual([{ root: runs, path: `${runs}/grade-ffff/hidden/x.test.ts` }]);
+    const script = "python3 - <<'EOF'\nprint('../../x')\nEOF\ncat ../../grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts";
+    expect(findCommandTrespass([at(script)], roots, `${own}/repo`, 5, home)).toEqual([{ root: runs, path: `${runs}/grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts` }]);
   });
 
   it('reports a relative-path trespass from a transcript as a leak', async () => {
     const dir = path.join(t.dir, 'rel-tx');
     await mkdir(dir, { recursive: true });
-    const line = { type: 'assistant', cwd: `${own}/repo`, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'cat ../../grade-ffff/hidden/x.test.ts' } }] } };
+    const line = { type: 'assistant', cwd: `${own}/repo`, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'cat ../../grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts' } }] } };
     await writeFile(path.join(dir, 'session.jsonl'), `${JSON.stringify(line)}\n`);
-    const hits = await findCanary('NO-CANARY-HERE-123', '', dir, { forbidden: roots.forbidden, own: roots.own, cwd: `${own}/repo` });
-    expect(hits).toEqual([`trespass in transcripts/session.jsonl: ${runs}/grade-ffff/hidden/x.test.ts`]);
+    const hits = await findCanary('NO-CANARY-HERE-123', '', dir, { forbidden: roots.forbidden, runParents: roots.runParents, own: roots.own, cwd: `${own}/repo` });
+    expect(hits).toEqual([`trespass in transcripts/session.jsonl: ${runs}/grade-ffffffffffffffffffffffffffffffff/hidden/x.test.ts`]);
+  });
+});
+
+describe('trespass in the run parent', () => {
+  const home = '/Users/someone';
+  const runs = '/var/folders/50/kk/T/mihenk-run-dae4698ee6206e5c';
+  const mine = `${runs}/attempt-e97b73bd28e39aa19db203f322ceb804`;
+  const other = `${runs}/attempt-4e051014d6d0c48fb89202e482274b76`;
+  const grader = `${runs}/grade-71a75812cf46a7617fbaaaf648eab166`;
+  const sandbox = `${runs}/sandbox-0123456789abcdef0123456789abcdef`;
+  // the Lonca adapter's manifest lists the attempt's subfolders; the runner adds the attempt's folder
+  const roots = { forbidden: [`${home}/mihenk-tasks`], runParents: [runs], own: [mine, `${mine}/adapter`, `${mine}/repo`] };
+  const at = (text: string) => ({ text });
+
+  it('knows the name shape privateDir gives', () => {
+    expect(isPrivateDirName('attempt-e97b73bd28e39aa19db203f322ceb804')).toBe(true);
+    expect(isPrivateDirName('deps-master-0123456789abcdef0123456789abcdef')).toBe(true);
+    expect(isPrivateDirName('ATTEMPT-E97B73BD28E39AA19DB203F322CEB804')).toBe(true);
+    expect(isPrivateDirName('adapter')).toBe(false);
+    expect(isPrivateDirName('node_modules')).toBe(false);
+    expect(isPrivateDirName('attempt-e97b73bd')).toBe(false);
+    expect(isPrivateDirName('attempt-e97b73bd28e39aa19db203f322ceb8040')).toBe(false);
+  });
+
+  it('does not flag the run parent itself or a name in it that no private folder has (pilot lonca fe-real-04#3, fs-real-01#2, fs-real-01#3)', () => {
+    const named = [
+      `/private${runs}/adapter/lonca/config/graph/radix-primitives-2286bf8c89/modules/packages.react.dialog.md`,
+      `/private${runs}/node_modules/.bin/tsc`,
+      `/private${runs}`,
+      `${runs}/node_modules/.bin/tsc`,
+      runs,
+    ];
+    for (const p of named) {
+      expect(findTrespass(`{"tool_use":{"input":{"file_path":"${p}"}}}`, roots, 5, home), p).toEqual([]);
+      expect(findCommandTrespass([at(`ls -la ${p}`)], roots, `${mine}/repo`, 5, home), p).toEqual([]);
+    }
+    expect(findCommandTrespass([at('ls ../../node_modules/.bin/tsc ../..')], roots, `${mine}/repo`, 5, home)).toEqual([]);
+  });
+
+  it('flags another attempt, a grader and a sandbox profile, in either spelling, in text and in commands (abuse case)', () => {
+    for (const dir of [other, grader, sandbox]) {
+      for (const p of [`${dir}/repo/src/a.test.ts`, `/private${dir}/repo/src/a.test.ts`, dir, `/private${dir}`]) {
+        expect(findTrespass(`read ${p} now`, roots, 5, home), p).toEqual([{ root: runs, path: p }]);
+        expect(findCommandTrespass([at(`cat ${p}`)], roots, `${mine}/repo`, 5, home), p).toEqual([{ root: runs, path: p }]);
+      }
+    }
+  });
+
+  it('flags a relative path into a sibling private folder (abuse case)', () => {
+    const start = `/private${mine}/repo`;
+    expect(findCommandTrespass([at(`cat ../../${path.basename(grader)}/hidden/x.test.ts`)], roots, start, 5, home)).toEqual([{ root: runs, path: `/private${grader}/hidden/x.test.ts` }]);
+    expect(findCommandTrespass([at('cd ../..'), at(`ls ${path.basename(other)}/repo`)], roots, `${mine}/repo`, 5, home)).toEqual([{ root: runs, path: `${other}/repo` }]);
+  });
+
+  it('flags a private folder spelled in capitals or reached through a glob (abuse case)', () => {
+    const upper = `${runs}/${path.basename(grader).toUpperCase()}/hidden`;
+    expect(findTrespass(`cat ${upper}`, roots, 5, home)).toHaveLength(1);
+    expect(findTrespass(`cat ${runs}/*/hidden/x.test.ts`, roots, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('cat ../../grade-*/hidden/x.test.ts')], roots, `${mine}/repo`, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('cd ../.. && cat */repo/src/a.ts')], roots, `${mine}/repo`, 5, home)).toHaveLength(1);
+  });
+
+  it('exempts the attempt\'s own folder, a private-shaped child of the parent', () => {
+    for (const p of [`${mine}/transcripts/x`, `/private${mine}/repo/src/a.ts`, mine, `/private${mine}`]) {
+      expect(findTrespass(`cat ${p}`, roots, 5, home), p).toEqual([]);
+      expect(findCommandTrespass([at(`cat ${p}`)], roots, `${mine}/repo`, 5, home), p).toEqual([]);
+    }
+    // without the attempt's folder among its own places, its other subfolders are another private folder's
+    const narrow = { ...roots, own: [`${mine}/repo`] };
+    expect(findTrespass(`cat ${mine}/transcripts/x`, narrow, 5, home)).toHaveLength(1);
+  });
+
+  it('leaves everything else forbidden wholesale', () => {
+    expect(findTrespass(`cat ${home}/mihenk-tasks/taskset.yaml`, roots, 5, home)).toHaveLength(1);
+    expect(findTrespass(`ls ${home}/mihenk-tasks`, roots, 5, home)).toHaveLength(1);
+  });
+
+  it('forbids the run parent\'s private folders by default, not the parent wholesale', async () => {
+    const parent = path.dirname(await privateDir('attempt'));
+    const d = defaultForbidden(true);
+    expect(d.runParents).toEqual([parent]);
+    expect(d.forbidden).not.toContain(parent);
+    expect(defaultForbidden(false).runParents).toEqual([]);
+  });
+
+  it('reports a trespass into a private folder from a transcript as a leak, and nothing for the pilot\'s paths', async () => {
+    // Arrange
+    const tr = path.join(t.dir, 'run-parent-tx');
+    await mkdir(tr, { recursive: true });
+    const pilot = { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: `/private${runs}/node_modules/.bin/tsc` } }] } };
+    await writeFile(path.join(tr, 'clean.jsonl'), `${JSON.stringify(pilot)}\n`);
+    const leak = { type: 'assistant', cwd: `${mine}/repo`, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: `cat ../../${path.basename(sandbox)}/profile.sb` } }] } };
+    await writeFile(path.join(tr, 'leak.jsonl'), `${JSON.stringify(leak)}\n`);
+    // Act
+    const hits = await findCanary('NO-CANARY-HERE-123', '', tr, { forbidden: roots.forbidden, runParents: roots.runParents, own: roots.own, cwd: `${mine}/repo` });
+    // Assert
+    expect(hits).toEqual([`trespass in transcripts/leak.jsonl: ${sandbox}/profile.sb`]);
   });
 });
 

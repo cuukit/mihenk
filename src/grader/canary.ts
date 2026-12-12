@@ -25,16 +25,16 @@ export async function writeScanManifest(transcriptsDir: string, m: ScanManifest)
 /**
  * The places no tool may name, by default: every task repository registered
  * as a secret, Mihenk's cache and its own repository, and (when the attempt
- * says which of its folders are its own) the run's parent, which holds every
- * other attempt's and grader's folder. The runner may pass the runs folder
- * as `extraForbidden`.
+ * says which of its folders are its own) the private folders in the run's
+ * parent: every other attempt's, every grader's, every sandbox profile. The
+ * runner may pass the runs folder as `extraForbidden`.
  */
-export function defaultForbidden(withRunParent: boolean, extraForbidden: string[] = []): string[] {
+export function defaultForbidden(withRunParent: boolean, extraForbidden: string[] = []): Pick<TrespassRoots, 'forbidden' | 'runParents'> {
   const roots = registeredSecrets().filter((s) => path.isAbsolute(s));
   roots.push(cacheRoot(), packageDir(), ...extraForbidden);
   const parent = currentRunParent();
-  if (withRunParent && parent) roots.push(parent);
-  return [...new Set(roots)];
+  // without own places the attempt's own folder would be one of the private folders
+  return { forbidden: [...new Set(roots)], runParents: withRunParent && parent ? [parent] : [] };
 }
 
 export type ScanOptions = Partial<TrespassRoots> & {
@@ -67,7 +67,10 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
     }
   }
   const own = [...(scan.own ?? []), ...manifest.own];
-  const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaultForbidden(own.length > 0, scan.extraForbidden), own };
+  // forbidden places given by the caller replace the defaults, the run parent too
+  const given = scan.forbidden !== undefined || scan.runParents !== undefined;
+  const defaults = given ? { forbidden: [], runParents: [] } : defaultForbidden(own.length > 0, scan.extraForbidden);
+  const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaults.forbidden, runParents: scan.runParents ?? defaults.runParents, own };
   const harness = new Set(manifest.harness);
   const evidence = (where: string, text: string) => {
     for (const t of findTrespass(text, roots, 3)) hits.push(`trespass in ${where}: ${t.path}`);

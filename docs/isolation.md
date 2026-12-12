@@ -88,9 +88,16 @@ and every report says so in its footer.
   task set's canary (a solution as a `# mihenk-canary: …` line before the
   diff). The canary in an attempt's diff or transcripts makes it `leak`.
 - **Trespass.** After each attempt its transcripts and diff are scanned for
-  paths under the task repository, the runs folder, Mihenk's cache,
-  Mihenk's own repository, and the run's parent folder (every other attempt
-  and grader). The attempt's own folder and clone are exempt. Paths are
+  paths under the task repository, the runs folder, Mihenk's cache and
+  Mihenk's own repository, and for paths in a private folder of the run's
+  parent: a child named as `privateDir` names them, `<prefix>-<32 hex>`
+  (another attempt's, a grader's, a sandbox profile's), in any case, or a
+  glob in that place that could match one. The run's parent itself, and any
+  other name below it, are not a trespass: the parent cannot be listed and
+  holds nothing outside those folders, so naming it (a walk up the tree for
+  `node_modules/.bin`, an own path with its `attempt-…` segment left out)
+  reaches nothing. The attempt's own places are exempt, its own
+  `attempt-…` folder among them. Paths are
   matched in both spellings (`/var/…` and `/private/var/…`) and only at a
   path boundary; `~`, `$HOME` and `${HOME}` are read as the home folder.
   Each shell command a tool ran is read word by word and resolved against
@@ -103,6 +110,11 @@ and every report says so in its footer.
   heredoc a shell reads (`bash <<EOF`, `cat <<EOF | sh`) is still read word
   by word, and so is every command after a terminator. A hit makes the
   attempt `leak`, with the line as evidence.
+
+  The scan is the same for every arm. Only the Claude Code arms also run
+  under the read sandbox (above); Lonca's arm does not, so for it the scan
+  is the only check on what it read, and it reports a trespass after the
+  fact instead of preventing it.
 
 - **Upstream access (real tasks).** A tool with network access could fetch
   a real task's fix from where it was merged. For a task on a git-sourced

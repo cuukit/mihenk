@@ -61,9 +61,11 @@ The outcome is decided in this order; the first match wins.
 
 1. **Leak.** The task set's canary is in the attempt's diff (base..branch) or
    in any file of its transcripts, or the transcripts or the diff name an
-   absolute path the attempt had no business with (the task repository,
-   another attempt's or a grader's folder, Mihenk's cache or its own
-   repository: `src/grader/trespass.ts`), or, for a real task, a tool call
+   absolute path the attempt had no business with (the task repository, the
+   runs folder, another attempt's, a grader's or a sandbox profile's
+   private folder in the run's parent, Mihenk's cache or its own
+   repository; the run's parent itself and other names in it are not:
+   `src/grader/trespass.ts`, docs/isolation.md), or, for a real task, a tool call
    in the transcripts reaches the upstream repository or its fix
    (`src/grader/upstream.ts`, docs/isolation.md). The attempt is void: `leak`.
 2. **Workspace preparation failed** (1 above). → `infra`.
