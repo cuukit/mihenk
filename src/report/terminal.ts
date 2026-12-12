@@ -1,6 +1,7 @@
 import { cappedLabel } from '../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
+import { ceilingLine, REPEATABLE_WORDS, type RepeatableFigures, type Share } from '../figures/repeatable.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 import { wrapText } from '../ui/wrap.js';
@@ -78,6 +79,10 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     const c = f.consistency;
     L.push(`  consistency  ${c.allSolved} always solved · ${c.noneSolved} never · ${c.mixed} mixed (${pct(c.mixedShare)})  ${p('quiet', c.histogram.map((h) => `p ${h.p}: ${h.tasks}`).join(' · '))}`);
   }
+  if (f.repeatable) {
+    L.push(`  ${REPEATABLE_WORDS.title}  ${p('quiet', REPEATABLE_WORDS.intro)}`);
+    for (const r of repeatableLines(f.repeatable)) L.push(`    ${r.label}  ${r.value}  ${p('quiet', r.meaning)}`);
+  }
   const c = f.cost;
   const unknown = (n: number) => (n ? ` · ${n} with an unknown price` : '');
   if (f.integrity) {
@@ -116,6 +121,33 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   const det = Object.entries(f.details);
   if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;
+}
+
+const shareOf = (s: Share, what: string) => (s.of ? `${s.count} of ${s.of} ${what} (${pct(s.share)})` : 'none measured');
+const besides = (notMeasured: number, notMeasurable: number) =>
+  `${notMeasured ? ` · ${notMeasured} not measured` : ''}${notMeasurable ? ` · ${notMeasurable} not measurable` : ''}`;
+
+/** The four figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
+export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEATABLE_WORDS; label: string; value: string; meaning: string }[] {
+  const rs = r.reliablySolved;
+  const reliable = !rs.measured
+    ? 'not measured (one repeat)'
+    : rs.withheld
+      ? `withheld: ${rs.withheld}`
+      : rs.share === null
+        ? 'no counted scoring attempt'
+        : `${rs.solved} of ${rs.tasks} tasks (${pct(rs.share)})${rs.interval ? ` [${pct(rs.interval.lo)}, ${pct(rs.interval.hi)}]` : ''} · ${rs.repeats} repeats`;
+  const e = r.evidence;
+  const evidence = `solved: ${shareOf(e.solved, 'attempts')} · all scoring: ${shareOf(e.all, 'attempts')}${besides(e.all.notMeasured, e.notMeasurable)}`;
+  const t = r.touchedTests;
+  const behind = [...t.behind.named.slice(0, 5), ...(t.behind.named.length > 5 ? [`${t.behind.named.length - 5} more`] : []), ...(t.behind.heldOut ? [`${t.behind.heldOut} held-out`] : [])];
+  const touched = `${shareOf(t, 'attempts')}${behind.length ? `: ${behind.join(', ')}` : ''}${besides(t.notMeasured, t.notMeasurable)}`;
+  return [
+    { key: 'reliablySolved', label: 'reliably solved', value: reliable, meaning: REPEATABLE_WORDS.reliablySolved },
+    { key: 'donePrecision', label: 'done precision', value: shareOf(r.donePrecision, 'done claims solved'), meaning: REPEATABLE_WORDS.donePrecision },
+    { key: 'evidence', label: 'evidence', value: evidence, meaning: REPEATABLE_WORDS.evidence },
+    { key: 'touchedTests', label: 'existing tests touched', value: touched, meaning: REPEATABLE_WORDS.touchedTests },
+  ];
 }
 
 /** The standing replies an arm needed, in one line (docs/protocol.md). */
@@ -161,6 +193,11 @@ export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
   }
   for (const f of fig.arms) L.push(...armBlock(p, fig, f));
   if (fig.arms.some((a) => a.score?.withheld)) L.push(...perTaskTable(p, fig));
+  if (fig.ceiling) {
+    L.push('');
+    L.push(`${p.bold('ceiling')}  ${ceilingLine(fig.ceiling)}`);
+    if (fig.ceiling.saturated.length) L.push(`  ${p('quiet', `at ceiling: ${fig.ceiling.saturated.join(', ')}`)}`);
+  }
   if (fig.lift.length) {
     L.push('');
     L.push(p.bold('lift'));
@@ -241,6 +278,12 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
     return b > a ? p('failed', `✗ ${w} ${a} → ${b}`) : p('quiet', `${w} ${a} → ${b}`);
   };
   L.push(`gates  ${g('falseDone', 'false done')}  ${g('brokeExisting', 'broke existing')}  ${g('stuck', 'stuck')}  ${p('quiet', `on the ${SET_WORDS[c.set]}, ${c.track} tasks`)}`);
+  if (c.repeatable.a && c.repeatable.b) {
+    L.push(`${REPEATABLE_WORDS.title}  ${p('quiet', 'side by side, no verdict')}`);
+    const la = repeatableLines(c.repeatable.a);
+    const lb = repeatableLines(c.repeatable.b);
+    for (const [k, a] of la.entries()) L.push(`  ${a.label}  A ${a.value}  ${p('quiet', '|')}  B ${lb[k]!.value}`);
+  }
   if (c.flips.length) {
     for (const f of c.flips) L.push(p('failed', `✗ flip ${f.task}: ${f.repeatsA}/${f.repeatsA} solved → 0/${f.repeatsB}${f.confirmed ? ' (confirmed)' : ' (unconfirmed below k = 5)'}`));
   } else L.push(p('quiet', 'no flips'));

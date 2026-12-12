@@ -8,6 +8,7 @@ import { stripAnsi, width } from '../src/ui/wrap.js';
 import type { Outcome } from '../src/grader/outcome.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
 import { INTEGRITY_CLAIM } from '../src/report/html/run.js';
+import { ceilingLine, REPEATABLE_WORDS } from '../src/figures/repeatable.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
 
@@ -153,7 +154,7 @@ describe('the HTML report', () => {
 
   it('has every section, in order', () => {
     const ids = [...full.matchAll(/<section[^>]* id="([^"]+)"/g)].map((m) => m[1]);
-    expect(ids).toEqual(['conditions', 'gates', 'arms', 'outcomes', 'slices', 'consistency', 'traps', 'cost', 'tasks', 'limits']);
+    expect(ids).toEqual(['conditions', 'repeatable', 'gates', 'arms', 'outcomes', 'slices', 'consistency', 'traps', 'cost', 'tasks', 'limits']);
     expect(full).toContain('data-figure="score"');
     expect(full).toContain('Mihenk score');
     expect(full).toContain('too few tasks for a figure');
@@ -413,6 +414,87 @@ describe('labels the review asked for', () => {
     expect(page).toContain('data-flag="missing-tasks"');
     expect(page).toContain('data-figure="verdict-reasons"');
     expect(renderComparison(plain, c)).toMatch(/! 1 paired task\(s\) without a counted attempt on one side: dev-4/);
+  });
+});
+
+describe('the repeatable and verifiable figures in the reports', () => {
+  const plain = painter('none');
+  /** The fixture with grader fields on lonca's dev-1 attempts: evidence on #1, an existing test touched on #2. */
+  const withFields = () => {
+    const { meta, records } = fixture({}, { noHeldOut: true });
+    const recs = records.map((r) => {
+      if (r.arm !== 'lonca' || r.task !== 'dev-1') return r;
+      const grader = { installOk: true, existingPassed: true, hiddenPassed: r.outcome === 'solved', existingExit: 'exit 0', hiddenExit: 'exit 0' };
+      return {
+        ...r,
+        grader: {
+          ...grader,
+          evidence: { result: r.n === 1 ? ('yes' as const) : ('no' as const), reason: '', files: [], ran: [] },
+          touchedTests: { measurable: true as const, modified: r.n === 2 ? ['test/cart.test.js'] : [], deleted: [], added: [] },
+        },
+      };
+    });
+    return runFigures(meta, recs, BOOT);
+  };
+
+  it('shows a block per arm with one plain sentence per figure, next to the score, in the page and in the terminal', () => {
+    // Arrange
+    const f = withFields();
+    // Act
+    const page = renderRunHtml(f);
+    const text = renderRun(plain, f);
+    // Assert
+    expect(page.indexOf('id="repeatable"')).toBeGreaterThan(page.indexOf('data-figure="score"'));
+    expect(page.indexOf('id="repeatable"')).toBeLessThan(page.indexOf('id="gates"'));
+    expect(page).toContain('Repeatable and verifiable work');
+    for (const k of ['reliablySolved', 'donePrecision', 'evidence', 'touchedTests'] as const) {
+      expect(page).toContain(`data-figure="${k}"`);
+      expect(text).toContain(REPEATABLE_WORDS[k]);
+    }
+    expect(text).toContain(`${REPEATABLE_WORDS.title}  ${REPEATABLE_WORDS.intro}`);
+    expect(text).toMatch(/existing tests touched {2}1 of 3 attempts \(33%\): dev-1#2 · \d+ not measured/);
+    expect(text).toContain('it measures presence, not relevance');
+    expect(text).toContain('information, not a fault');
+  });
+
+  it('shows the figures in report --json with old records as not measured', () => {
+    const lonca = figures({}, { noHeldOut: true }).arms.find((a) => a.arm === 'lonca')!;
+    const json = JSON.parse(JSON.stringify(lonca)) as typeof lonca;
+    expect(json.repeatable!.touchedTests).toMatchObject({ of: 0, share: null });
+    expect(json.repeatable!.touchedTests.notMeasured).toBeGreaterThan(0);
+    expect(json.repeatable!.reliablySolved).toMatchObject({ measured: true, repeats: 3 });
+    expect(renderRun(plain, figures({}, { noHeldOut: true }))).toContain('existing tests touched  none measured');
+  });
+
+  it('says "not measured (one repeat)" for a run of one repeat', () => {
+    const f = figures({ options: { repeats: 1, concurrency: 1, sets: ['dev'], tasks: null, margin: 10 } }, { noHeldOut: true });
+    expect(renderRun(plain, f)).toContain('reliably solved  not measured (one repeat)');
+    expect(renderRunHtml(f)).toContain('not measured (one repeat)');
+  });
+
+  it('states the ceiling when the headline baseline is in the run, and not otherwise', () => {
+    const f = figures({}, { noHeldOut: true });
+    expect(f.ceiling).toMatchObject({ baseline: 'claude-code', tasks: 18 });
+    const line = ceilingLine(f.ceiling!);
+    expect(line).toMatch(/^claude-code solved all repeats on \d+ of 18 scoring tasks: on those a harness can only match or lose; \d+ leave room$/);
+    expect(renderRun(plain, f)).toContain(`ceiling  ${line}`);
+    expect(renderRunHtml(f)).toContain('data-figure="ceiling"');
+    const { meta, records } = fixture({ arms: ['lonca', 'claude-code/prompted'] }, { noHeldOut: true });
+    const without = runFigures(meta, records.filter((r) => r.arm !== 'claude-code'), BOOT);
+    expect(without.ceiling).toBeNull();
+    expect(renderRunHtml(without)).not.toContain('data-figure="ceiling"');
+  });
+
+  it('compare shows both sides side by side with no verdict', () => {
+    const a = fixture({ id: 'run-a' }, { noHeldOut: true });
+    const b = fixture({ id: 'run-b' }, { noHeldOut: true });
+    const c = compareRuns({ meta: a.meta, records: a.records, arm: 'lonca' }, { meta: b.meta, records: b.records, arm: 'lonca' }, { margin: 10, resamples: 200 });
+    const text = renderComparison(plain, c);
+    expect(text).toContain(`${REPEATABLE_WORDS.title}  side by side, no verdict`);
+    expect(text).toMatch(/ {2}reliably solved {2}A .* \| {2}B /);
+    const page = renderComparisonHtml(c);
+    expect(page).toContain('data-figure="repeatable"');
+    expect(page).toContain('no verdict rests on them');
   });
 });
 

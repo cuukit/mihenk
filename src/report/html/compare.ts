@@ -5,11 +5,28 @@ import { badge, interval, pts, score, short, verdictBadge, when } from './format
 import { html } from './html.js';
 import { page } from './page.js';
 import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
+import { repeatableLines } from '../terminal.js';
+import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
 
 const share = (p: number) => `${Math.round(100 * p)}%`;
 
 function sideFlags(s: Comparison['a']) {
   return html`${s.label ? html` ${badge('warn', '!', s.label)}` : ''}${s.leak ? html` ${badge('bad', '✗', 'LEAK')}` : ''}`;
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The repeatable and verifiable figures of both sides, with no verdict. */
+function repeatableSection(c: Comparison) {
+  const { a, b } = c.repeatable;
+  if (!a || !b) return html``;
+  const lb = repeatableLines(b);
+  return html`<section id="repeatable"><h2>${capital(REPEATABLE_WORDS.title)}</h2>
+<p>${capital(REPEATABLE_WORDS.intro)}. Shown side by side; no verdict rests on them.</p>
+<div class="scroll"><table data-figure="repeatable"><thead><tr><th scope="col">Figure</th><th scope="col">A</th><th scope="col">B</th></tr></thead><tbody>${repeatableLines(a).map(
+    (l, k) => html`<tr><th scope="row">${capital(l.label)}<span class="two">${capital(l.meaning)}.</span></th><td>${l.value}</td><td>${lb[k]!.value}</td></tr>`,
+  )}</tbody></table></div>
+</section>`;
 }
 
 /** The comparison page, from the object `compare --json` prints. */
@@ -57,6 +74,7 @@ ${c.missing.length ? html`<p class="flag" data-flag="missing-tasks">${badge('war
 <section id="gates"><h2>Gates</h2>
 <div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col">Change</th></tr></thead><tbody>${gate('falseDone', 'false done')}${gate('brokeExisting', 'broke existing')}${gate('stuck', 'stuck')}</tbody></table></div>
 </section>
+${repeatableSection(c)}
 <section id="flips"><h2>Flips</h2>
 <p>Tasks every repeat of A solved and no repeat of B did: the most sensitive regression signal at this size. A flip is confirmed only with at least 5 repeats on both sides.</p>
 ${

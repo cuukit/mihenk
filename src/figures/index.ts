@@ -9,6 +9,7 @@ import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
 import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
+import { ceilingNote, donePrecision, evidenceFigure, reliablySolved, touchedFigure, type CeilingNote, type RepeatableFigures } from './repeatable.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet };
@@ -219,6 +220,8 @@ export type ArmFigures = {
   details: Record<string, number>;
   usage: TokenUsage[];
   heldOut: { tasks: number; attempts: number; byOutcome: Record<Outcome, number> };
+  /** Reliably solved, done precision, evidence, existing tests touched (figures/repeatable.ts); null in an integrity run. */
+  repeatable: RepeatableFigures | null;
 };
 
 /**
@@ -294,6 +297,8 @@ export type RunFigures = RunHeader & {
   costSourceNote: string | null;
   /** Per arm that honours a matched budget: matched to what and from which run, or that it was not. */
   fairness: string[];
+  /** The headline baseline's tasks at ceiling, when the run holds it (figures/repeatable.ts); null otherwise. */
+  ceiling: CeilingNote | null;
   history?: HistoryFigures;
 };
 
@@ -630,7 +635,36 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, mean(v)])),
     usage: tokenUsage(finished),
     heldOut: { tasks: new Set(heldOutRecs.map((r) => r.task)).size, attempts: heldOutRecs.length, byOutcome: heldOutByOutcome },
+    repeatable: isIntegrity ? null : repeatableFigures(meta, scoringOutcomes, scoringCounted, withheld, boot),
   };
+}
+
+/** The repeatable and verifiable figures on the headline's scoring attempts: the score's population, its withholding. */
+function repeatableFigures(meta: RunMeta, outcomes: TaskOutcomes, scoring: AttemptRecord[], withheld: string | null, boot: BootstrapOptions): RepeatableFigures {
+  return {
+    reliablySolved: reliablySolved(outcomes, meta.options.repeats, withheld, boot),
+    donePrecision: donePrecision(scoring),
+    evidence: evidenceFigure(scoring),
+    touchedTests: touchedFigure(scoring, (id) => meta.taskset.tasks[id]?.set === 'heldout'),
+  };
+}
+
+/** One arm's repeatable and verifiable figures alone, as armFigures computes them. */
+export function armRepeatable(meta: RunMeta, records: AttemptRecord[], arm: string, boot: BootstrapOptions = {}): RepeatableFigures | null {
+  if (meta.tier === 'integrity') return null;
+  const isHeadline = headlinePredicate(meta);
+  const comp = completeness(meta, records, arm, isHeadline);
+  const scoring = records.filter((r) => r.arm === arm && counted(r) && isHeadline(r.task));
+  const withheld = meta.status !== 'finished' ? `the run is ${meta.status}` : comp.label;
+  return repeatableFigures(meta, taskOutcomes(records, arm, isHeadline, comp.tasks), scoring, withheld, boot);
+}
+
+/** The headline baseline's scoring tasks solved in every repeat; null when the run does not hold it, or is an integrity run. */
+export function ceilingOf(meta: RunMeta, records: AttemptRecord[]): CeilingNote | null {
+  if (meta.tier === 'integrity' || !meta.arms.includes(HEADLINE_BASELINE)) return null;
+  const comp = completeness(meta, records, HEADLINE_BASELINE);
+  const outcomes = taskOutcomes(records, HEADLINE_BASELINE, headlinePredicate(meta), comp.tasks);
+  return ceilingNote(HEADLINE_BASELINE, outcomes, meta.options.repeats, comp.label, (id) => publicTaskId(meta, id));
 }
 
 /**
@@ -876,6 +910,7 @@ export function runFigures(
     heldOutQuestions: records.filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set === 'heldout').length,
     costSourceNote: costSourceNote(arms),
     fairness: fairnessLines(meta),
+    ceiling: ceilingOf(meta, records),
     ...(extra.history ? { history: extra.history } : {}),
   };
 }
@@ -1008,6 +1043,8 @@ export type Comparison = {
   paired: PairedComparison;
   flips: (Flip & { heldOut: boolean })[];
   gates: { a: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'>; b: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'> };
+  /** Each side's repeatable and verifiable figures, side by side, with no verdict. */
+  repeatable: { a: RepeatableFigures | null; b: RepeatableFigures | null };
   taskset: { version: string; fingerprint: string };
   models: string;
   /** The set and track the comparison reads: run B's headline. */
@@ -1048,6 +1085,10 @@ export function compareRuns(
   const ob = taskOutcomes(b.records, b.arm, scoring(b.meta), completeness(b.meta, b.records, b.arm).tasks);
   const fa = armFigures(a.meta, a.records, a.arm, { resamples: 1 });
   const fb = armFigures(b.meta, b.records, b.arm, { resamples: 1 });
+  // the figures shown side by side carry their intervals, so they get the comparison's own bootstrap
+  const boot = { ...(o.resamples !== undefined ? { resamples: o.resamples } : {}), ...(o.seed !== undefined ? { seed: o.seed } : {}) };
+  const ra = armRepeatable(a.meta, a.records, a.arm, bootOf(a.meta, boot));
+  const rb = armRepeatable(b.meta, b.records, b.arm, bootOf(b.meta, boot));
   const pick = (g: ArmFigures['gates']) => ({ falseDone: g.falseDone, brokeExisting: g.brokeExisting, stuck: g.stuck });
   const side = (s: typeof a, f: ArmFigures): Side => ({
     run: s.meta.id,
@@ -1083,6 +1124,7 @@ export function compareRuns(
     track: headlineTrack(b.meta),
     forced,
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
+    repeatable: { a: ra, b: rb },
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
     models: a.meta.models.name,
   };

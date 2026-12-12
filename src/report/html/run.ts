@@ -1,4 +1,5 @@
-import { DETECTION_NOTE, humanEffortLine, sandboxLine } from '../terminal.js';
+import { DETECTION_NOTE, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
@@ -232,6 +233,30 @@ function gates(fig: RunFigures): Raw {
   return html`<section id="gates"><h2>Gates</h2>
 <p>Outside the score: a false “done”, broken existing tests, and stuck attempts on the scoring tasks, as counts; traps have their own section. ${note.charAt(0).toUpperCase() + note.slice(1)}.</p>
 <div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col">Arm</th><th scope="col">Count</th><th scope="col">Attempts behind it</th></tr></thead><tbody>${rows}</tbody></table></div>
+</section>`;
+}
+
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Reliably solved, done precision, evidence and existing tests touched, per arm, and the baseline's ceiling. */
+function repeatable(fig: RunFigures): Raw {
+  const shown = fig.arms.filter((f) => f.repeatable);
+  if (!shown.length) return html``;
+  const c = fig.ceiling;
+  return html`<section id="repeatable"><h2>${capital(REPEATABLE_WORDS.title)}</h2>
+<p>${capital(REPEATABLE_WORDS.intro)}. They change no outcome and no score. A figure that was not measured (a record written before it existed, a step that timed out) or cannot be on a fixture is counted apart and left out of its share.</p>
+<div class="armgrid">${shown.map(
+    (f) => html`<div data-arm="${f.arm}"><h3><span class="id">${f.arm}</span></h3><dl class="conditions">${repeatableLines(f.repeatable!).map(
+      (l) => html`<div><dt>${capital(l.label)}</dt><dd data-figure="${l.key}">${l.value}<span class="two">${capital(l.meaning)}.</span></dd></div>`,
+    )}</dl></div>`,
+  )}</div>
+${
+  c
+    ? html`<h3>Ceiling</h3><p data-figure="ceiling">${capital(ceilingLine(c))}. A run measures a difference only where the baseline leaves room; no task is dropped for it.</p>${
+        c.saturated.length ? html`<p class="quiet small">At ceiling: ${c.saturated.map((t, i) => html`${i ? ', ' : ''}<span class="id">${t}</span>`)}.</p>` : ''
+      }`
+    : ''
+}
 </section>`;
 }
 
@@ -541,6 +566,7 @@ ${runFlags(fig)}
 ${conditions(fig, fig.arms.map((a) => a.arm))}
 ${verdict(fig)}
 </section>
+${repeatable(fig)}
 ${gates(fig)}
 ${arms(fig)}
 ${outcomes(fig)}
