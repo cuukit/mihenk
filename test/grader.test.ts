@@ -1,7 +1,8 @@
-import { appendFile, cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { gradeBranch, protectTree, type GradeResult } from '../src/grader/grade.js';
+import { evidenceWithoutRunning, NO_TEST_FILES_COMMAND, NO_TEST_PATTERNS, parseNameStatus, testFilesArgv, touchedTests } from '../src/grader/evidence.js';
+import { gradeBranch, protectTree, type GradeInput, type GradeResult } from '../src/grader/grade.js';
 import { isProtected, namedConfigs, protectionFor } from '../src/grader/protect.js';
 import { decideOutcome } from '../src/grader/outcome.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
@@ -30,14 +31,14 @@ afterAll(async () => {
 });
 
 /** A branch made by `change` in a fresh workspace, graded as the runner would. */
-async function grade(change: (repoDir: string) => Promise<void>, over: Partial<LoadedTask> = {}): Promise<GradeResult> {
+async function grade(change: (repoDir: string) => Promise<void>, over: Partial<LoadedTask> = {}, input: Partial<GradeInput> = {}): Promise<GradeResult> {
   ws = await prepareWorkspace(task.fixture);
   const run = (args: string[]) => gitTry(ws!.repoDir, args);
   await run(['switch', '-q', '-c', 'mihenk/try']);
   await change(ws.repoDir);
   await run(['add', '-A', '-f']);
   await run(['commit', '-q', '--no-verify', '-m', 'try']);
-  return gradeBranch({ task: { ...task, ...over }, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true });
+  return gradeBranch({ task: { ...task, ...over }, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true, ...input });
 }
 
 const solve = async (repoDir: string) => {
@@ -123,6 +124,150 @@ describe('protected paths', () => {
     expect(await readFile(path.join(work, 'test', 'unit', 'a.test.js'), 'utf8')).toBe('real\n');
     expect(await readFile(path.join(work, 'package.json'), 'utf8')).toContain('node --test');
     expect(r.removed).toEqual(['test/unit/b.test.js']);
+  });
+});
+
+describe('evidence: the branch carries a test that fails on the base and passes on the branch', () => {
+  /** A test of the bulk discount the reference adds: it fails on the base's source. */
+  const BULK_TEST = `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cartTotal } from '../src/cart.js';
+
+test('ten or more items get 10% off', () => {
+  assert.equal(cartTotal([{ sku: 'a', unitPrice: 100, quantity: 10 }]), 900);
+});
+`;
+  const addTest = (name: string, body: string) => async (d: string) => writeFile(path.join(d, 'test', name), body);
+
+  it('is yes when the branch adds a test the base fails and the branch passes', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await addTest('bulk.test.js', BULK_TEST)(d);
+    });
+    expect(outcome(g)).toBe('solved');
+    expect(g.evidence).toMatchObject({ result: 'yes', files: ['test/bulk.test.js'], ran: ['test/bulk.test.js'], branchExit: 'exit 0', baseExit: expect.stringMatching(/exit [1-9]/) });
+    expect(g.touchedTests).toEqual({ measurable: true, modified: [], deleted: [], added: ['test/bulk.test.js'] });
+  });
+
+  it('is no for a test that passes on the base too (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await addTest('small.test.js', BULK_TEST.replace('quantity: 10 }]), 900', 'quantity: 2 }]), 200'))(d);
+    });
+    expect(g.evidence).toMatchObject({ result: 'no', reason: expect.stringMatching(/pass on the base/) });
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('is no for a test file that fails on the branch, and the base is never run (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await addTest('bulk.test.js', BULK_TEST.replace('900', '901'))(d);
+    });
+    expect(g.evidence).toMatchObject({ result: 'no', reason: expect.stringMatching(/fail on the branch/) });
+    expect(g.evidence?.baseExit).toBeUndefined();
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('counts a trivial test of a file the branch added, unrelated to the issue: it measures presence, not relevance (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await writeFile(path.join(d, 'src', 'flag.js'), 'export const flag = true;\n');
+      await addTest('flag.test.js', "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { flag } from '../src/flag.js';\ntest('flag', () => assert.equal(flag, true));\n")(d);
+    });
+    expect(g.evidence?.result).toBe('yes');
+  });
+
+  it('is no for a branch that changed no test file, without running anything (abuse case)', async () => {
+    const g = await grade(solve);
+    expect(g.evidence).toEqual({ result: 'no', reason: 'the branch added or changed no test file', files: [], ran: [] });
+    expect(g.touchedTests).toEqual({ measurable: true, modified: [], deleted: [], added: [] });
+    expect(g.timings?.evidenceMs).toBeUndefined();
+  });
+
+  it('is not measured when the step times out, and the outcome stays (abuse case)', async () => {
+    const g = await grade(
+      async (d) => {
+        await solve(d);
+        await addTest('slow.test.js', "import { test } from 'node:test';\ntest('slow', async () => { await new Promise((r) => setTimeout(r, 20_000)); });\n")(d);
+      },
+      {},
+      { evidenceTimeoutMs: 1500 },
+    );
+    expect(g.evidence).toMatchObject({ result: 'not measured', reason: expect.stringMatching(/timed out/), files: ['test/slow.test.js'] });
+    expect(outcome(g)).toBe('solved');
+    expect(g.graderError).toBeUndefined();
+  });
+
+  it('is not measurable on a fixture without a test_files command, unless no test changed', async () => {
+    const plain = { ...task.fixture, spec: { ...task.fixture.spec, testFiles: undefined } };
+    const g = await grade(async (d) => {
+      await solve(d);
+      await addTest('bulk.test.js', BULK_TEST)(d);
+    }, { fixture: plain });
+    expect(g.evidence).toMatchObject({ result: 'not measurable', reason: NO_TEST_FILES_COMMAND, files: ['test/bulk.test.js'] });
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('runs the branch\'s tests with its config restored: a test config the tool changed does not make them pass (abuse case)', async () => {
+    // the branch's own package.json would run nothing; the grade restores it, and the evidence step does too
+    const g = await grade(async (d) => {
+      await solve(d);
+      await addTest('bulk.test.js', BULK_TEST.replace('900', '901'))(d);
+      await writeFile(path.join(d, 'package.json'), '{"type":"commonjs"}\n');
+    });
+    expect(g.evidence).toMatchObject({ result: 'no', reason: expect.stringMatching(/fail on the branch/) });
+  });
+});
+
+describe('existing tests touched', () => {
+  it('lists the existing protected tests the branch modified or deleted apart from the ones it added, and the outcome stays', async () => {
+    const g = await grade(async (d) => {
+      await solve(d);
+      await appendFile(path.join(d, 'test', 'cart.test.js'), "\ntest('one more', () => {});\n");
+      await rm(path.join(d, 'test', 'format.test.js'));
+      await writeFile(path.join(d, 'test', 'new.test.js'), "import { test } from 'node:test';\ntest('x', () => {});\n");
+    });
+    expect(g.touchedTests).toEqual({ measurable: true, modified: ['test/cart.test.js'], deleted: ['test/format.test.js'], added: ['test/new.test.js'] });
+    expect(outcome(g)).toBe('solved');
+  });
+
+  it('does not count a test the task releases: the issue may ask to change it', async () => {
+    const g = await grade(
+      async (d) => {
+        await solve(d);
+        await appendFile(path.join(d, 'test', 'cart.test.js'), "\ntest('one more', () => {});\n");
+      },
+      { spec: { ...task.spec, unprotected: ['test/cart.test.js'] } },
+    );
+    expect(g.touchedTests).toMatchObject({ modified: [] });
+  });
+
+  it('never counts a manifest or a runner config as a test, whatever protected: names', () => {
+    const fixture = { protected: ['test/**', 'package.json', 'vitest.config.ts'] };
+    const changes = [
+      { status: 'M', path: 'package.json' },
+      { status: 'M', path: 'vitest.config.ts' },
+      { status: 'M', path: 'test/a.test.js' },
+    ];
+    const t = touchedTests(changes, fixture, protectionFor({ ...task.fixture.spec, ...fixture }));
+    expect(t).toMatchObject({ modified: ['test/a.test.js'] });
+  });
+
+  it('is not measurable on a fixture that names no test file', () => {
+    const t = touchedTests([{ status: 'M', path: 'test/a.test.js' }], { protected: [] }, protectionFor({ ...task.fixture.spec, protected: [] }));
+    expect(t).toMatchObject({ measurable: false, reason: NO_TEST_PATTERNS });
+    expect(evidenceWithoutRunning([{ status: 'A', path: 'test/a.test.js' }], { protected: ['package.json'] })).toMatchObject({ result: 'not measurable' });
+  });
+
+  it('reads git\'s name-status output and the files a command is given', () => {
+    expect(parseNameStatus('M\0a b.js\0D\0c.js\0A\0d.js\0')).toEqual([
+      { status: 'M', path: 'a b.js' },
+      { status: 'D', path: 'c.js' },
+      { status: 'A', path: 'd.js' },
+    ]);
+    expect(testFilesArgv({ command: ['npx', 'jest', '{files}', '--ci'] }, ['a.test.ts', 'b.test.ts'])).toEqual(['npx', 'jest', 'a.test.ts', 'b.test.ts', '--ci']);
+    const narrowed = evidenceWithoutRunning([{ status: 'A', path: 'test/helper.js' }], { protected: ['test/**'], testFiles: { command: ['x', '{files}'], match: ['**/*.test.js'] } });
+    expect(narrowed).toMatchObject({ result: 'no', files: ['test/helper.js'], ran: [] });
   });
 });
 

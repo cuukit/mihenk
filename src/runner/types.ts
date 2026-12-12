@@ -1,4 +1,5 @@
 import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
+import type { Evidence, TouchedTests } from '../grader/evidence.js';
 import type { Outcome } from '../grader/outcome.js';
 import type { ModelSetting } from '../models/settings.js';
 import type { Area, Complexity, Kind, TaskSet, Track } from '../tasks/types.js';
@@ -166,6 +167,14 @@ export type GraderSummary = {
   existingExit: string | null;
   hiddenExit: string | null;
   graderError?: string;
+  /**
+   * Reported beside the outcome, never part of it (docs/figures.md): the
+   * branch's own tests fail on the base and pass on the branch; the existing
+   * protected tests it modified or deleted, and the test files it added.
+   * Absent in records written before they were: "not measured".
+   */
+  evidence?: Evidence;
+  touchedTests?: TouchedTests;
 };
 
 /** runs/<id>/attempts/<task>/<arm>/<n>/attempt.json */

@@ -27,6 +27,16 @@ export type Fixture = {
   unprotected?: string[];
   /** Minutes each grading command (install, existing tests, hidden tests) may take; default 10. A hang is the tool's failure. */
   timeoutMinutes?: number;
+  /**
+   * How to run an arbitrary list of the repository's test files, for the
+   * evidence figure (docs/figures.md): `command` holds one element that is
+   * exactly `{files}`, replaced by the files (paths from the repository's
+   * root, one argument each). `match` narrows which of the branch's test
+   * files are run (the rest, helpers and data, are laid over but not named).
+   * Absent: evidence is "not measurable" for the fixture's tasks. Reporting
+   * only: it changes no outcome, and it is kept out of the fixture's hash.
+   */
+  testFiles?: TestFilesCommand;
   /** The install needs its packages' lifecycle scripts; otherwise npm, pnpm, yarn and bun installs run with --ignore-scripts. */
   installScripts?: boolean;
   /**
@@ -53,6 +63,11 @@ export type Fixture = {
 };
 
 export type FixtureSource = { git: string; license: string };
+
+/** The placeholder in `test_files.command` that becomes the list of test files. */
+export const FILES_PLACEHOLDER = '{files}';
+
+export type TestFilesCommand = { command: Argv; match?: string[] };
 
 /** Where a task comes from: synthetic fixtures (`repo/`) or a real repository fetched by commit. */
 export const TRACKS = ['real', 'synthetic'] as const;

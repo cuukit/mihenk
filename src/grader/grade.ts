@@ -9,6 +9,7 @@ import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, w
 import { isNoSpace } from '../util/disk.js';
 import { timed } from '../util/timings.js';
 import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
+import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, touchedTests, type Evidence, type TouchedTests } from './evidence.js';
 import type { GradeFacts } from './outcome.js';
 import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, walkEntries, type ProtectionSpec } from './protect.js';
 
@@ -18,7 +19,7 @@ export type GradeResult = GradeFacts & {
   existingExit: string | null;
   hiddenExit: string | null;
   /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
-  timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null };
+  timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null; evidenceMs?: number | null };
   /**
    * The machine, not the branch, stopped the grading: a clone that failed or a
    * full disk, with git's or the system's own words. `validate` reports it as
@@ -27,6 +28,14 @@ export type GradeResult = GradeFacts & {
   setupError?: string;
   /** What the grader took away from the branch before grading, for the record. */
   cleaned?: { escapingLinks: string[]; protectedRestored: number; protectedRemoved: string[]; hiddenCollisions: string[] };
+  /**
+   * Reported beside the outcome, never part of it (grader/evidence.ts):
+   * whether the branch's own tests fail on the base and pass on the branch,
+   * and which existing tests it modified, deleted or added. Absent when the
+   * branch could not be cloned.
+   */
+  evidence?: Evidence;
+  touchedTests?: TouchedTests;
 };
 
 export type GradeInput = {
@@ -41,6 +50,10 @@ export type GradeInput = {
    * which runs no tool, sets it; otherwise grading waits (see `whenNoTools`).
    */
   whileToolsRun?: boolean;
+  /** Skip the evidence step (`validate`, which grades patches, not tools). Absent: it runs. */
+  noEvidence?: boolean;
+  /** The evidence step's limit per command; default the fixture's test limit. */
+  evidenceTimeoutMs?: number;
 };
 
 /** Whether the untouched base installs; asked once per fixture and process. */
@@ -94,9 +107,11 @@ export async function protectTree(
    * restored. Absent: every protected file is.
    */
   changed?: Set<string>,
+  /** Paths left as the tree has them though protected: the branch's test files, for the evidence step. */
+  keep?: Set<string>,
 ): Promise<{ links: string[]; restored: number; removed: string[] }> {
   const links = await removeEscapingLinks(work);
-  const restore = inBase.filter((f) => isProtected(f, spec) && (!changed || changed.has(f)));
+  const restore = inBase.filter((f) => isProtected(f, spec) && (!changed || changed.has(f)) && !keep?.has(f));
   for (const f of restore) {
     await clearAncestors(work, f);
     await rm(path.join(work, f), { recursive: true, force: true });
@@ -107,7 +122,9 @@ export async function protectTree(
   const removed: string[] = [];
   for (const e of await walkEntries(work)) {
     if (removed.some((r) => e.rel.startsWith(`${r}/`))) continue;
-    if (baseSet.has(e.rel)) continue;
+    if (baseSet.has(e.rel) || keep?.has(e.rel)) continue;
+    // a folder the branch added stays when a kept file lies in it; only the rest of it goes
+    if (e.kind === 'dir' && keep && [...keep].some((k) => k.startsWith(`${e.rel}/`))) continue;
     // a folder the base has stays: only what the branch added inside it goes
     if (e.kind === 'dir' && (baseDirs.has(e.rel) || !isProtected(e.rel, spec))) continue;
     if (!isProtected(e.rel, spec)) continue;
@@ -230,7 +247,16 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     base.diff = diff;
     const inBase = (await git(work, ['ls-tree', '-r', '--name-only', i.baseSha])).split('\n').filter(Boolean);
     // each clone is a clean checkout of the branch's commit, so it differs from the base exactly where the commits do
-    const changed = new Set((await git(work, ['diff', '--name-only', '-z', '--no-renames', i.baseSha, 'HEAD'])).split('\0').filter(Boolean));
+    const changes = parseNameStatus(await git(work, ['diff', '--name-status', '-z', '--no-renames', i.baseSha, 'HEAD']));
+    const changed = new Set(changes.map((c) => c.path));
+    base.touchedTests = touchedTests(changes, fixture.spec, spec);
+    // decided from the diff alone where it can be; otherwise measured after the existing tests
+    const evidenceDecided = evidenceWithoutRunning(changes, fixture.spec);
+    base.evidence = evidenceDecided ?? {
+      result: 'not measured',
+      reason: 'the grade stopped before the evidence step (the install, the build or the grader failed)',
+      ...evidenceFiles(changes, fixture.spec),
+    };
 
     const prep = async (dir: string) => {
       const p = await timed('grade: restore protected', () => protectTree(dir, i.baseSha, spec, inBase, changed));
@@ -267,12 +293,26 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     if (existing.spawnError) return { ...base, graderError: `the test command could not start: ${existing.spawnError}`, log, cleaned };
     const existingPassed = existing.code === 0;
 
+    // A clone of its own for each side: the existing tests ran the tool's code in this one.
+    await rm(work, { recursive: true, force: true });
+    let evidence = base.evidence;
+    if (!evidenceDecided) {
+      if (i.noEvidence) evidence = { ...evidence, reason: 'not run here' };
+      else if (i.signal?.aborted) evidence = { ...evidence, reason: 'the grade was stopped' };
+      else {
+        evidence = await timed('grade: evidence', () =>
+          measureEvidence({ i, root, spec, inBase, changed, files: evidence.files, ran: evidence.ran, timeoutMs: i.evidenceTimeoutMs ?? timeoutMs, log: (s) => (log += s) }),
+        );
+        timings.evidenceMs = evidence.ms ?? null;
+      }
+    }
+    base.evidence = evidence;
+
     let hiddenPassed: boolean | null = null;
     let hiddenR: ExecResult | null = null;
     const gradeCmd = i.task.spec.grade?.hidden;
     if (gradeCmd && !i.signal?.aborted) {
-      // A second clone: the existing tests ran the tool's code in the first one.
-      await rm(work, { recursive: true, force: true });
+      // A clone of its own, made after the evidence step's are gone: no tool code runs beside the hidden tests.
       let hwork: string;
       try {
         hwork = await timed('grade: clone', () => clone(root, 'hidden', i));
@@ -327,6 +367,8 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       hiddenExit: hiddenR ? describeExit(hiddenR) : null,
       timings,
       cleaned,
+      evidence,
+      touchedTests: base.touchedTests,
     };
   } catch (e) {
     const msg = (e as Error).message;
@@ -335,6 +377,85 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     // validate runs no tool, so its clones may go in the background (validate waits for them before it ends a task)
     if (i.whileToolsRun) removeSensitiveLater(root);
     else await timed('grade: remove folders', () => removeSensitive(root));
+  }
+}
+
+type EvidenceJob = {
+  i: GradeInput;
+  root: string;
+  spec: ProtectionSpec;
+  inBase: string[];
+  changed: Set<string>;
+  files: string[];
+  ran: string[];
+  timeoutMs: number;
+  log: (s: string) => void;
+};
+
+/**
+ * The evidence step: the branch's own test files run (a) on the branch, the
+ * protected files restored as for the grade but those test files kept, and
+ * (b) on the base's source with only those test files laid over. Evidence is
+ * (a) passing and (b) failing. Each side is a fresh clone with the base's
+ * dependencies, removed afterwards; no hidden file exists while it runs. A
+ * timeout, an install or a build that fails, or anything else that stops the
+ * step makes it "not measured", never a change to the outcome.
+ */
+async function measureEvidence(j: EvidenceJob): Promise<Evidence> {
+  const { i, files, ran } = j;
+  const fixture = i.task.fixture;
+  const started = Date.now();
+  const keep = new Set(files);
+  const argv = testFilesArgv(fixture.spec.testFiles!, ran);
+  const done = (e: Omit<Evidence, 'files' | 'ran' | 'ms'>): Evidence => ({ ...e, files, ran, ms: Date.now() - started });
+  const notMeasured = (reason: string, extra: Partial<Evidence> = {}) => done({ result: 'not measured', reason, ...extra });
+  j.log(`== evidence: the branch's test files ${files.join(', ')}; run: ${argv.join(' ')}\n`);
+
+  /** A clone of the branch, or of the base with the branch's test files laid over; an error says why it cannot run. */
+  const setUp = async (name: string, onBase: boolean): Promise<{ dir: string } | { error: string }> => {
+    const dir = await clone(j.root, name, i);
+    if (onBase) {
+      const head = (await git(dir, ['rev-parse', 'HEAD'])).trim();
+      await git(dir, ['checkout', '-q', '--detach', i.baseSha]);
+      for (let k = 0; k < files.length; k += 200) await git(dir, ['checkout', head, '--', ...files.slice(k, k + 200)]);
+    }
+    // on the base the tree differs from it exactly at the laid-over files, all kept
+    const p = await protectTree(dir, i.baseSha, j.spec, j.inBase, onBase ? keep : j.changed, keep);
+    j.log(`== evidence (${onBase ? 'the base with the test files' : 'the branch'}): protected ${p.restored} restored, ${p.removed.length} added removed${p.links.length ? `; links leaving the tree removed: ${p.links.join(', ')}` : ''}\n`);
+    const inst = await provideDeps(fixture, dir, i.signal);
+    j.log(`== evidence install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`);
+    if (!inst.ok) return { error: `the install failed on ${onBase ? 'the base with the test files' : 'the branch'}` };
+    if (fixture.spec.build?.length) {
+      const b = await runBuild(fixture.spec, dir, i.signal);
+      j.log(`== evidence build\n${b.log}`);
+      if (!b.ok) return { error: `the build failed on ${onBase ? 'the base with the test files' : 'the branch'}` };
+    }
+    return { dir };
+  };
+  const undecided = (r: ExecResult): string | null =>
+    r.timedOut ? 'timed out' : r.spawnError ? `could not start: ${r.spawnError}` : r.aborted ? 'was stopped' : null;
+  const runOn = async (name: string, onBase: boolean): Promise<{ r: ExecResult } | { error: string }> => {
+    const s = await setUp(name, onBase);
+    if ('error' in s) return s;
+    try {
+      const r = await exec(argv, { cwd: s.dir, env: graderEnv(s.dir), timeoutMs: j.timeoutMs, signal: i.signal, track: true });
+      j.log(section(`evidence: the test files on ${onBase ? 'the base' : 'the branch'}`, r, argv));
+      const why = undecided(r);
+      return why ? { error: `the run on ${onBase ? 'the base' : 'the branch'} ${why}` } : { r };
+    } finally {
+      await rm(s.dir, { recursive: true, force: true });
+    }
+  };
+  try {
+    const onBranch = await runOn('evidence-branch', false);
+    if ('error' in onBranch) return notMeasured(onBranch.error);
+    const branchExit = describeExit(onBranch.r);
+    if (onBranch.r.code !== 0) return done({ ...evidenceFrom(false, null), branchExit });
+    const onBase = await runOn('evidence-base', true);
+    if ('error' in onBase) return notMeasured(onBase.error, { branchExit });
+    return done({ ...evidenceFrom(true, onBase.r.code === 0), branchExit, baseExit: describeExit(onBase.r) });
+  } catch (e) {
+    return notMeasured(`the step failed: ${firstAndLast((e as Error).message).slice(0, 300)}`);
   }
 }
 

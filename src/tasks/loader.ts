@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
 import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
@@ -7,6 +8,7 @@ import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
   COMPLEXITIES,
+  FILES_PLACEHOLDER,
   KINDS,
   SETS,
   SOURCE_KEYS,
@@ -18,6 +20,7 @@ import {
   type LoadedTask,
   type TaskRepo,
   type TaskSpec,
+  type TestFilesCommand,
 } from './types.js';
 
 const ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -71,6 +74,18 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     if (typeof o.install_scripts !== 'boolean') c.fail('install_scripts', 'must be true or false');
     else installScripts = o.install_scripts;
   }
+  let testFiles: TestFilesCommand | undefined;
+  if (o.test_files !== undefined && o.test_files !== null) {
+    const tf = c.obj(o.test_files, 'test_files');
+    if (tf) {
+      const command = c.argv(tf.command, 'test_files.command');
+      const match = c.strList(tf.match, 'test_files.match');
+      for (const k of Object.keys(tf)) if (!['command', 'match'].includes(k)) c.fail(`test_files.${k}`, 'is not a test_files key (command, match)');
+      const holes = command?.filter((a) => a === FILES_PLACEHOLDER).length ?? 0;
+      if (command && holes !== 1) c.fail('test_files.command', `must hold exactly one element "${FILES_PLACEHOLDER}", where the test files go; it holds ${holes}`);
+      if (command && holes === 1 && match) testFiles = { command, ...(match.length ? { match } : {}) };
+    }
+  }
   let source: FixtureSource | undefined;
   if (o.source !== undefined && o.source !== null) {
     const so = c.obj(o.source, 'source');
@@ -84,7 +99,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files'].includes(k)) c.fail(k, 'is not a fixture key');
   }
   // only a fetched repository can hold material under another licence; a repo/ fixture is the task set's own
   if (licenseExcludes.length && !source) c.fail('license_excludes', 'goes with source: (a git-sourced fixture); a repo/ fixture is the task set\'s own work');
@@ -103,6 +118,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       ...(installScripts !== undefined ? { installScripts } : {}),
       ...(source ? { source } : {}),
       ...(licenseExcludes.length ? { licenseExcludes } : {}),
+      ...(testFiles ? { testFiles } : {}),
     },
     errors: [],
   };
@@ -290,6 +306,11 @@ async function loadFixture(root: string, name: string, problems: string[]): Prom
   const { spec, errors } = parseFixture(doc, file);
   problems.push(...errors);
   if (!spec) return undefined;
+  const hashed = hashedFixtureText(await readFile(file, 'utf8'), doc);
+  if (typeof hashed !== 'string') {
+    problems.push(`${file}: ${hashed.error}`);
+    return undefined;
+  }
   if (spec.id !== name) problems.push(`${file}: id: "${spec.id}" must match the directory name "${name}"`);
   const repoDir = path.join(dir, 'repo');
   const hasRepo = exists(repoDir);
@@ -299,15 +320,41 @@ async function loadFixture(root: string, name: string, problems: string[]): Prom
       problems.push(`${dir}: has both source: in fixture.yaml and a repo/ folder; keep one`);
       return undefined;
     }
-    return { spec, dir, repoDir: null, hash: sha256(`mihenk-git-fixture\0${await readFile(file, 'utf8')}`) };
+    return { spec, dir, repoDir: null, hash: sha256(`mihenk-git-fixture\0${hashed}`) };
   }
   if (!(await isDir(repoDir))) {
     problems.push(`${dir}: repo/ is missing (or name the repository in fixture.yaml: source: { git: <url>, license: <spdx> })`);
     return undefined;
   }
   if (exists(path.join(repoDir, '.git'))) problems.push(`${repoDir}: must be a plain source tree without .git`);
-  const hash = sha256(`${await readFile(file, 'utf8')}\0${await hashTree(repoDir)}`);
+  const hash = sha256(`${hashed}\0${await hashTree(repoDir)}`);
   return { spec, dir, repoDir, hash };
+}
+
+const TEST_FILES_LINE = /^test_files:.*(?:\r?\n|$)/m;
+
+/**
+ * fixture.yaml as its hash reads it: without the `test_files` line. That key
+ * only says how the evidence figure runs a list of test files; it changes no
+ * outcome and nothing an arm receives, so adding it to a fixture must not
+ * change the fixture's hash, the task hashes or the task set's fingerprint
+ * (a held-out task's opaque id, resume and compare all read them). It must
+ * therefore sit on one top-level line; anything else is refused.
+ */
+export function hashedFixtureText(text: string, doc: unknown): string | { error: string } {
+  if (!doc || typeof doc !== 'object' || !('test_files' in doc)) return text;
+  const stripped = text.replace(TEST_FILES_LINE, '');
+  const { test_files: _drop, ...rest } = doc as Record<string, unknown>;
+  let reparsed: unknown;
+  try {
+    reparsed = YAML.parse(stripped);
+  } catch {
+    reparsed = undefined;
+  }
+  if (TEST_FILES_LINE.test(stripped) || !isDeepStrictEqual(reparsed ?? {}, rest)) {
+    return { error: 'test_files: must be written on one line at the top level, such as test_files: { command: [npx, jest, "{files}"] } (the line is kept out of the fixture\'s hash)' };
+  }
+  return stripped;
 }
 
 async function listPatches(dir: string): Promise<LoadedTask['solutions']> {

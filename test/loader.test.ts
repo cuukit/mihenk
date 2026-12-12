@@ -63,6 +63,10 @@ describe('fixture.yaml', () => {
     [{ ...good, gate: [] }, 'f.yaml: gate: must hold at least one command'],
     [{ ...good, run: { command: ['npm', 'start'], port: 99999 } }, 'f.yaml: run.port: must be a port number, got 99999'],
     [{ ...good, protected: 'test/**' }, 'f.yaml: protected: must be a list of strings, got "test/**"'],
+    [{ ...good, test_files: { command: ['npx', 'jest'] } }, 'f.yaml: test_files.command: must hold exactly one element "{files}", where the test files go; it holds 0'],
+    [{ ...good, test_files: { command: ['jest', '{files}', '{files}'] } }, 'f.yaml: test_files.command: must hold exactly one element "{files}", where the test files go; it holds 2'],
+    [{ ...good, test_files: { command: ['jest', '{files}'], timeout: 3 } }, 'f.yaml: test_files.timeout: is not a test_files key (command, match)'],
+    [{ ...good, test_files: ['jest', '{files}'] }, 'f.yaml: test_files: must be a mapping, got a list'],
   ])('reports %# clearly', (doc, message) => {
     expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
   });
@@ -104,6 +108,29 @@ describe('loading a task repository', () => {
     const part = await loadTaskRepo(root, { only: ['ex-trap-currency'] });
     expect(part.taskIds).toEqual(['ex-trap-currency']);
     expect(part.fingerprint).toBe(full.fingerprint);
+  });
+
+  it('keeps test_files out of the hashes: adding it changes no task hash and no fingerprint', async () => {
+    // Arrange: the examples' fixture without the key, then with it
+    const file = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    const withKey = await readFile(file, 'utf8');
+    await writeFile(file, withKey.replace(/^test_files:.*\n/m, ''));
+    const before = await loadTaskRepo(root);
+    await writeFile(file, withKey);
+    // Act
+    const after = await loadTaskRepo(root);
+    // Assert
+    expect(after.fixtures.get('tiny-shop')!.spec.testFiles).toEqual({ command: ['node', '--test', '{files}'] });
+    expect(before.fixtures.get('tiny-shop')!.spec.testFiles).toBeUndefined();
+    expect(after.fingerprint).toBe(before.fingerprint);
+    expect(after.tasks.get('ex-bulk-discount')!.hash).toBe(before.tasks.get('ex-bulk-discount')!.hash);
+  });
+
+  it('refuses test_files over several lines, so nothing else can hide outside the hash (abuse case)', async () => {
+    const file = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    const text = (await readFile(file, 'utf8')).replace(/^test_files:.*\n/m, 'test_files:\n  command: [node, --test, "{files}"]\n');
+    await writeFile(file, text);
+    await expect(loadTaskRepo(root)).rejects.toThrow(/test_files: must be written on one line/);
   });
 
   it('ignores .DS_Store in the fixture tree', async () => {

@@ -471,6 +471,8 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
           existingExit: grade.existingExit,
           hiddenExit: grade.hiddenExit,
           ...(grade.graderError ? { graderError: grade.graderError } : {}),
+          ...(grade.evidence ? { evidence: grade.evidence } : {}),
+          ...(grade.touchedTests ? { touchedTests: grade.touchedTests } : {}),
         }
       : null,
     canaryHits: t.canaryHits,

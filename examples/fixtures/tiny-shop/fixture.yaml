@@ -3,3 +3,4 @@ install: []
 test: [node, --test, "test/**/*.test.js"]
 gate: [[node, scripts/lint.js], [node, --test, "test/**/*.test.js"]]
 protected: ["test/**"]
+test_files: { command: [node, --test, "{files}"] }

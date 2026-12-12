@@ -416,7 +416,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     // the Lonca arm checks before its launch that the package manager it will pick starts here; a refusal there is infra for every attempt
     const pm = await packageManagerCheck(w.repoDir);
     add('package manager', pm.status, pm.detail);
-    const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true }));
+    const grade = (branch: string, kind: string) => timed(`validate: grade ${kind}`, () => gradeBranch({ task, sourceDir: w.repoDir, branch, baseSha: w.baseSha, whileToolsRun: true, noEvidence: true }));
     const inBase = (await git(w.repoDir, ['ls-tree', '-r', '--name-only', w.baseSha])).split('\n').filter(Boolean);
     const spec = protectionFor(task.fixture.spec, task.spec);
 
