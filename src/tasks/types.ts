@@ -173,6 +173,8 @@ export type TaskRepo = {
   fingerprint: string;
   /** Tasks held out of the set for a reason of substance (taskset.yaml `quarantine:`): listed, never loaded or run. */
   quarantine: { id: string; reason: string }[];
+  /** Named, ordered task lists for `mihenk batch` (taskset.yaml `batches:`, docs/batch.md). */
+  batches: Record<string, string[]>;
 };
 
 /** The sets that count toward the Mihenk score. */

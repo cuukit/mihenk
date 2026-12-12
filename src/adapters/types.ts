@@ -96,3 +96,71 @@ export interface Adapter {
   claudeProfileKind?(): 'dedicated' | 'personal';
   run(input: AttemptInput): Promise<AttemptResult>;
 }
+
+/*
+ * The batch measurement (docs/batch.md): N tasks handed over once, at t0, and
+ * nothing more from Mihenk until the tool stops. A batch adapter gets every
+ * task of the batch in one call and returns a result per task.
+ */
+
+/** One task of a batch: what an attempt gets, without the signal and the progress callback, which are the batch's. */
+export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation'>;
+
+export type BatchInput = {
+  /** The batch's name (taskset.yaml `batches:`, or `adhoc` for a `--task` list). */
+  name: string;
+  /** The batch workspace: every clone of the batch is its subfolder named by its task id (`repoDir`). */
+  root: string;
+  /** Where the adapter keeps the batch's own files; the transcripts that belong to no one task go in transcripts/ here. */
+  batchDir: string;
+  tasks: BatchTaskInput[];
+  models: ModelSetting;
+  /** The batch's budget: the sum of the tasks' minutes, and of their money caps where they have one. */
+  budget: { minutes: number; usd?: number };
+  isolation?: Isolation;
+  signal: AbortSignal;
+  onProgress(task: string | null, event: { stage?: string; round?: number; note?: string }): void;
+};
+
+export type BatchTaskResult = AttemptResult & {
+  /** When the task settled (done, a final question, gave up), in ms after t0; null: it never settled before the batch ended. */
+  settledMs: number | null;
+  /** The tool itself said this task was done; false when Mihenk graded what was committed at the batch's end. */
+  claimedDone: boolean;
+  /** The task ended on a question the tool keeps for the person (Lonca's `operatorMayAnswer: false`). */
+  personOnly?: boolean;
+  /** The stop was Mihenk's own harness's, not the tool's (a gap in Lonca's stand-in gh): the task is `infra`. */
+  infra?: string;
+};
+
+/** What ended a batch: every task settled, the tool stopped by itself, the time or money budget, the run was interrupted, or the tool failed. */
+export type BatchEnd = 'settled' | 'tool-stopped' | 'time-budget' | 'money-cap' | 'interrupted' | 'error';
+
+export type BatchResult = {
+  tasks: Record<string, BatchTaskResult>;
+  /** Usage that belongs to no one task (a shared session, the leads): counted in the batch's cost, never in a task's. */
+  sharedUsage: ModelUsage[];
+  /** The largest number of tasks in progress at once, when the tool shows it; null: not measurable. */
+  peakParallelism: number | null;
+  /** How the peak was read, or why it cannot be. */
+  parallelismNote: string;
+  endedBy: BatchEnd;
+  /** When the tool stopped or the batch was ended, in ms after t0 (the hand-over). */
+  endedMs: number;
+  toolVersion: string;
+  /** Standing replies given to the batch as a whole (a one-session arm), beside the per-task ones. */
+  sharedReplies?: AttemptReply[];
+  details: Record<string, unknown>;
+};
+
+export interface BatchAdapter {
+  id: string;
+  arm: string;
+  /** Present on a reference arm: the label every report shows with it; such an arm is never a headline. */
+  reference?: string;
+  versions(): Promise<Record<string, string>>;
+  /** Whether the tool can start at all here, for every task of the batch; a message is a setup error (`infra`) before the hand-over. */
+  preflight?(input: BatchInput): Promise<string | null>;
+  claudeProfileKind?(): 'dedicated' | 'personal';
+  runBatch(input: BatchInput): Promise<BatchResult>;
+}

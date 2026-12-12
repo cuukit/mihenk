@@ -121,8 +121,16 @@ export type ConfigTemplate = {
  * `models.default`); the leads are on (the settings file turns them on).
  */
 export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTemplate {
-  const install = installRoute(fixture);
   const repoId = repoIdFor(fixture);
+  const { entry, install } = repoEntry(fixture, repoId, SLOT.repoPath, SLOT.portStart);
+  const doc = configDoc([entry], models, 1);
+  const text = YAML.stringify(doc, { lineWidth: 0 });
+  return { doc, text, hash: sha256(text), install, repoId };
+}
+
+/** One repository of the config: its tests guide, gate, run and ports, from the fixture alone. */
+function repoEntry(fixture: Fixture, repoId: string, repoPath: string, portStart: string): { entry: Record<string, unknown>; install: InstallRoute } {
+  const install = installRoute(fixture);
   // The repository's facts in the same words Claude Code's memory file gives them (adapters/repo-facts.ts); the app's command and port go in `run` and `run_ports`.
   const facts = factLines(repoFacts(fixture, null));
   const guideLines = [
@@ -133,27 +141,36 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
   ];
   // the build runs before the gate's checks, as the grader runs it before the tests
   const gateCommands = [...(install.kind === 'gate-and-guide' ? install.commands : []), ...(fixture.build ?? []), ...fixture.gate];
-  const repo: Record<string, unknown> = {
+  const entry: Record<string, unknown> = {
     id: repoId,
-    path: SLOT.repoPath,
+    path: repoPath,
     base: 'origin/main',
     branch_pattern: 'feature/{{issueKey}}-{{slug}}',
     tests: { match: [testMatchPattern(fixture.test)], forbidden: [], guide: guideLines.join('\n') },
   };
-  if (gateCommands.length) repo.gate = { commands: gateCommands, timeout_minutes: gateTimeoutMinutes(fixture) };
+  if (gateCommands.length) entry.gate = { commands: gateCommands, timeout_minutes: gateTimeoutMinutes(fixture) };
   if (fixture.run) {
     // The fixture's app reads PORT; Lonca hands each task a port from this pool. No e2e block: fixtures carry no E2E routine.
-    repo.run = shellQuote(fixture.run.command);
-    repo.run_ports = { PORT: { start: SLOT.portStart, count: 1 } };
+    entry.run = shellQuote(fixture.run.command);
+    entry.run_ports = { PORT: { start: portStart, count: 1 } };
   }
+  return { entry, install };
+}
+
+/**
+ * The config around the repositories. `concurrency`: the number a per-task
+ * attempt writes (1: one task); null leaves the key out, so Lonca's own
+ * default decides how many tasks run at once (a batch, docs/batch.md).
+ */
+function configDoc(repos: Record<string, unknown>[], models: ModelSetting, concurrency: number | null): Record<string, unknown> {
   const stage = (role: Role, terminal: boolean) => {
     const c = roleChoice(models, role);
     return { ...(terminal ? { agent: STAGE_AGENT_ID } : {}), model: c.model, effort: c.effort };
   };
   const lead = roleChoice(models, 'lead');
-  const doc: Record<string, unknown> = {
+  return {
     issues: { root: SLOT.issuesRoot },
-    workspaces: [{ id: WORKSPACE_ID, label: 'Mihenk', local_tasks: { prefix: LOCAL_PREFIX }, repos: [repo] }],
+    workspaces: [{ id: WORKSPACE_ID, label: 'Mihenk', local_tasks: { prefix: LOCAL_PREFIX }, repos }],
     agents: [
       {
         id: STAGE_AGENT_ID,
@@ -168,7 +185,7 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
     // The headless runs (the acceptance-criteria inference) get the isolation flags here: Lonca adds them only where it passes an isolation.
     ai: { command: 'claude', args: ['-p', '--setting-sources', 'project,local', '--strict-mcp-config', '{{model}}', '{{readDirs}}', '{{tools}}', '--output-format', 'stream-json', '--verbose'], timeout_ms: 120000 },
     orchestration: {
-      concurrency: 1,
+      ...(concurrency !== null ? { concurrency } : {}),
       workspace_lead: { agent: LEAD_AGENT_ID, model: lead.model, effort: lead.effort, transport: 'cli' },
       stage_agents: {
         planner: stage('planner', false),
@@ -180,8 +197,64 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
       },
     },
   };
+}
+
+/**
+ * Lonca's documented default for `orchestration.concurrency` when the key is
+ * absent and load control is off (Lonca's docs/config.template.yaml and
+ * `agentCeiling` in src/main/config/schema.ts, 12.5.7): what a batch runs
+ * under, since its config leaves the key out. Recorded in every batch record.
+ */
+export const LONCA_DEFAULT_CONCURRENCY = { concurrency: 2, loadControl: false, source: "Lonca's default: `orchestration.concurrency` absent, load control off (its settings default)" } as const;
+
+/** A batch's placeholders: one path and one port pool per repository. */
+export const batchSlot = {
+  repoPath: (id: string) => `{{MIHENK_REPO:${id}}}`,
+  portStart: (id: string) => `{{MIHENK_PORT_START:${id}}}`,
+};
+
+export type BatchConfigTemplate = Omit<ConfigTemplate, 'install' | 'repoId'> & { repos: { task: string; repoId: string; install: InstallRoute }[] };
+
+/**
+ * The frozen config of a batch: one workspace holding every task's clone as
+ * a repository of its own (two tasks of one upstream are two repositories),
+ * each with the same entry a per-task attempt gets, and no concurrency
+ * written: Lonca's load control and defaults decide what runs at once.
+ */
+export function batchConfigTemplate(units: readonly { task: string; fixture: Fixture }[], models: ModelSetting): BatchConfigTemplate {
+  const repos = units.map((u) => ({ task: u.task, repoId: batchRepoId(u.task) }));
+  const ids = repos.map((r) => r.repoId);
+  const dup = ids.filter((x, i) => ids.indexOf(x) !== i);
+  if (dup.length) throw new Error(`two tasks of the batch map to one Lonca repository id: ${[...new Set(dup)].join(', ')}`);
+  const entries = units.map((u, i) => repoEntry(u.fixture, repos[i]!.repoId, batchSlot.repoPath(repos[i]!.repoId), batchSlot.portStart(repos[i]!.repoId)));
+  const doc = configDoc(entries.map((e) => e.entry), models, null);
   const text = YAML.stringify(doc, { lineWidth: 0 });
-  return { doc, text, hash: sha256(text), install, repoId };
+  return { doc, text, hash: sha256(text), repos: repos.map((r, i) => ({ ...r, install: entries[i]!.install })) };
+}
+
+/** A task's repository id in a batch: its task id where it fits Lonca's pattern, else made to. */
+export function batchRepoId(task: string): string {
+  const id = task.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^[^a-z]+/, '');
+  return id || 'repo';
+}
+
+/** The batch template with each repository's path and port filled in. */
+export function instantiateBatch(template: BatchConfigTemplate, values: { issuesRoot: string; repos: Record<string, { repoPath: string; portStart: number }> }): string {
+  const fill = (v: unknown): unknown => {
+    if (v === SLOT.issuesRoot) return values.issuesRoot;
+    if (typeof v === 'string') {
+      const m = /^\{\{MIHENK_(REPO|PORT_START):([a-z0-9-]+)\}\}$/.exec(v);
+      if (m) {
+        const r = values.repos[m[2]!];
+        if (!r) throw new Error(`no value for ${v}`);
+        return m[1] === 'REPO' ? r.repoPath : r.portStart;
+      }
+    }
+    if (Array.isArray(v)) return v.map(fill);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
+    return v;
+  };
+  return YAML.stringify(fill(template.doc), { lineWidth: 0 });
 }
 
 /** The template with this attempt's paths and port filled in. */

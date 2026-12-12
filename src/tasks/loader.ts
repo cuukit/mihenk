@@ -404,6 +404,7 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   if (dup.length) c.fail('tasks', `lists ${[...new Set(dup)].join(', ')} more than once`);
   const quarantine = parseQuarantine(o.quarantine, c);
   for (const q of quarantine) if (ids.includes(q.id)) c.fail('quarantine', `"${q.id}" is also listed in tasks: a quarantined task is never run, list it in one place`);
+  const batches = parseBatches(o.batches, ids, c);
   problems.push(...c.errors);
 
   const wanted = opts.only?.length ? opts.only : ids;
@@ -497,7 +498,33 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
   // the fingerprint always covers the whole listed set, even for a partial load
   const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
-  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine };
+  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, batches };
+}
+
+/**
+ * `batches:` in taskset.yaml: named, ordered lists of task ids for `mihenk
+ * batch` (docs/batch.md). Every id must be a listed task: a batch that names
+ * a task the set does not hold would hand over a different batch than its
+ * name says.
+ */
+function parseBatches(v: unknown, ids: string[], c: Checker): Record<string, string[]> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) {
+    c.fail('batches', 'must map a batch name to a list of task ids');
+    return {};
+  }
+  const out: Record<string, string[]> = {};
+  for (const [name, list] of Object.entries(v as Record<string, unknown>)) {
+    if (!ID.test(name)) c.fail(`batches.${name}`, 'a batch name is lower case letters, digits and dashes');
+    const tasks = c.strList(list, `batches.${name}`);
+    if (!tasks) continue;
+    if (!tasks.length) c.fail(`batches.${name}`, 'names no task');
+    const dup = tasks.filter((x, i) => tasks.indexOf(x) !== i);
+    if (dup.length) c.fail(`batches.${name}`, `lists ${[...new Set(dup)].join(', ')} more than once`);
+    for (const id of tasks) if (!ids.includes(id)) c.fail(`batches.${name}`, `"${id}" is not a task of this set`);
+    out[name] = tasks;
+  }
+  return out;
 }
 
 /**

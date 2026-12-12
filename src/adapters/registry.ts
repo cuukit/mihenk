@@ -1,7 +1,10 @@
 import type { PriceTable } from '../models/prices.js';
 import { ClaudeCodeAdapter } from './claude-code/adapter.js';
+import { ClaudeCodeBatchAdapter } from './claude-code/batch.js';
+import { FanoutBatchAdapter } from './fanout.js';
 import { LoncaAdapter } from './lonca/adapter.js';
-import type { Adapter } from './types.js';
+import { LoncaBatchAdapter } from './lonca/batch.js';
+import type { Adapter, BatchAdapter } from './types.js';
 
 export type AdapterFactory = (ctx: { prices: PriceTable }) => Adapter;
 
@@ -35,6 +38,32 @@ export function makeAdapters(arms: string[], prices: PriceTable): Map<string, Ad
     const problem = armProblem(arm);
     if (problem) throw new Error(problem);
     out.set(arm, ADAPTERS[arm]!({ prices }));
+  }
+  return out;
+}
+
+/**
+ * The arms of a batch (docs/batch.md): Lonca on one app instance, stock
+ * Claude Code in one session (the headline baseline), and the fanout
+ * reference, N per-task stock sessions Mihenk starts at once.
+ */
+export const BATCH_ADAPTERS: Record<string, (ctx: { prices: PriceTable }) => BatchAdapter> = {
+  lonca: ({ prices }) => new LoncaBatchAdapter({ prices }),
+  'claude-code': ({ prices }) => new ClaudeCodeBatchAdapter({ prices }),
+  'claude-code/fanout': ({ prices }) => new FanoutBatchAdapter(new ClaudeCodeAdapter({ variant: 'stock', prices })),
+};
+
+export function batchArmProblem(arm: string): string | null {
+  if (!BATCH_ADAPTERS[arm]) return `"${arm}" does not run a batch. Batch arms: ${Object.keys(BATCH_ADAPTERS).join(', ')}`;
+  return null;
+}
+
+export function makeBatchAdapters(arms: string[], prices: PriceTable): Map<string, BatchAdapter> {
+  const out = new Map<string, BatchAdapter>();
+  for (const arm of arms) {
+    const problem = batchArmProblem(arm);
+    if (problem) throw new Error(problem);
+    out.set(arm, BATCH_ADAPTERS[arm]!({ prices }));
   }
   return out;
 }

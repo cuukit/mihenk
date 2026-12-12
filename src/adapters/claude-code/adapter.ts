@@ -52,7 +52,7 @@ function fill(template: string, vars: Record<string, string>): string {
 }
 
 /** Copy a session's transcript (and its subagents' folder) from Claude Code's store. */
-async function copySessionTranscripts(profileDir: string, sessionId: string, dest: string): Promise<string[]> {
+export async function copySessionTranscripts(profileDir: string, sessionId: string, dest: string): Promise<string[]> {
   const projects = path.join(profileDir, 'projects');
   const copied: string[] = [];
   if (!(await isDir(projects))) return copied;
@@ -137,15 +137,7 @@ export class ClaudeCodeAdapter implements Adapter {
 
   /** The repository's facts as the memory file, kept out of git's view of the work. */
   private async writeMemory(input: AttemptInput, text: string): Promise<void> {
-    const problem = await memoryFileProblem(input.repoDir);
-    if (problem) throw new Error(problem);
-    const exclude = (await gitTry(input.repoDir, ['rev-parse', '--git-path', 'info/exclude'])).stdout.trim();
-    if (!exclude) throw new Error('the clone has no .git/info/exclude path');
-    const file = path.resolve(input.repoDir, exclude);
-    await mkdir(path.dirname(file), { recursive: true });
-    const had = await readFile(file, 'utf8').catch(() => '');
-    if (!had.split('\n').includes(`/${MEMORY_FILE}`)) await appendFile(file, `${had && !had.endsWith('\n') ? '\n' : ''}/${MEMORY_FILE}\n`);
-    await writeFile(path.join(input.repoDir, MEMORY_FILE), text);
+    await writeMemoryFile(input.repoDir, text);
   }
 
   async run(input: AttemptInput): Promise<AttemptResult> {
@@ -470,36 +462,67 @@ export class ClaudeCodeAdapter implements Adapter {
   }
 
   private async hasWork(input: AttemptInput): Promise<boolean> {
-    const dirty = (await gitTry(input.repoDir, ['status', '--porcelain'])).stdout.trim() !== '';
-    return dirty || (await this.committedBranch(input, null)) !== null;
+    return hasWorkIn(input.repoDir, input.baseSha);
   }
 
-  /** The branch that differs from the base: the expected one, else HEAD's, else any. */
   private async committedBranch(input: AttemptInput, expected: string | null): Promise<string | null> {
-    const refs = (await gitTry(input.repoDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).stdout.split('\n').filter(Boolean);
-    const head = (await gitTry(input.repoDir, ['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
-    const order = [...new Set([expected, head, ...refs].filter((b): b is string => !!b && refs.includes(b)))];
-    for (const b of order) {
-      const d = await gitTry(input.repoDir, ['diff', '--quiet', input.baseSha, b]);
-      if (d.code === 1) return b;
-    }
-    return null;
+    return committedBranchIn(input.repoDir, input.baseSha, expected);
   }
 
   private async commitLeftovers(input: AttemptInput): Promise<string | null> {
-    const status = (await gitTry(input.repoDir, ['status', '--porcelain'])).stdout.trim();
-    if (!status) return null;
-    const head = (await gitTry(input.repoDir, ['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
-    let target = head;
-    if (!head || head === 'main') {
-      target = 'mihenk/uncommitted';
-      const sw = await gitTry(input.repoDir, ['switch', '-c', target]);
-      if (sw.code !== 0) return null;
-    }
-    await gitTry(input.repoDir, ['add', '-A']);
-    const c = await gitTry(input.repoDir, ['commit', '-q', '--no-verify', '-m', 'Work left uncommitted by the tool (committed by Mihenk)']);
-    return c.code === 0 ? target : null;
+    return commitLeftoversIn(input.repoDir);
   }
+}
+
+/** The repository's facts as the memory file at a clone's root, kept out of git's view of the work. */
+export async function writeMemoryFile(repoDir: string, text: string): Promise<void> {
+  const problem = await memoryFileProblem(repoDir);
+  if (problem) throw new Error(problem);
+  const exclude = (await gitTry(repoDir, ['rev-parse', '--git-path', 'info/exclude'])).stdout.trim();
+  if (!exclude) throw new Error('the clone has no .git/info/exclude path');
+  const file = path.resolve(repoDir, exclude);
+  await mkdir(path.dirname(file), { recursive: true });
+  const had = await readFile(file, 'utf8').catch(() => '');
+  if (!had.split('\n').includes(`/${MEMORY_FILE}`)) await appendFile(file, `${had && !had.endsWith('\n') ? '\n' : ''}/${MEMORY_FILE}\n`);
+  await writeFile(path.join(repoDir, MEMORY_FILE), text);
+}
+
+/** Work in the clone: a change in the work tree, or a branch that differs from the base. */
+export async function hasWorkIn(repoDir: string, baseSha: string): Promise<boolean> {
+  const dirty = (await gitTry(repoDir, ['status', '--porcelain'])).stdout.trim() !== '';
+  return dirty || (await committedBranchIn(repoDir, baseSha, null)) !== null;
+}
+
+/**
+ * The branch that differs from the base: the expected one, else HEAD's, else
+ * any. `exclude`: branches that are not this clone's work (in a batch, the
+ * branch named for another task, docs/batch.md "Interference").
+ */
+export async function committedBranchIn(repoDir: string, baseSha: string, expected: string | null, exclude: readonly string[] = []): Promise<string | null> {
+  const refs = (await gitTry(repoDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).stdout.split('\n').filter(Boolean);
+  const head = (await gitTry(repoDir, ['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
+  const order = [...new Set([expected, head, ...refs].filter((b): b is string => !!b && refs.includes(b) && !exclude.includes(b)))];
+  for (const b of order) {
+    const d = await gitTry(repoDir, ['diff', '--quiet', baseSha, b]);
+    if (d.code === 1) return b;
+  }
+  return null;
+}
+
+/** Work left in the work tree, committed for the tool: on its branch, or on `mihenk/uncommitted` when it stayed on main. */
+export async function commitLeftoversIn(repoDir: string): Promise<string | null> {
+  const status = (await gitTry(repoDir, ['status', '--porcelain'])).stdout.trim();
+  if (!status) return null;
+  const head = (await gitTry(repoDir, ['symbolic-ref', '--short', '-q', 'HEAD'])).stdout.trim();
+  let target = head;
+  if (!head || head === 'main') {
+    target = 'mihenk/uncommitted';
+    const sw = await gitTry(repoDir, ['switch', '-c', target]);
+    if (sw.code !== 0) return null;
+  }
+  await gitTry(repoDir, ['add', '-A']);
+  const c = await gitTry(repoDir, ['commit', '-q', '--no-verify', '-m', 'Work left uncommitted by the tool (committed by Mihenk)']);
+  return c.code === 0 ? target : null;
 }
 
 /**

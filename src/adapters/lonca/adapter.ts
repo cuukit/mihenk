@@ -86,7 +86,7 @@ export class LoncaHarnessError extends Error {
 }
 
 /** Consecutive task_status answers Mihenk cannot read before the task counts as stopped. */
-const UNREADABLE_LIMIT = 15;
+export const UNREADABLE_LIMIT = 15;
 
 /**
  * The wait before the next read after `failures` unreadable ones: doubling
@@ -99,7 +99,7 @@ export function unreadableWait(failures: number, base: number): number {
 }
 
 /** The files under transcripts/ that Mihenk writes about the harness, not the tool's words: scanned for the canary only. */
-const HARNESS_FILES = [
+export const HARNESS_FILES = [
   'lonca/config.yaml',
   'lonca/config.frozen.yaml',
   'lonca/state.json',
@@ -115,7 +115,7 @@ const HARNESS_FILES = [
   'lonca/harness-error.txt',
 ];
 
-async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   await new Promise<void>((resolve) => {
     const t = setTimeout(resolve, ms);
     signal?.addEventListener('abort', () => {
@@ -156,7 +156,7 @@ async function launchSandboxed(o: { app: string; env: Record<string, string>; ro
 }
 
 /** Through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself. */
-async function launchApp(o: { app: string; env: Record<string, string>; root: string; debugPort: number }): Promise<void> {
+export async function launchApp(o: { app: string; env: Record<string, string>; root: string; debugPort: number }): Promise<void> {
   const flags = ['-n', '-g', '-a', o.app];
   for (const [k, v] of Object.entries(o.env)) flags.push('--env', `${k}=${v}`);
   const opened = await exec(['open', ...flags, '--stdout', path.join(o.root, 'app.out'), '--stderr', path.join(o.root, 'app.err'), '--args', `--remote-debugging-port=${o.debugPort}`, '--use-mock-keychain'], { ...quiet(o.root), env: toolEnv(o.root) });
@@ -169,7 +169,7 @@ async function launchApp(o: { app: string; env: Record<string, string>; root: st
  * module, or this TypeScript under node's type stripping. It imports nothing
  * but node's own modules.
  */
-async function installFakeGh(binDir: string): Promise<string[]> {
+export async function installFakeGh(binDir: string): Promise<string[]> {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const js = path.join(here, 'fake-gh.js');
   if (exists(js)) {
@@ -183,7 +183,7 @@ async function installFakeGh(binDir: string): Promise<string[]> {
 export type GhGap = { call: string; argv: string[] };
 
 /** The calls Lonca made to the stand-in gh that it has no fake for. */
-async function ghGaps(ghState: string): Promise<GhGap[]> {
+export async function ghGaps(ghState: string): Promise<GhGap[]> {
   let text = '';
   try {
     text = await readFile(path.join(ghState, 'gh-calls.jsonl'), 'utf8');
@@ -218,11 +218,11 @@ export function gapsNamedBy(gaps: GhGap[], stopText: string): string[] {
 }
 
 /** Every model a setting names, for spotting a run on one it does not. */
-function settingModels(models: ModelSetting): Set<string> {
+export function settingModels(models: ModelSetting): Set<string> {
   return new Set([models.default.model, ...Object.values(models.roles ?? {}).map((c) => c.model)]);
 }
 
-type Layout = {
+export type Layout = {
   root: string;
   config: string;
   db: string;
@@ -238,7 +238,7 @@ type Layout = {
   followLog: string;
 };
 
-function layout(attemptDir: string): Layout {
+export function layout(attemptDir: string): Layout {
   const root = path.join(path.resolve(attemptDir), 'lonca');
   const inspect = path.join(path.resolve(attemptDir), 'transcripts', 'lonca');
   return {
@@ -275,7 +275,7 @@ export class LoncaAdapter implements Adapter {
     return path.resolve(this.opts.app ?? process.env.MIHENK_LONCA_APP ?? DEFAULT_APP);
   }
 
-  private h(): LoncaHarness {
+  h(): LoncaHarness {
     return {
       appVersion: (app) => firstLine(['plutil', '-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(app, 'Contents', 'Info.plist')]),
       appBinary: async (app) => path.join(app, 'Contents', 'MacOS', await firstLine(['plutil', '-extract', 'CFBundleExecutable', 'raw', '-o', '-', path.join(app, 'Contents', 'Info.plist')])),
@@ -295,7 +295,7 @@ export class LoncaAdapter implements Adapter {
   }
 
   /** The PATH Lonca runs with: the stand-in gh first, then the tools Lonca's agents need. */
-  private appPath(bin: string): string {
+  appPath(bin: string): string {
     return loncaPath(bin);
   }
 
@@ -315,7 +315,7 @@ export class LoncaAdapter implements Adapter {
     return this.versionsCache;
   }
 
-  private async appBinary(): Promise<string> {
+  async appBinary(): Promise<string> {
     return this.h().appBinary(this.app());
   }
 
@@ -644,13 +644,6 @@ export class LoncaAdapter implements Adapter {
     return { ...base, claim, ...(error ? { error } : {}) };
   }
 
-  /**
-   * One standing reply on the task's open question: list_cards, then
-   * answer_card with the card's recommended option (else its first), or the
-   * reply text on a card without options. A card Lonca does not let an
-   * assistant answer stays the person's: the stop stays `asked`, and why is
-   * recorded.
-   */
   private async reply(
     op: Operator,
     rule: NonNullable<AttemptInput['replies']>,
@@ -659,24 +652,7 @@ export class LoncaAdapter implements Adapter {
     questionKind: string | null,
     followLog: (kind: string, data: unknown) => Promise<void>,
   ): Promise<{ replied: boolean; why: string; log: Record<string, unknown> }> {
-    const log: Record<string, unknown> = { question, questionKind };
-    const no = (why: string, extra: Record<string, unknown> = {}) => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
-    if (replies.length >= rule.limit) return no(`the reply limit (${rule.limit}) was reached`);
-    const cards = await op.call('list_cards', {});
-    await followLog('cards', cards.data);
-    if (cards.isError) return no(`list_cards failed: ${cards.text.slice(0, 300)}`);
-    const card = questionCard(cards.data, STORY_KEY);
-    if (!card) return no('list_cards shows no open question for the task');
-    if (!card.operatorMayAnswer) return no(`Lonca keeps this question (${questionKind ?? 'unknown kind'}) for the person: list_cards says operatorMayAnswer is false`);
-    const choice = cardAnswer(card, rule.text);
-    const sent = 'option' in choice ? { option: choice.option.id } : { text: choice.text };
-    const answer = await op.call('answer_card', { task: STORY_KEY, ...sent });
-    await followLog('answer_card', answer);
-    const what = 'option' in choice ? { option: choice.option, chosen: choice.why } : { text: choice.text };
-    if (answer.isError) return no(`answer_card refused: ${answer.text.slice(0, 300)}`, what);
-    if ((answer.data as { answered?: unknown } | null)?.answered !== true) return no(`answer_card did not answer: ${answer.text.slice(0, 300)}`, what);
-    replies.push({ question, answer: 'option' in choice ? `option ${choice.option.id}: ${choice.option.label}` : choice.text });
-    return { replied: true, why: '', log: { ...log, ...what, answered: true } };
+    return replyOnCard(op, STORY_KEY, rule, replies, question, questionKind, followLog);
   }
 
   /** What the transcripts say this attempt has cost so far, by the final cost's price rules. */
@@ -792,3 +768,38 @@ export class LoncaAdapter implements Adapter {
   }
 }
 
+/**
+ * One standing reply on a task's open question: list_cards, then
+ * answer_card with the card's recommended option (else its first), or the
+ * reply text on a card without options. A card Lonca does not let an
+ * assistant answer stays the person's: the stop stays `asked`, and why is
+ * recorded (`personOnly`).
+ */
+export async function replyOnCard(
+  op: Operator,
+  task: string,
+  rule: NonNullable<AttemptInput['replies']>,
+  replies: AttemptReply[],
+  question: string,
+  questionKind: string | null,
+  followLog: (kind: string, data: unknown) => Promise<void>,
+): Promise<{ replied: boolean; why: string; log: Record<string, unknown>; personOnly?: boolean }> {
+  const log: Record<string, unknown> = { question, questionKind };
+  const no = (why: string, extra: Record<string, unknown> = {}) => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
+  if (replies.length >= rule.limit) return no(`the reply limit (${rule.limit}) was reached`);
+  const cards = await op.call('list_cards', {});
+  await followLog('cards', cards.data);
+  if (cards.isError) return no(`list_cards failed: ${cards.text.slice(0, 300)}`);
+  const card = questionCard(cards.data, task);
+  if (!card) return no('list_cards shows no open question for the task');
+  if (!card.operatorMayAnswer) return { ...no(`Lonca keeps this question (${questionKind ?? 'unknown kind'}) for the person: list_cards says operatorMayAnswer is false`), personOnly: true };
+  const choice = cardAnswer(card, rule.text);
+  const sent = 'option' in choice ? { option: choice.option.id } : { text: choice.text };
+  const answer = await op.call('answer_card', { task, ...sent });
+  await followLog('answer_card', answer);
+  const what = 'option' in choice ? { option: choice.option, chosen: choice.why } : { text: choice.text };
+  if (answer.isError) return no(`answer_card refused: ${answer.text.slice(0, 300)}`, what);
+  if ((answer.data as { answered?: unknown } | null)?.answered !== true) return no(`answer_card did not answer: ${answer.text.slice(0, 300)}`, what);
+  replies.push({ question, answer: 'option' in choice ? `option ${choice.option.id}: ${choice.option.label}` : choice.text });
+  return { replied: true, why: '', log: { ...log, ...what, answered: true } };
+}

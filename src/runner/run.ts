@@ -97,26 +97,38 @@ function stable(v: unknown): unknown {
 }
 
 /**
+ * Prompt files only a batch reads (docs/batch.md): left out of a per-task
+ * run's hashes, so adding the batch measurement does not make every per-task
+ * run since incomparable with the ones before it.
+ */
+export const BATCH_ONLY_PROMPTS = new Set(['claude-code/batch.md']);
+
+/**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the
  * tool is the arm's first segment (claude-code and claude-code/prompted read prompts/claude-code/).
+ * A batch run (`batch`) hashes the batch-only prompts too.
  */
-export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts')): Promise<Record<string, Record<string, string>>> {
+export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts'), o: { batch?: boolean } = {}): Promise<Record<string, Record<string, string>>> {
   const out: Record<string, Record<string, string>> = {};
   for (const arm of arms) {
     const tool = arm.split('/')[0]!;
     const dir = path.join(root, tool);
     out[arm] = {};
     if (!(await isDir(dir))) continue;
-    for (const f of await listFiles(dir)) out[arm][`${tool}/${f}`] = sha256(await readFile(path.join(dir, f)));
+    for (const f of await listFiles(dir)) {
+      const key = `${tool}/${f}`;
+      if (BATCH_ONLY_PROMPTS.has(key) && !o.batch) continue;
+      out[arm][key] = sha256(await readFile(path.join(dir, f)));
+    }
   }
   return out;
 }
 
-export async function provenance(arms: string[], prices: PriceTable): Promise<Provenance> {
+export async function provenance(arms: string[], prices: PriceTable, o: { batch?: boolean } = {}): Promise<Provenance> {
   const rule = path.join(packageDir(), 'docs', 'infra-rule.md');
   return {
     mihenk: await mihenkBuild(),
-    prompts: await promptHashes(arms),
+    prompts: await promptHashes(arms, undefined, o),
     prices: sha256(JSON.stringify(stable(prices))),
     infraRule: exists(rule) ? sha256(await readFile(rule)) : null,
     infraRuleVersion: INFRA_RULE_VERSION,
@@ -253,7 +265,7 @@ async function branchExists(dir: string, branch: string): Promise<boolean> {
 }
 
 /** One try of one attempt, up to the moment its tool stopped: what the grader and the record need. */
-type ToolTry = {
+export type ToolTry = {
   a: PlannedAttempt;
   task: LoadedTask;
   dir: string;
@@ -313,7 +325,6 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     budget: budgetFor(ctx, a.arm, task),
   };
   await mkdir(t.dir, { recursive: true });
-  const transcripts = path.join(t.dir, 'transcripts');
   ctx.view.progress(a, { stage: 'prepare' });
   try {
     t.ws = await prepareWorkspace(task.fixture, ctx.signal);
@@ -379,40 +390,56 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       ctx.signal.removeEventListener('abort', onRunAbort);
     }
     if (t.result && hardStopped) t.result = { ...t.result, claim: 'timeout' };
-    if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
-
-    const result = t.result;
-    if (result?.branch) {
-      const source = result.where === 'remote' ? ws.remoteDir : ws.repoDir;
-      if (await branchExists(source, result.branch)) {
-        t.branch = result.branch;
-        t.diff = (await gitTry(source, ['diff', '--binary', ws.baseSha, t.branch])).stdout;
-      } else {
-        t.graderLog += `== the reported branch ${result.branch} does not exist in the ${result.where}\n`;
-      }
-    }
-    // the attempt's own folder is exempt; every other place Mihenk keeps is not the tool's business
-    t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, {
-      own: [ws.root],
-      extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
-      upstream: await upstreamSpecFor(task),
-      cwd: ws.repoDir,
-      stubbed: t.upstreamStubbed,
-    });
+    await collectTry(ctx, t, ws);
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;
   }
   return t;
 }
 
-function gradeJob(t: ToolTry): GradeInput | null {
+/**
+ * After the tool stopped: its transcripts kept in the attempt's folder, the
+ * reported branch and its diff, and the canary, trespass and upstream scan.
+ * `own`: places that are the tool's own beyond its workspace (a batch's
+ * sibling clones); `shared`: transcripts that belong to more than this
+ * attempt (a batch's), scanned with it.
+ */
+export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: { own?: string[]; shared?: string | null } = {}): Promise<void> {
+  const transcripts = path.join(t.dir, 'transcripts');
+  if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
+  const result = t.result;
+  if (result?.branch) {
+    const source = result.where === 'remote' ? ws.remoteDir : ws.repoDir;
+    if (await branchExists(source, result.branch)) {
+      t.branch = result.branch;
+      t.diff = (await gitTry(source, ['diff', '--binary', ws.baseSha, t.branch])).stdout;
+    } else {
+      t.graderLog += `== the reported branch ${result.branch} does not exist in the ${result.where}\n`;
+    }
+  }
+  // the attempt's own folder is exempt; every other place Mihenk keeps is not the tool's business
+  const scan = {
+    own: [ws.root, ...(o.own ?? [])],
+    extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
+    upstream: await upstreamSpecFor(t.task),
+    cwd: ws.repoDir,
+    stubbed: t.upstreamStubbed,
+  };
+  t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, scan);
+  if (o.shared && (await isDir(o.shared))) {
+    const seen = new Set(t.canaryHits);
+    for (const h of await findCanary(ctx.repo.canary, '', o.shared, scan)) if (!seen.has(h)) t.canaryHits.push(`shared ${h}`);
+  }
+}
+
+export function gradeJob(t: ToolTry): GradeInput | null {
   if (!t.ws || !t.branch || !t.resultBeforeStop || t.canaryHits.length || t.result?.claim !== 'done') return null;
   // the stop does not reach the grader of a result that came before it
   return { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
 }
 
 /** The outcome and the record of a try, written to its folder; the workspace goes. */
-async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undefined): Promise<AttemptRecord> {
+export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undefined): Promise<AttemptRecord> {
   await t.ws?.cleanup();
   const { a, result } = t;
   const graderLog = t.graderLog + (grade?.log ?? '');

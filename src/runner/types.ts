@@ -154,6 +154,17 @@ export type RunMeta = {
   endedAt: string | null;
   status: 'running' | 'finished' | 'interrupted';
   resumedAt?: string[];
+  /** A batch run (docs/batch.md): its per-task results live under batches/, never under attempts/, and never count toward a per-task score. */
+  batch?: BatchMeta;
+};
+
+/** What a batch run handed over: the rules it ran under, the ordered task list and the budget. */
+export type BatchMeta = {
+  /** The batch rules' version (docs/batch.md); runs of different rules are never compared. */
+  batchRules: number;
+  name: string;
+  tasks: string[];
+  budget: { minutes: number; usd?: number };
 };
 
 export type GraderSummary = {
