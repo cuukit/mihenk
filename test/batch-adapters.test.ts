@@ -2,7 +2,7 @@ import { chmod, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { batchPrompt } from '../src/adapters/claude-code/batch.js';
+import { BATCH_FACTS_LEAD, batchPrompt } from '../src/adapters/claude-code/batch.js';
 import { ClaudeCodeBatchAdapter } from '../src/adapters/claude-code/batch.js';
 import { FanoutBatchAdapter } from '../src/adapters/fanout.js';
 import type { LoncaHarness } from '../src/adapters/lonca/adapter.js';
@@ -118,6 +118,30 @@ describe('the one-session Claude Code arm', () => {
     expect(r.parallelismNote).toMatch(/not measurable/);
     expect(r.sharedUsage.length).toBeGreaterThan(0);
     expect(r.tasks[A]!.usage).toEqual([]);
+  });
+
+  it("puts every clone's facts, verbatim, in the workspace's own memory file, and nothing else (abuse case: no folder's facts in another's section)", async () => {
+    // Arrange: the second task's repository is tested with another command, so its facts differ
+    const input = await batchInput();
+    const other = ['node', '--test', 'other-tests/**/*.test.js'];
+    input.tasks[1] = { ...input.tasks[1]!, fixture: { ...input.tasks[1]!.fixture, test: other } };
+    // Act
+    const r = await (await claude('batch-commit')).runBatch(input);
+    // Assert: the lead line, then each folder's section in batch order, byte for byte its clone's file
+    const root = await readFile(path.join(input.root, 'CLAUDE.local.md'), 'utf8');
+    const [a, b] = await Promise.all(input.tasks.map((x) => readFile(path.join(x.repoDir, 'CLAUDE.local.md'), 'utf8')));
+    expect(a).not.toBe(b);
+    expect(root).toBe(`${BATCH_FACTS_LEAD}\n\n## ${A}\n\n${a}\n## ${B}\n\n${b}`);
+    const sectionA = root.slice(root.indexOf(`## ${A}\n\n`) + `## ${A}\n\n`.length, root.indexOf(`\n## ${B}\n\n`));
+    expect(sectionA).toBe(a);
+    expect(sectionA).not.toContain('other-tests');
+    expect(r.details.rootMemory).toEqual({ file: 'CLAUDE.local.md', text: root });
+    // the workspace is no repository: the file is in no task's branch or diff
+    expect(() => execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: input.root, stdio: 'pipe', env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(input.root) } })).toThrow();
+    for (const x of input.tasks) {
+      const files = execFileSync('git', ['diff', '--name-only', x.baseSha, `mihenk/${x.issue.key}`], { cwd: x.repoDir, encoding: 'utf8' });
+      expect(files).not.toMatch(/CLAUDE\.local\.md/);
+    }
   });
 
   it('is not resumed after it stops with a task undelivered (abuse case)', async () => {

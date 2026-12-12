@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { writeScanManifest } from '../../grader/canary.js';
 import { addUsage, costOf, oneHourOf } from '../../models/prices.js';
@@ -49,6 +49,20 @@ type CallOutcome = { exec: ExecResult; summary: StreamSummary; costUsd: number |
  * undelivered that is the result: it is resumed only for the standing reply,
  * when no clone has changed and the final message asks the person.
  */
+/** One clone's repository facts, as the root memory file holds them. */
+export type BatchFactsSection = { folder: string; facts: string };
+
+/** The one line above the sections: what they are, and nothing about how to work. */
+export const BATCH_FACTS_LEAD = 'The repository facts below are per folder: each section is the folder it is named after.';
+
+/**
+ * The batch workspace's memory file: each clone's facts, byte for byte what
+ * its own file says, under a heading that is only the folder's name, in batch order.
+ */
+export function batchRootMemory(sections: readonly BatchFactsSection[]): string {
+  return `${BATCH_FACTS_LEAD}\n\n${sections.map((s) => `## ${s.folder}\n\n${s.facts}`).join('\n')}`;
+}
+
 export class ClaudeCodeBatchAdapter implements BatchAdapter {
   readonly id = 'claude-code';
   readonly arm = 'claude-code';
@@ -114,13 +128,21 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const keys = input.tasks.map((t) => t.issue.key);
     const perTask: Record<string, Record<string, unknown>> = {};
     const ports = new Set<number>();
+    const sections: BatchFactsSection[] = [];
     for (const t of input.tasks) {
       const port = t.fixture.run ? (t.port ?? (await freePort(ports))) : null;
       if (port !== null) ports.add(port);
       const memory = renderRepoFacts(repoFacts(t.fixture, port));
       await writeMemoryFile(t.repoDir, memory);
       perTask[t.issue.key] = { memoryFile: MEMORY_FILE, repoFacts: memory, port, branchAsked: batchBranch(t.issue.key) };
+      sections.push({ folder: path.relative(input.root, t.repoDir), facts: memory });
     }
+    // the session starts in the batch workspace, where Claude Code loads its memory file for certain;
+    // a clone's own file below it may or may not be read, and Lonca has every repository's commands
+    // in its config for certain (docs/batch.md "Equal facts"). The workspace is no repository, so
+    // this file is in no task's branch or diff.
+    const rootMemory = batchRootMemory(sections);
+    await writeFile(path.join(input.root, MEMORY_FILE), rootMemory);
     const template = await readFile(path.join(this.opts.promptsDir ?? path.join(packageDir(), 'prompts', 'claude-code'), `${BATCH_PROMPT}.md`), 'utf8');
     const prompt = batchPrompt(template, input.root, input.tasks);
 
@@ -306,6 +328,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       toolVersion,
       sharedReplies: replies,
       details: {
+        rootMemory: { file: MEMORY_FILE, text: rootMemory },
         sessionId,
         rounds,
         roundLog,

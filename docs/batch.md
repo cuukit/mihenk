@@ -104,8 +104,25 @@ It holds one neutral sentence, that each issue below belongs to the
 repository in the folder named with it and is to be delivered on the branch
 named with it. Then it lists each task's folder, its branch
 (`mihenk/<task>`), `# title` and issue text. It says nothing about how to
-work. Each clone gets its repository facts in its own `CLAUDE.local.md`,
-exactly as in a per-task run.
+work.
+
+**Equal facts.** Lonca has every repository's commands in its
+`config.yaml`, so it gets them for certain. The one session must get them
+for certain too, so its repository facts are written in two places:
+
+- **Each clone** gets its facts in its own `CLAUDE.local.md`, exactly as in
+  a per-task run.
+- **The batch workspace**, where the session starts, gets one
+  `CLAUDE.local.md` of its own. Claude Code loads the memory file of the
+  folder it starts in. This file holds one neutral line saying the facts
+  are per folder. Then, in batch order, comes a section for each task under
+  a heading that is only its folder name (`## fe-real-04`). The text under
+  each heading is byte for byte what the clone's own file says. Nothing
+  else is added.
+
+The workspace is not a git repository, so this file is in no task's branch
+or diff. It therefore never counts toward trespass, interference or touched
+tests. The batch record keeps its text in `details.rootMemory`.
 
 When the session stops with tasks undelivered, that is the result: Mihenk
 does not resume it. There is one exception, the standing reply. It is sent
@@ -170,11 +187,11 @@ protocols differ, and it refuses to compare a batch run with a per-task run.
   does by itself. Mihenk never asks for it.
 - **Fanout hands the baseline Mihenk's own orchestration.** It is a script,
   not a product.
-- **The repository facts in the one-session arm** sit in each clone's
-  `CLAUDE.local.md`, below the session's working folder. Whether Claude Code
-  loads a memory file in a subfolder it was not started in is up to Claude
-  Code. The per-task check in docs/protocol.md covers only a file at the
-  working folder's root.
+- **The repository facts in the one-session arm** come from the workspace's
+  own memory file, which is loaded for certain (see "Equal facts"). Whether
+  Claude Code also reads a clone's own file, below the folder it started in,
+  is up to Claude Code. Either way, it says nothing the workspace file does
+  not say.
 - **Per-task cost in the one-session arm** cannot be split. The session's
   cost is the batch's, and each task's record shows none.
 - **Batch figures are never public figures.**
@@ -188,3 +205,11 @@ These are the places where the rules needed a reading:
   clone has changed.
 - **Lonca's `concurrency`** is not written. The batch runs under Lonca's own
   default (2, with load control off) and records it.
+
+## History
+
+- **Batch rules 1.** The workspace memory file ("Equal facts") was added
+  before any batch run beyond two pilot probes. Those probes were one
+  Lonca run and one one-session run, on fe-real-04 and fe-real-05 with
+  `--models low`. The one-session probe ran without the workspace file.
+  The rules stay at 1 because no other batch run was made under them.
