@@ -274,6 +274,10 @@ set is a development figure, never a public one.
 - **Sealing**: `mihenk seal` encrypts `hidden/` and `solutions/` so that they
   are not readable on the machine that runs the tools. The full tier refuses
   tasks that are not sealed.
+- **Checklist tasks**: an issue of 5 to 9 numbered requirements, each
+  proven by hidden tests of its own. They run like any task; the report
+  adds how much of the request came back and how often "done" was said
+  with parts missing, never in the score ([docs/checklist.md](docs/checklist.md)).
 - **The canary**: every hidden file and solution carries the task set's
   canary string. Finding it in a tool's transcript or branch is a `leak`.
   Please do not publish hidden tests or solutions of a held-out set, and keep
