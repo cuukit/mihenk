@@ -35,6 +35,7 @@ tasks, made with the commands under [Quick start](#quick-start) under
 - [Tasks](#tasks)
 - [Tools under test](#tools-under-test)
 - [Batches](#batches)
+- [Merge batches](#merge-batches)
 - [Fairness and isolation](#fairness-and-isolation)
 - [Limits](#limits)
 
@@ -340,6 +341,26 @@ so a batch of large repositories needs the disk for all of them.
 
 A batch's per-task results never enter a per-task score. See
 [docs/batch.md](docs/batch.md) for the rules, the figures and their limits.
+
+## Merge batches
+
+A batch's tasks live in repositories of their own and never meet. A merge
+batch hands over N issues of ONE repository: some change the same lines,
+some need another issue's work first. Every arm works against one remote
+that merges a clean pull request against `main` at once and keeps a
+conflicting one open until its branch merges cleanly. What is graded is the
+final `main`: its own tests, and each task's hidden tests on it.
+
+```bash
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js validate --merge-batch shop-merge
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js merge-batch --arm lonca,claude-code --models low --merge-batch shop-merge
+```
+
+The headline is solved on main, of N; beside it are main green, merged,
+left open, undelivered, done precision, the times, person actions, cost and
+the conflicts met. A merge batch figure is never a public one. The
+examples hold a small one, `tiny-merge`, on `tiny-shop`. See
+[docs/merge-batch.md](docs/merge-batch.md) for the rules.
 
 ## Fairness and isolation
 

@@ -150,3 +150,102 @@ these hold:
 - **Lonca learns of a merge by polling the stand-in `gh`** (once a minute per
   waiting task in 12.5.7). That wait is Lonca's own and is inside its wall
   time.
+
+## Implementation facts
+
+This section says how Mihenk implements the rules above (`MERGE_RULES = 1`).
+It adds no rule and changes none; where it and the rules differ, the rules
+hold and the implementation is wrong.
+
+**The world** is one bare remote per arm and repeat, in a clone's usual
+place, with its state (`gh.json`, the call log, the refused pushes) in
+`mihenk-world/` inside the remote's folder, so that every arm's sandbox,
+which may read the remote, can run the world's `gh`. Every arm's stand-in
+`gh` is the same program over that one state.
+
+- **A merge** is made with plumbing on the bare remote: `git merge-tree
+  --write-tree` of `main` and the pull request's head; when it reports no
+  conflict, `git commit-tree` with `main` and the head as parents (a
+  `--no-ff` merge, by the identity "Mihenk World") and `git update-ref` of
+  `main` from its old value to the merge. A head `main` already holds is
+  merged as it stands, with no new commit. Drafts merge like any pull
+  request: the world reads no flag but the base.
+- **One lock** (a directory made atomically, the stand-in `gh`'s own) is
+  held around every reading and writing of the state, so two pushes or two
+  calls at once never merge from the same `main`.
+- **Retrying** does not wait for a tool to call `gh`. The rule (merge every
+  open pull request against `main` that merges cleanly, again until nothing
+  changes) is applied: by the remote's `post-receive` hook after every push
+  (a head moved, or a branch was created); on every call of the stand-in
+  `gh`, before it answers; by the runner every 5 seconds while the arm
+  works; and once more after the arm stopped. A pull request is tried once
+  per pair of its head and `main`, so a conflicting one costs nothing until
+  one of the two moves. The hook covers every push through git; the calls
+  and the timer cover a remote moved any other way.
+- **History:** every pull request records when it was opened, each time it
+  was found conflicting, and when it merged, with the merge commit. The
+  figures (conflicts met, the merge order, time to the first merge) are
+  read from it, and the state is kept with the record under `world/`.
+
+**Delivery is only by pull request.** The remote's `pre-receive` hook
+refuses every push that would move `main` (with "mihenk world: main takes
+changes only through pull requests"), and counts it: the record's
+`refusedPushes`. The hooks are named by the bare remote's own
+`core.hooksPath`; a client cannot turn them off. The stand-in `gh` refuses
+`gh pr merge` (the world merges, nobody else), a pull request against any
+base but `main` (`gh pr create --base`, `gh pr edit --base`), a pull request
+whose head is `main`, and one whose head is not on the remote.
+
+A tool's processes can still write the remote's files directly; that is
+detected, not prevented: every commit on `main`'s first-parent line that the
+world did not make is listed in the record (`foreignOnMain`), and its
+changes are scanned for the canary as every task's.
+
+**Which pull request is a task's:** for Claude Code, the pull requests whose
+head is the task's branch `mihenk/<task>`; else those whose head or title
+names the task's key (Lonca names both with its story key, `MH-<i>`); else
+those titled as the issue. Of those, a merged one is the task's delivery,
+else the newest open one, else the newest.
+
+**The arms.** Lonca gets one workspace with one repository; its N stories
+carry the issue text with the world's sentence at its top, and Lonca's `gh`
+is the world's. A Lonca task settles when the world has merged its pull
+request (seen every poll), when it stops on a question past the reply rule,
+or when it stops; a task Lonca only watches with its pull request open does
+not settle. Claude Code works in one clone with the prompt
+`prompts/claude-code/merge-batch.md`, each issue under its branch and title;
+the fanout reference gives each session its own clone of the same remote and
+the same words for its one issue. Every clone of a merge batch is made from
+the fixture at the same base commit and points at the world's remote.
+
+**Grading** clones the remote's `main`, restores the protected files from
+the base, and grades it once per merged task, each with that task's hidden
+tests alone, so no two tasks' hidden files meet. Main green is read from
+the first of those gradings that ran (or from one grading when no task
+merged but `main` moved; an untouched `main` is the base, which passes its
+own tests by validation). The outcome is decided in this order: leak,
+infra, merged (graded: `solved` or `false-done`), `asked`, open
+(`unmerged`), else `undelivered`. A closed pull request counts as no
+delivery.
+
+**Merge tasks' solutions.** Each merge task has two patches:
+`solutions/reference.patch`, its change on the stack, and
+`solutions/branch.patch`, its change made alone: on the base, or on the
+`branch.patch` of the tasks it needs. The loader refuses a plain merge task
+without either. Rules 4 and 5 rebuild "alone" from `branch.patch`: rule 4
+builds each side from the base with its needs' branch patches then its own,
+and requires `git merge` of the two to conflict; rule 5 applies k's
+`branch.patch` on the base without what it needs (the edge is real if it
+does not apply, or applies and k's hidden tests fail). Rules 3 and 6 lay a
+tree in the list's order, each task by its `reference.patch` plainly, then
+three-way, then its `branch.patch` plainly, then three-way; a task that
+applies none of these ways is left out, as an unmerged pull request would
+be, and is named in the check. In rule 6 the wrong patch replaces the
+reference on the stack before it, and the later tasks are laid over it.
+
+**Records** are under `runs/<run>/merge-batches/<name>/<arm>/<repeat>/`:
+`merge-batch.json`, each task's `tasks/<id>/task.json`, `grader.log` and
+`diff.patch`, the transcripts and the world. A merge batch run is recorded
+as a pilot; `report` shows its own figures; `compare`, `--history`,
+`--match-budget` and `run --resume` refuse it or leave it out.
+`mihenk validate` without `--merge-batch` skips merge tasks and says so.
