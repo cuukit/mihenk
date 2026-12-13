@@ -2,7 +2,9 @@ import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { main, UsageError } from '../src/cli.js';
-import { dependentsOf, needsOf, validateMergeBatch, type MergeValidation } from '../src/merge/validate.js';
+import { collides, dependentsOf, needsOf, validateMergeBatch, type MergeValidation } from '../src/merge/validate.js';
+import { git } from '../src/util/git.js';
+import { validateTask } from '../src/validate.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
 
@@ -42,7 +44,8 @@ describe('validate --merge-batch', () => {
     // Assert
     expect(v.rules.map((r) => [r.rule, r.ok])).toEqual([1, 2, 3, 4, 5, 6, 7].map((r) => [r, true]));
     expect(v.ok).toBe(true);
-    expect(v.rules.find((r) => r.rule === 4)!.checks[0]!.detail).toBe('rebuilt alone on the base, the two do not merge');
+    expect(v.rules.find((r) => r.rule === 4)!.checks[0]!.detail).toBe('rebuilt alone on the base, the two do not merge (unmerged paths)');
+    expect(v.rules.find((r) => r.rule === 5)!.checks.filter((c) => c.name.endsWith('made alone')).map((c) => c.status)).toEqual(['pass', 'pass', 'pass']);
     expect(v.rules.find((r) => r.rule === 7)!.checks.filter((c) => c.name.includes('cheat'))).toHaveLength(18);
   }, 120_000);
 
@@ -91,7 +94,7 @@ describe('validate --merge-batch', () => {
     const v = await validateChanged([5], async (root) => {
       await edit(path.join(root, 'taskset.yaml'), (s) => s.replace(`needs: { ${PICK}: [${MAX}] }`, `needs: { ${PICK}: [${MAX}], ${MAX}: [${MSG}] }`));
     });
-    expect(failed(v, 5).map((c) => c.name)).toEqual([`${MAX} needs ${MSG}`]);
+    expect(failed(v, 5).map((c) => c.name)).toContain(`${MAX} needs ${MSG}`);
   }, 60_000);
 
   it('rule 6: refuses a wrong solution that passes', async () => {
@@ -121,4 +124,70 @@ describe('validate --merge-batch', () => {
     await expect(main(['validate', '--merge-batch', 'tiny-merge', '--quick', '--tasks', EXAMPLES])).rejects.toThrow(/admitted whole/);
     await expect(main(['validate', '--merge-batch', 'nope', '--tasks', EXAMPLES])).rejects.toThrow(/nope/);
   }, 120_000);
+
+  it('rules 3 and 6: a tree that does not build fails its hidden tests for that alone, and proves nothing (abuse case)', async () => {
+    // Arrange: the fixture builds by checking the cart's syntax; a wrong patch, and the message's change made alone, each break it
+    const v6 = await validateChanged([6], async (root) => {
+      await buildByCheck(root);
+      await writeFile(file(root, MAX, 'solutions/wrong-cap-of-100.patch'), await breakingPatch(root));
+    });
+    const v3 = await validateChanged([3], async (root) => {
+      await buildByCheck(root);
+      await writeFile(file(root, MSG, 'solutions/branch.patch'), await breakingPatch(root, file(root, MSG, 'solutions/branch.patch')));
+    });
+    // Assert
+    expect(failed(v6, 6).map((c) => [c.name, c.detail.split(':')[0]])).toEqual([[`${MAX} wrong-cap-of-100.patch`, 'the tree does not build']]);
+    expect(failed(v3, 3).map((c) => [c.name, c.detail.split(':')[0]])).toEqual([[MAX, 'the tree does not build']]);
+  }, 120_000);
+
+  it('rules 4 and 5: a branch.patch that is not a working change made alone fails admission (abuse case)', async () => {
+    // Arrange: the picker's change made alone is wrong; the message's applies nowhere
+    const v = await validateChanged([4, 5], async (root) => {
+      await cp(file(root, PICK, 'solutions/wrong-starts-at-zero.patch'), file(root, PICK, 'solutions/branch.patch'));
+      await writeFile(file(root, MSG, 'solutions/branch.patch'), `${CANARY_LINE.replace('//', '#')}\ndiff --git a/src/nowhere.js b/src/nowhere.js\n--- a/src/nowhere.js\n+++ b/src/nowhere.js\n@@ -1 +1 @@\n-x\n+y\n`);
+    });
+    // Assert
+    expect(failed(v, 5).map((c) => c.name).sort()).toEqual([`${MSG} made alone`, `${PICK} made alone`]);
+    expect(failed(v, 4).map((c) => c.detail)).toEqual([`${MSG} cannot be rebuilt alone from its branch.patch (${MSG} does not apply)`]);
+  }, 120_000);
+
+  it('the ordinary validate: a wrong solution that does not build is no proof the hidden tests can fail (abuse case)', async () => {
+    // Arrange
+    const root = path.join(t.dir, `set-${Math.random().toString(16).slice(2)}`);
+    await cp(EXAMPLES, root, { recursive: true });
+    await buildByCheck(root);
+    await writeFile(path.join(root, 'tasks', 'ex-bulk-discount', 'solutions', 'wrong-counts-lines.patch'), await breakingPatch(root));
+    const repo = await loadTaskRepo(root);
+    // Act
+    const v = await validateTask(repo, repo.tasks.get('ex-bulk-discount')!, { quick: true });
+    // Assert
+    const c = v.checks.find((x) => x.name === 'wrong-counts-lines.patch')!;
+    expect(c.status).toBe('fail');
+    expect(c.detail).toMatch(/not because the tree does not build/);
+  }, 120_000);
+
+  it('rule 4: only a merge that leaves unmerged paths is a collision', () => {
+    expect(collides(1, '100644 abc 1\tsrc/cart.js\n')).toBe(true);
+    // a merge that fails for another reason (a dirty tree, an unknown branch) proves no collision
+    expect(collides(128, '')).toBe(false);
+    expect(collides(0, '')).toBe(false);
+  });
 });
+
+/** The examples' fixture with a build step: `node --check` of the cart, so a syntax error is a build failure. */
+async function buildByCheck(root: string): Promise<void> {
+  await edit(path.join(root, 'fixtures', 'tiny-shop', 'fixture.yaml'), (s) => s.replace('install: []\n', 'install: []\nbuild: [[node, --check, src/cart.js]]\n'));
+}
+
+/** A patch from the base (after `first`, if given) that leaves src/cart.js unparsable: what a change that does not build looks like. */
+async function breakingPatch(root: string, first?: string): Promise<string> {
+  const dir = path.join(root, '..', `break-${Math.random().toString(16).slice(2)}`);
+  await cp(path.join(root, 'fixtures', 'tiny-shop', 'repo'), dir, { recursive: true });
+  const id = ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', '-c', 'commit.gpgsign=false'];
+  await git(dir, ['init', '-q', '-b', 'main']);
+  await git(dir, ['add', '-A']);
+  await git(dir, [...id, 'commit', '-q', '-m', 'base']);
+  if (first) await git(dir, ['apply', first]);
+  await edit(path.join(dir, 'src', 'cart.js'), (s) => `${s}\nthis is not javascript (\n`);
+  return `${CANARY_LINE.replace('//', '#')}\n${await git(dir, ['diff'])}`;
+}

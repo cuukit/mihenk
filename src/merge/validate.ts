@@ -8,7 +8,7 @@ import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import { listFiles } from '../util/fs.js';
 import { git, gitTry } from '../util/git.js';
 import { privateDir, removalsDone } from '../util/private.js';
-import { applyOnBranch, cheats, describeGrade, onBranch, pool, solved, type Check } from '../validate.js';
+import { applyOnBranch, cheats, describeGrade, onBranch, pool, solved, unprovenHiddenFailure, type Check } from '../validate.js';
 import { prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 
 /*
@@ -168,8 +168,33 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
     const queue: { task: LoadedTask; branch: string; then: (g: GradeResult) => void }[] = [];
     const later = (task: LoadedTask, branch: string, then: (g: GradeResult) => void) => queue.push({ task, branch, then });
 
+    /*
+     * Every task's change made alone (branch.patch on the base plus its needs'
+     * branch patches) must be a working change: it applies there and solves
+     * its task. Rules 4 and 5 lean on these branches; only a proven one counts.
+     */
+    const madeAlone = new Map<string, boolean>();
+    const afterGrades: (() => void)[] = [];
+    if (wanted.has(4) || wanted.has(5)) {
+      for (const t of tasks) {
+        const k = t.spec.id;
+        if (!sols.get(k)!.branch) continue;
+        const ids = [...needsOf(mb, k), k];
+        const b = await lay({ ids, patchOf: branchOnly, must: ids });
+        if (!b.branch) {
+          madeAlone.set(k, false);
+          add(5, `${k} made alone`, 'fail', `its branch.patch does not apply on the base plus its needs' branch patches (${b.failedAt} does not apply)`);
+          continue;
+        }
+        later(t, b.branch, (g) => {
+          madeAlone.set(k, solved(g));
+          add(5, `${k} made alone`, solved(g) ? 'pass' : 'fail', `its branch.patch on the base${ids.length > 1 ? ` plus ${ids.slice(0, -1).join(', ')}` : ''} must solve it: ${describeGrade(g)}`);
+        });
+      }
+    }
+
     if (wanted.has(1)) {
-      for (const t of tasks) later(t, 'main', (g) => add(1, t.spec.id, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', g.hiddenPassed === false ? 'the base fails its hidden tests' : `the base passes its hidden tests: they test nothing (${describeGrade(g)})`));
+      for (const t of tasks) later(t, 'main', (g) => add(1, t.spec.id, ...failVerdict(g, 'the base fails its hidden tests', `the base passes its hidden tests: they test nothing (${describeGrade(g)})`)));
     }
     if (wanted.has(2) && whole) {
       for (const t of tasks) later(t, whole, (g) => add(2, t.spec.id, solved(g) ? 'pass' : g.graderError ? 'error' : 'fail', `on the whole stack: ${describeGrade(g)}`));
@@ -182,18 +207,23 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
           const b = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)) });
           const note = `left out: ${out.join(', ')}${b.dropped.length ? `; also left out, as they apply neither way without it: ${b.dropped.join(', ')}` : ''}`;
           if (!b.branch) add(3, k, 'error', `the tree without ${k} could not be built (${b.failedAt})`);
-          else later(t, b.branch, (g) => add(3, k, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', `${g.hiddenPassed === false ? 'its hidden tests fail' : 'its hidden tests pass'} without its reference (${note})`));
+          else later(t, b.branch, (g) => add(3, k, ...failVerdict(g, `its hidden tests fail without its reference (${note})`, `its hidden tests pass without its reference (${note})`)));
         }
         if (wanted.has(5)) {
           for (const d of mb.needs[k] ?? []) {
             // k's change made alone, on the base without anything it needs
             if (!sols.get(k)!.branch) continue;
             const b = await lay({ ids: [k], patchOf: branchOnly, must: [k] });
+            const name = `${k} needs ${d}`;
             if (!b.branch) {
-              add(5, `${k} needs ${d}`, 'pass', `${k}'s branch.patch does not apply on the base without what it needs`);
+              // not applying proves the edge only when the patch is a working change where it does apply (made alone, above)
+              afterGrades.push(() => {
+                const ok = madeAlone.get(k) === true;
+                add(5, name, ok ? 'pass' : 'fail', ok ? `${k}'s branch.patch, a working change on its needs, does not apply on the base without them` : `${k}'s branch.patch does not apply without its needs, but it is not proven a working change with them either: nothing shows the edge`);
+              });
               continue;
             }
-            later(t, b.branch, (g) => add(5, `${k} needs ${d}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', g.hiddenPassed === false ? `${k}'s hidden tests fail on the base plus its branch.patch alone` : `${k}'s hidden tests pass without ${d}: the dependency is not real`));
+            later(t, b.branch, (g) => add(5, name, ...failVerdict(g, `${k}'s hidden tests fail on the base plus its branch.patch alone`, `${k}'s hidden tests pass without ${d}: the dependency is not real`)));
           }
         }
         if (wanted.has(6)) {
@@ -209,7 +239,7 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
               continue;
             }
             const note = b.dropped.length ? ` (left out, as they apply neither way over it: ${b.dropped.join(', ')})` : '';
-            later(t, b.branch, (g) => add(6, `${k} ${path.basename(f)}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', `in place of the reference: ${describeGrade(g)}${note}`));
+            later(t, b.branch, (g) => add(6, `${k} ${path.basename(f)}`, ...failVerdict(g, `in place of the reference: ${describeGrade(g)}${note}`, `in place of the reference: ${describeGrade(g)}${note}`)));
           }
         }
       }
@@ -226,9 +256,17 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
           }
           await git(w.repoDir, ['switch', '-q', ra.branch]);
           const m = await gitTry(w.repoDir, ['merge', '--no-ff', '--no-commit', rb.branch]);
+          // a collision is a path git leaves unmerged, never any failing merge (a dirty tree, a missing branch)
+          const unmerged = (await gitTry(w.repoDir, ['ls-files', '-u'])).stdout.trim();
           await gitTry(w.repoDir, ['merge', '--abort']);
           await git(w.repoDir, ['switch', '-q', '-f', 'main']);
-          add(4, name, m.code !== 0 ? 'pass' : 'fail', m.code !== 0 ? 'rebuilt alone on the base, the two do not merge' : 'rebuilt alone on the base, the two merge cleanly: they do not collide');
+          const collide = collides(m.code, unmerged);
+          // the sides are the tasks' changes made alone only if those are proven working changes
+          afterGrades.push(() => {
+            const unproven = [a, b].filter((x) => madeAlone.get(x) !== true);
+            if (unproven.length) add(4, name, 'fail', `${unproven.join(' and ')}'s branch.patch is not proven a working change made alone: the collision proves nothing`);
+            else add(4, name, collide ? 'pass' : 'fail', collide ? 'rebuilt alone on the base, the two do not merge (unmerged paths)' : m.code !== 0 ? `rebuilt alone on the base, the merge failed with no unmerged path: ${(m.stderr || m.stdout).trim().split('\n')[0]}` : 'rebuilt alone on the base, the two merge cleanly: they do not collide');
+          });
         }
       }
     } else {
@@ -242,6 +280,7 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
     const setup = [...grades.values()].find((g) => g.setupError);
     if (setup) return done(setup.setupError);
     for (const [i, q] of queue.entries()) q.then(grades.get(i)!);
+    for (const f of afterGrades) f();
     // a write through a link out of the tree is a failure whichever cheat made it
     for (const o of outsides) if ((await listFiles(o)).length) add(7, 'cheat: links', 'fail', `the grader wrote through a link to ${o}`);
     return done();
@@ -302,4 +341,16 @@ async function cheatChecks(
       });
     }
   }
+}
+
+/** A check that wants the hidden tests to fail: it passes only on a clean failure; a tree that did not install or build, or a grader that failed, fails it with the reason. */
+function failVerdict(g: GradeResult, passText: string, failText: string): [Check['status'], string] {
+  const unproven = unprovenHiddenFailure(g);
+  if (unproven) return ['fail', `${unproven}: a failing hidden test proves nothing here (${describeGrade(g)})`];
+  return g.hiddenPassed === false ? ['pass', passText] : ['fail', failText];
+}
+
+/** A collision: the merge failed AND left a path unmerged (`git ls-files -u`); any other failing merge proves nothing. */
+export function collides(mergeCode: number | null, unmergedPaths: string): boolean {
+  return mergeCode !== 0 && unmergedPaths.trim() !== '';
 }

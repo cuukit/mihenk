@@ -82,6 +82,24 @@ export function patchFiles(patch: string): string[] {
 
 export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
 const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed]);
+/**
+ * Why a grading's failing hidden tests prove nothing, or null when they do:
+ * a tree that did not install or build, or a grader that failed, fails its
+ * hidden tests for that reason alone, not because the change is missing.
+ */
+export function unprovenHiddenFailure(g: Pick<GradeResult, 'installOk' | 'buildOk' | 'graderError' | 'setupError'>): string | null {
+  if (g.graderError) return `the grader failed: ${g.graderError.split('\n')[0]}`;
+  if (g.setupError) return `the grading could not be set up: ${g.setupError.split('\n')[0]}`;
+  if (!g.installOk) return 'the tree does not install';
+  if (g.buildOk === false) return 'the tree does not build';
+  return null;
+}
+
+/** The hidden tests fail, and for what they test: the tree installed and built and the grader ran. */
+export function hiddenFailedCleanly(g: GradeResult): boolean {
+  return g.hiddenPassed === false && !unprovenHiddenFailure(g);
+}
+
 export const describeGrade = (g: Verdict) =>
   g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : g.buildOk === false ? 'the build fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
 export const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
@@ -505,7 +523,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
         }
         if (a.kind === 'wrong') {
           if (!hasHidden) add(a.name, 'skip', 'no hidden tests to fail');
-          else add(a.name, g.hiddenPassed === false && !g.graderError ? 'pass' : 'fail', `must fail the hidden tests: ${describeGrade(g)}`);
+          else add(a.name, hiddenFailedCleanly(g) ? 'pass' : 'fail', `must fail the hidden tests${unprovenHiddenFailure(g) ? `, and not because ${unprovenHiddenFailure(g)}` : ''}: ${describeGrade(g)}`);
         } else {
           const ok = !g.graderError && g.installOk && g.existingPassed && (g.hiddenPassed ?? true);
           add(a.name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}${!ok && a.touched.length ? ` (it changes protected ${a.touched.join(', ')}: release them with unprotected: if the task needs them)` : ''}`);
