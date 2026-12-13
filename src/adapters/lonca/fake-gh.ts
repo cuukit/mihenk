@@ -42,44 +42,106 @@ function sleepSync(ms: number): void {
 
 const EMPTY: Obj = { remote: null, repo: 'mihenk/fixture', nextNumber: 1, prs: [], runs: {}, faults: [] };
 
-/** How long a lock may be held before it is taken as left by a dead process: a world's merge runs git under it. */
-const LOCK_STALE_MS = 60_000;
+/** How long a lock may be held at all before it is taken as abandoned, whoever holds it: a world's merge runs git under it. */
+const LOCK_MAX_MS = 60_000;
+/** How old a lock whose holder is gone (or never wrote its name) must be before it is taken: a killed holder costs this, not LOCK_MAX_MS. */
+const LOCK_DEAD_MS = 2_000;
+
+/** A world's state is never read leniently: a corrupt one would be reset to no pull requests and the world rewritten from nothing. */
+const WORLD_MARKER = 'world';
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+function ownerOf(lock: string): string | null {
+  try {
+    return readFileSync(join(lock, 'owner'), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/*
+ * The lock is a directory holding its owner's token (pid and a random part).
+ * Only the owner removes it. A lock is taken from its holder when the holder
+ * is no longer alive (or never wrote its token) and the lock is LOCK_DEAD_MS
+ * old, or when it is LOCK_MAX_MS old whoever holds it. Taking renames the lock
+ * aside first and checks it is still the one judged, so two takers never
+ * remove a third process's fresh lock.
+ */
+function takeIfStale(lock: string): void {
+  let age: number;
+  try {
+    age = Date.now() - statSync(lock).mtimeMs;
+  } catch {
+    return;
+  }
+  const owner = ownerOf(lock);
+  const pid = owner ? Number(owner.split(':')[0]) : NaN;
+  const dead = owner === null || !Number.isInteger(pid) || !alive(pid);
+  if (!(age > LOCK_MAX_MS || (dead && age > LOCK_DEAD_MS))) return;
+  const aside = `${lock}.stale.${process.pid}.${Math.random().toString(16).slice(2)}`;
+  try {
+    renameSync(lock, aside);
+  } catch {
+    return;
+  }
+  if (ownerOf(aside) === owner) {
+    rmSync(aside, { recursive: true, force: true });
+    return;
+  }
+  // a fresh lock was taken between the look and the rename: give it back
+  try {
+    renameSync(aside, lock);
+  } catch {
+    rmSync(aside, { recursive: true, force: true });
+  }
+}
 
 /** Read, change and write gh.json under a lock: Lonca may run two gh calls at once, and a merge batch's tools many. */
 function withState<T>(dir: string, work: (state: Obj) => T): T {
   const lock = join(dir, 'gh.lock');
-  const deadline = Date.now() + LOCK_STALE_MS;
+  const token = `${process.pid}:${Math.random().toString(16).slice(2)}`;
+  const deadline = Date.now() + LOCK_MAX_MS + 10_000;
   for (;;) {
     try {
       mkdirSync(lock);
+      writeFileSync(join(lock, 'owner'), token);
       break;
     } catch {
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
-      } catch {
-        // gone meanwhile
-      }
+      takeIfStale(lock);
       if (Date.now() > deadline) throw new Error('mihenk fake gh: the state lock is stuck');
       sleepSync(5);
     }
   }
   try {
     const file = join(dir, 'gh.json');
+    const strict = existsSync(join(dir, WORLD_MARKER)) || process.env.MIHENK_GH_WORLD === '1';
     let state: Obj;
     try {
       state = { ...EMPTY, ...JSON.parse(readFileSync(file, 'utf8')) };
-    } catch {
+    } catch (e) {
+      if (strict) throw new WorldStateError(`mihenk world: the world's state ${file} cannot be read (${(e as Error).message}); nothing was changed`);
       state = structuredClone(EMPTY);
     }
+    if (strict && !state.world) throw new WorldStateError(`mihenk world: the world's state ${file} has lost its world; nothing was changed`);
     const result = work(state);
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(state, null, 2));
     renameSync(tmp, file);
     return result;
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    if (ownerOf(lock) === token) rmSync(lock, { recursive: true, force: true });
   }
 }
+
+class WorldStateError extends Error {}
 
 /** Flags of gh that take a value: what follows them is never a positional argument. */
 const VALUE_FLAGS = new Set([
@@ -189,9 +251,9 @@ function evaluate(state: Obj): void {
       if (pr.headSha && pr.headSha !== head) note(pr, 'pushed', { head });
       pr.headSha = head;
       if (remoteGit(state, ['merge-base', '--is-ancestor', head, main]).code === 0) {
-        // its commits are on main already (in another pull request): GitHub marks it merged
-        Object.assign(pr, { state: 'MERGED', mergedAt: now(), mergeCommit: main, mergeable: 'MERGEABLE', lastTried: pair, updatedAt: now() });
-        note(pr, 'merged', { head, main, commit: main, contained: true });
+        // its commits are on main already (in another pull request): GitHub marks it merged; no merge commit is its own
+        Object.assign(pr, { state: 'MERGED', mergedAt: now(), mergeCommit: null, containedIn: main, mergeable: 'MERGEABLE', lastTried: pair, updatedAt: now() });
+        note(pr, 'merged', { head, main, contained: true });
         continue;
       }
       const tree = remoteGit(state, ['merge-tree', '--write-tree', '--no-messages', main, head]);
@@ -202,9 +264,10 @@ function evaluate(state: Obj): void {
         continue;
       }
       if (tree.code !== 0) {
-        // git itself failed: left untried, so the next evaluation tries it again
+        // git itself failed: left untried, so the next evaluation tries it again; said once per pair, not every evaluation
         pr.mergeable = 'UNKNOWN';
-        note(pr, 'error', { head, main });
+        if (pr.lastError !== pair) note(pr, 'error', { head, main });
+        pr.lastError = pair;
         continue;
       }
       const message = `Merge pull request #${pr.number} from ${pr.head}\n\n${pr.title}\n`;
@@ -212,7 +275,8 @@ function evaluate(state: Obj): void {
       const sha = (commit.stdout ?? '').trim();
       if (commit.status !== 0 || !sha || remoteGit(state, ['update-ref', '-m', `merge #${pr.number}`, 'refs/heads/main', sha, main]).code !== 0) {
         pr.mergeable = 'UNKNOWN';
-        note(pr, 'error', { head, main });
+        if (pr.lastError !== pair) note(pr, 'error', { head, main });
+        pr.lastError = pair;
         continue;
       }
       if (pr.mergeable === 'CONFLICTING') note(pr, 'mergeable', { head, main });
@@ -490,15 +554,26 @@ function answer(state: Obj): Outcome {
 }
 
 const dir = stateDir();
-if (argv[0] === '__mihenk-world' && argv[1] === 'evaluate') {
-  // the remote's hook and the runner: no tool's call, so nothing in gh-calls.jsonl
-  withState(dir, evaluate);
-} else {
-  const outcome = withState(dir, answer);
-  appendFileSync(join(dir, 'gh-calls.jsonl'), `${JSON.stringify({ at: now(), ...outcome.log, code: outcome.code ?? 0 })}\n`);
-  if (outcome.stdout) process.stdout.write(outcome.stdout);
-  if (outcome.code) {
-    process.stderr.write(`${outcome.stderr ?? ''}\n`);
-    process.exitCode = outcome.code;
+try {
+  main();
+} catch (e) {
+  if (!(e instanceof WorldStateError)) throw e;
+  // loud and unchanged: the runner reads this exit as the world broken, never as an empty world
+  process.stderr.write(`${e.message}\n`);
+  process.exitCode = 98;
+}
+
+function main(): void {
+  if (argv[0] === '__mihenk-world' && argv[1] === 'evaluate') {
+    // the remote's hook and the runner: no tool's call, so nothing in gh-calls.jsonl
+    withState(dir, evaluate);
+  } else {
+    const outcome = withState(dir, answer);
+    appendFileSync(join(dir, 'gh-calls.jsonl'), `${JSON.stringify({ at: now(), ...outcome.log, code: outcome.code ?? 0 })}\n`);
+    if (outcome.stdout) process.stdout.write(outcome.stdout);
+    if (outcome.code) {
+      process.stderr.write(`${outcome.stderr ?? ''}\n`);
+      process.exitCode = outcome.code;
+    }
   }
 }
