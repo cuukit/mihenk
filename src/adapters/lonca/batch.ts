@@ -10,7 +10,8 @@ import { FIXED_ENV } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { SandboxReport } from '../sandbox.js';
-import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, ModelUsage } from '../types.js';
+import { deliveredPr, writeWorldGh, type PrMatch } from '../../merge/world.js';
+import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage } from '../types.js';
 import {
   gapsNamedBy,
   ghGaps,
@@ -124,11 +125,15 @@ export class LoncaBatchAdapter implements BatchAdapter {
     const tmp = os.tmpdir();
     const orchestratorDir = orchestratorDirFor(L.config, tmp);
     const H: LoncaHarness = this.single.h();
-    const template = batchConfigTemplate(input.tasks.map((t) => ({ task: t.issue.key, fixture: t.fixture })), input.models);
+    const world = input.world;
+    // a merge batch is N issues of ONE repository: one entry in the config, every story handed off to it (docs/merge-batch.md)
+    const template = world
+      ? batchConfigTemplate([{ task: input.name, fixture: input.tasks[0]!.fixture }], input.models)
+      : batchConfigTemplate(input.tasks.map((t) => ({ task: t.issue.key, fixture: t.fixture })), input.models);
     const taken = new Set<number>();
     const units: Unit[] = [];
     for (const [i, t] of input.tasks.entries()) {
-      const repo = template.repos[i]!;
+      const repo = template.repos[world ? 0 : i]!;
       const repoDir = path.resolve(t.repoDir);
       const worktrees = path.join(path.dirname(repoDir), 'worktrees', path.basename(repoDir));
       const port = t.fixture.run ? (t.port ?? (await freePortRange(1, taken))) : 0;
@@ -138,8 +143,9 @@ export class LoncaBatchAdapter implements BatchAdapter {
         key: `${LOCAL_PREFIX}-${i + 1}`,
         repoId: repo.repoId,
         worktrees,
-        roots: withRealpaths([repoDir, worktrees, path.resolve(t.attemptDir)]),
-        ghState: path.join(L.root, 'gh', repo.repoId, 'gh-state'),
+        // in a merge batch the clone and its worktrees are every task's: their runs are the batch's, not one task's
+        roots: withRealpaths(world ? [path.resolve(t.attemptDir)] : [repoDir, worktrees, path.resolve(t.attemptDir)]),
+        ghState: world ? world.stateDir : path.join(L.root, 'gh', repo.repoId, 'gh-state'),
         port,
         settled: false,
         settledMs: null,
@@ -162,14 +168,17 @@ export class LoncaBatchAdapter implements BatchAdapter {
       // the config leaves `concurrency` out: Lonca's own default decides what runs at once
       concurrency: { written: null, ...LONCA_DEFAULT_CONCURRENCY },
       tasks: Object.fromEntries(units.map((u) => [u.t.issue.key, { story: u.key, repoId: u.repoId }])),
-      usageSource: 'transcripts: each task\'s own runs (its clone and worktrees) are the task\'s; the leads\' and every run outside one task\'s folders are the batch\'s',
+      usageSource: world
+        ? 'transcripts: one repository for every task, so every run is the batch\'s'
+        : 'transcripts: each task\'s own runs (its clone and worktrees) are the task\'s; the leads\' and every run outside one task\'s folders are the batch\'s',
+      ...(world ? { merge: { repository: template.repos[0]!.repoId, settle: 'a task settles when its pull request is merged, or on a stop past the reply rule' } } : {}),
     };
     const followLog = async (kind: string, data: unknown) => {
       await appendFile(L.followLog, `${JSON.stringify({ at: new Date().toISOString(), kind, data })}\n`).catch(() => undefined);
     };
 
     // 1. The profile: the config with every repository, one story per task, a stand-in gh per repository.
-    for (const d of [L.config, path.join(L.config, 'state'), L.bin, L.zdot, L.e2eTmp, L.inspect, ...units.flatMap((u) => [path.join(L.issues, 'local', u.key), u.ghState])]) await mkdir(d, { recursive: true });
+    for (const d of [L.config, path.join(L.config, 'state'), L.bin, L.zdot, L.e2eTmp, L.inspect, ...units.flatMap((u) => [path.join(L.issues, 'local', u.key), ...(world ? [] : [u.ghState])])]) await mkdir(d, { recursive: true });
     const configText = instantiateBatch(template, { issuesRoot: L.issues, repos: Object.fromEntries(units.map((u) => [u.repoId, { repoPath: path.resolve(u.t.repoDir), portStart: u.port }])) });
     await writeFile(path.join(L.config, 'config.yaml'), configText);
     await writeFile(path.join(L.inspect, 'config.frozen.yaml'), template.text);
@@ -178,15 +187,22 @@ export class LoncaBatchAdapter implements BatchAdapter {
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
     for (const u of units) {
       await writeFile(path.join(L.issues, 'local', u.key, `${u.key}.md`), storyFile(u.t.issue, u.key));
-      await writeFile(path.join(u.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(u.t.remoteDir), repo: `mihenk/${u.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
+      if (!world) await writeFile(path.join(u.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(u.t.remoteDir), repo: `mihenk/${u.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
     }
-    // Each repository answers from its own state: the shim picks it by the folder the call is made in.
-    const fake = shellQuote(await installFakeGh(L.bin));
-    const cases = units.map((u) => `  ${withRealpaths([path.resolve(u.t.repoDir), u.worktrees]).map((r) => `${shellQuote([r])}|${shellQuote([r])}/*`).join('|')}) MIHENK_GH_STATE=${shellQuote([u.ghState])} exec ${fake} "$@" ;;`);
-    await writeFile(path.join(L.bin, 'gh'), ['#!/bin/sh', 'here=$(pwd -P)', 'case "$here" in', ...cases, 'esac', 'echo "mihenk fake gh: $here is not a repository of the batch" >&2', 'exit 2', ''].join('\n'));
-    await chmod(path.join(L.bin, 'gh'), 0o755);
+    if (world) {
+      // one repository, one world: every call reaches the world's state, wherever it is made
+      await writeWorldGh(L.bin, world);
+    } else {
+      // Each repository answers from its own state: the shim picks it by the folder the call is made in.
+      const fake = shellQuote(await installFakeGh(L.bin));
+      const cases = units.map((u) => `  ${withRealpaths([path.resolve(u.t.repoDir), u.worktrees]).map((r) => `${shellQuote([r])}|${shellQuote([r])}/*`).join('|')}) MIHENK_GH_STATE=${shellQuote([u.ghState])} exec ${fake} "$@" ;;`);
+      await writeFile(path.join(L.bin, 'gh'), ['#!/bin/sh', 'here=$(pwd -P)', 'case "$here" in', ...cases, 'esac', 'echo "mihenk fake gh: $here is not a repository of the batch" >&2', 'exit 2', ''].join('\n'));
+      await chmod(path.join(L.bin, 'gh'), 0o755);
+    }
+    const mergedPr = async (u: Unit) => (world ? ((await world.prs(prMatchOf(u))).find((p) => p.state === 'MERGED') ?? null) : null);
     const byManager = new Map<PackageManager, Unit[]>();
-    for (const u of units) {
+    // one clone in a merge batch: one install shim entry for it
+    for (const u of world ? units.slice(0, 1) : units) {
       const m = loncaManager(path.resolve(u.t.repoDir));
       if (m) byManager.set(m, [...(byManager.get(m) ?? []), u]);
     }
@@ -241,7 +257,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
 
     try {
       details.trusted = [];
-      for (const u of units) (details.trusted as string[]).push(...(await trustFolder(profile.claudeJson, path.resolve(u.t.repoDir))));
+      for (const u of world ? units.slice(0, 1) : units) (details.trusted as string[]).push(...(await trustFolder(profile.claudeJson, path.resolve(u.t.repoDir))));
       input.onProgress(null, { stage: 'launch' });
       await H.launch({ app: this.single.app(), env, root: L.root, debugPort });
       details.sandbox = { kind: 'none', reason: 'off for the Lonca arm' } satisfies SandboxReport;
@@ -296,6 +312,13 @@ export class LoncaBatchAdapter implements BatchAdapter {
         for (const e of fresh) await followLog('event', e);
         let unreadableNow = false;
         for (const u of open) {
+          // in a merge batch a task is done when the world merged its pull request, whatever Lonca has seen of it yet
+          const merged = await mergedPr(u);
+          if (merged) {
+            Object.assign(u, { settled: true, settledMs: since(), claim: 'done', claimedDone: true });
+            await followLog('merged', { task: u.t.issue.key, pr: merged.number });
+            continue;
+          }
           const st = await op.call('task_status', { task: u.key });
           await followLog('status', { task: u.t.issue.key, data: st.data });
           const view = readTaskView(st.data);
@@ -310,6 +333,11 @@ export class LoncaBatchAdapter implements BatchAdapter {
           u.lastView = view;
           const verdict = verdictOf(view);
           if (verdict.kind === 'done') {
+            // an open pull request is not delivery in a merge batch: Lonca goes on watching it (rebase on a conflict)
+            if (world && view.stage !== 'done') {
+              u.stopSeen = null;
+              continue;
+            }
             Object.assign(u, { settled: true, settledMs: since(), claim: 'done', claimedDone: true });
             continue;
           }
@@ -410,7 +438,8 @@ export class LoncaBatchAdapter implements BatchAdapter {
     await keep(path.join(L.config, 'config.yaml'), 'config.yaml');
     await keep(path.join(L.config, 'state.json'), 'state.json');
     await keep(path.join(L.config, 'logs'), 'logs');
-    for (const u of units) {
+    // a merge batch's world is kept by the runner, with the record
+    for (const u of world ? [] : units) {
       await keep(path.join(u.ghState, 'gh.json'), `gh/${u.repoId}/gh.json`);
       await keep(path.join(u.ghState, 'gh-calls.jsonl'), `gh/${u.repoId}/gh-calls.jsonl`);
     }
@@ -489,7 +518,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
 
     const tasks: Record<string, BatchTaskResult> = {};
     for (const u of units) {
-      const branch = await findBranch(u.t);
+      const branch = world ? await prBranch(world, u) : await findBranch(u.t);
       const pt = perTask.get(u.t.issue.key)!;
       await writeScanManifest(path.join(path.resolve(u.t.attemptDir), 'transcripts'), { own, harness: [] }).catch(() => undefined);
       const td: Record<string, unknown> = {
@@ -506,7 +535,19 @@ export class LoncaBatchAdapter implements BatchAdapter {
         mayAsk: true,
         port: u.port || null,
       };
-      const base = { branch: branch.name, where: branch.where, usage: pt.usage, turns: pt.turns, toolVersion, details: td, replies: u.replies, settledMs: u.settledMs, ...(u.personOnly ? { personOnly: true } : {}), ...(u.infra ? { infra: u.infra } : {}) };
+      const base = {
+        branch: branch.name,
+        where: branch.where,
+        usage: pt.usage,
+        turns: pt.turns,
+        toolVersion,
+        details: td,
+        replies: u.replies,
+        settledMs: u.settledMs,
+        ...(u.personOnly ? { personOnly: true } : {}),
+        ...(u.infra ? { infra: u.infra } : {}),
+        ...(world ? { prMatch: prMatchOf(u) } : {}),
+      };
       if (u.settled && u.claim) {
         tasks[u.t.issue.key] = { ...base, claim: u.claim, claimedDone: u.claimedDone, ...(u.question ? { question: u.question } : {}), ...(u.error ? { error: u.error } : {}) };
         continue;
@@ -529,10 +570,22 @@ export class LoncaBatchAdapter implements BatchAdapter {
       parallelismNote: "from Lonca's task status: tasks with a stage agent or a lead at work (status active or consulting) at once, read at every poll",
       endedBy,
       endedMs,
+      t0,
       toolVersion,
       details,
     };
   }
+}
+
+/** How a task's pull requests are known in a merge batch: Lonca names its branch and title with the story's key. */
+function prMatchOf(u: Unit): PrMatch {
+  return { key: u.key, title: u.t.issue.title };
+}
+
+/** In a merge batch, the task's branch is its pull request's head, on the world's remote. */
+async function prBranch(world: MergeWorld, u: Unit): Promise<{ name: string | null; where: 'remote' | 'clone' }> {
+  const pr = deliveredPr(await world.prs(prMatchOf(u)));
+  return { name: pr?.head ?? null, where: 'remote' };
 }
 
 /** The task's branch: pushed to its remote, else a branch of its clone that differs from the base. */

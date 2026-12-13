@@ -78,6 +78,9 @@ export const STATES = {
   stuck: { sign: '!', word: 'stuck', role: 'warning' },
   asked: { sign: '?', word: 'asked', role: 'warning' },
   infra: { sign: '!', word: 'infra', role: 'warning' },
+  // a merge batch's own outcomes (docs/merge-batch.md)
+  unmerged: { sign: '!', word: 'unmerged', role: 'warning' },
+  undelivered: { sign: '✗', word: 'undelivered', role: 'failed' },
   queued: { sign: '·', word: 'queued', role: 'quiet' },
   running: { sign: '…', word: 'running', role: 'brand' },
 } as const satisfies Record<string, { sign: string; word: string; role: Role }>;

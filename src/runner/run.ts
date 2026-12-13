@@ -97,11 +97,11 @@ function stable(v: unknown): unknown {
 }
 
 /**
- * Prompt files only a batch reads (docs/batch.md): left out of a per-task
+ * Prompt files only a batch or a merge batch reads (docs/batch.md, docs/merge-batch.md): left out of a per-task
  * run's hashes, so adding the batch measurement does not make every per-task
  * run since incomparable with the ones before it.
  */
-export const BATCH_ONLY_PROMPTS = new Set(['claude-code/batch.md']);
+export const BATCH_ONLY_PROMPTS = new Set(['claude-code/batch.md', 'claude-code/merge-batch.md']);
 
 /**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the

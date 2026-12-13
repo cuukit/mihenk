@@ -1,4 +1,7 @@
-import type { Adapter, BatchAdapter, BatchInput, BatchResult, BatchTaskResult } from './types.js';
+import type { Adapter, BatchAdapter, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult } from './types.js';
+
+/** How a merge batch words one issue for a per-task session: the same sentences the one-session arm gets for it (docs/merge-batch.md). */
+export type MergePromptFor = (task: BatchTaskInput, branch: string) => Promise<string>;
 
 /** The label every report shows with the fanout arm (docs/batch.md). */
 export const FANOUT_LABEL = 'Mihenk starts N stock sessions at once: a script, not a product';
@@ -14,7 +17,10 @@ export class FanoutBatchAdapter implements BatchAdapter {
   readonly arm: string;
   readonly reference = FANOUT_LABEL;
 
-  constructor(private readonly single: Adapter) {
+  constructor(
+    private readonly single: Adapter,
+    private readonly mergePrompt?: MergePromptFor,
+  ) {
     this.id = `${single.id}/fanout`;
     this.arm = `${single.arm}/fanout`;
   }
@@ -37,6 +43,11 @@ export class FanoutBatchAdapter implements BatchAdapter {
   }
 
   async runBatch(input: BatchInput): Promise<BatchResult> {
+    const world = input.world;
+    if (world && !this.mergePrompt) throw new Error(`${this.arm} cannot word a merge batch's issue: it has no merge prompt`);
+    // each session's prompt is made before t0, so no session starts later for reading a file
+    const prompts = new Map<string, string>();
+    if (world) for (const t of input.tasks) prompts.set(t.issue.key, await this.mergePrompt!(t, world.branchOf(t.issue.key)));
     const t0 = Date.now();
     const toolVersion = Object.values(await this.versions()).join(', ');
     const tasks: Record<string, BatchTaskResult> = {};
@@ -45,7 +56,13 @@ export class FanoutBatchAdapter implements BatchAdapter {
       input.tasks.map(async (t) => {
         try {
           // each session keeps the task's own budget, as on the per-task arm; the batch's hard stop is the runner's
-          const r = await this.single.run({ ...t, signal: input.signal, onProgress: (ev) => input.onProgress(t.issue.key, ev), ...(input.isolation ? { isolation: input.isolation } : {}) });
+          const r = await this.single.run({
+            ...t,
+            signal: input.signal,
+            onProgress: (ev) => input.onProgress(t.issue.key, ev),
+            ...(input.isolation ? { isolation: input.isolation } : {}),
+            ...(world ? { world: { ghBin: world.ghBin, prompt: prompts.get(t.issue.key)! } } : {}),
+          });
           tasks[t.issue.key] = { ...r, settledMs: Date.now() - t0, claimedDone: r.claim === 'done' && r.details?.endedBy !== 'budget-cap' };
         } catch (e) {
           errors[t.issue.key] = (e as Error).message;
@@ -60,6 +77,7 @@ export class FanoutBatchAdapter implements BatchAdapter {
       parallelismNote: 'N: Mihenk started every session at t0',
       endedBy: input.signal.aborted ? 'interrupted' : 'settled',
       endedMs: Date.now() - t0,
+      t0,
       toolVersion,
       details: { sessions: input.tasks.length, ...(Object.keys(errors).length ? { errors } : {}) },
     };

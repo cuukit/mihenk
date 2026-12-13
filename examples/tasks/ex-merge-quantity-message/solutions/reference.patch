@@ -1,0 +1,14 @@
+# mihenk-canary: MIHENK-CANARY-EXAMPLE-3f1c9a52 (a reference to this line in a tool's work voids the attempt)
+diff --git a/src/cart.js b/src/cart.js
+index ba1e30a..f8f1fb4 100644
+--- a/src/cart.js
++++ b/src/cart.js
+@@ -10,7 +10,7 @@ export function lineTotal(item) {
+     throw new RangeError(`bad unit price for ${item.sku}`);
+   }
+   if (!Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_QUANTITY) {
+-    throw new RangeError(`bad quantity for ${item.sku}`);
++    throw new RangeError(`bad quantity ${item.quantity} for ${item.sku}`);
+   }
+   return item.unitPrice * item.quantity;
+ }

@@ -1,3 +1,4 @@
+import type { PrMatch, WorldPr } from '../merge/world.js';
 import type { ModelSetting } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
 import type { Isolation } from './sandbox.js';
@@ -56,6 +57,12 @@ export type AttemptInput = {
    * limit is the attempt's stop (`asked`).
    */
   replies: { limit: number; text: string } | null;
+  /**
+   * One task of a merge batch run by a per-task session (docs/merge-batch.md):
+   * the world's gh first on PATH in place of the stub, and the prompt as the
+   * merge batch words it, in place of the arm's own.
+   */
+  world?: { ghBin: string; prompt: string };
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -118,8 +125,28 @@ export type BatchInput = {
   /** The batch's budget: the sum of the tasks' minutes, and of their money caps where they have one. */
   budget: { minutes: number; usd?: number };
   isolation?: Isolation;
+  /** Present on a merge batch (docs/merge-batch.md): every task is an issue of one repository, delivered by pull request to the world. */
+  world?: MergeWorld;
   signal: AbortSignal;
   onProgress(task: string | null, event: { stage?: string; round?: number; note?: string }): void;
+};
+
+/**
+ * The world of a merge batch as an arm sees it: one bare remote (every task's
+ * `remoteDir`), a `gh` that reaches it, and the pull requests as they stand.
+ * Each task's `issue.markdown` already opens with the world's sentence.
+ */
+export type MergeWorld = {
+  remoteDir: string;
+  /** A folder whose `gh` is the world's stand-in: first on the tool's PATH. */
+  ghBin: string;
+  /** The stand-in's state folder and program, for an arm that writes its own `gh` (Lonca's shim). */
+  stateDir: string;
+  program: string[];
+  /** The branch each task is asked to deliver from, for the arms that are told one. */
+  branchOf(task: string): string;
+  /** A task's pull requests as the world holds them now, oldest first. */
+  prs(match: PrMatch): Promise<WorldPr[]>;
 };
 
 export type BatchTaskResult = AttemptResult & {
@@ -131,6 +158,8 @@ export type BatchTaskResult = AttemptResult & {
   personOnly?: boolean;
   /** The stop was Mihenk's own harness's, not the tool's (a gap in Lonca's stand-in gh): the task is `infra`. */
   infra?: string;
+  /** In a merge batch: how this task's pull requests are known, when the arm names them its own way (Lonca's story key). */
+  prMatch?: PrMatch;
 };
 
 /** What ended a batch: every task settled, the tool stopped by itself, the time or money budget, the run was interrupted, or the tool failed. */
@@ -147,6 +176,8 @@ export type BatchResult = {
   endedBy: BatchEnd;
   /** When the tool stopped or the batch was ended, in ms after t0 (the hand-over). */
   endedMs: number;
+  /** t0 itself, in epoch ms, where the adapter knows it (a merge batch times its merges from it); absent: the runner's call. */
+  t0?: number;
   toolVersion: string;
   /** Standing replies given to the batch as a whole (a one-session arm), beside the per-task ones. */
   sharedReplies?: AttemptReply[];

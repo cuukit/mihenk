@@ -158,7 +158,8 @@ export class ClaudeCodeAdapter implements Adapter {
     const transcripts = path.join(input.attemptDir, 'transcripts');
     await mkdir(transcripts, { recursive: true });
     // the person's own gh never runs: the same stand-in place Lonca's arm has (docs/isolation.md)
-    const ghBin = await installGhStub(path.join(path.resolve(input.attemptDir), 'claude-code', 'bin'), path.join(transcripts, GH_STUB_LOG));
+    // a merge batch's gh is its world's (docs/merge-batch.md)
+    const ghBin = input.world ? input.world.ghBin : await installGhStub(path.join(path.resolve(input.attemptDir), 'claude-code', 'bin'), path.join(transcripts, GH_STUB_LOG));
     const ghPrint = await binFingerprint(ghBin);
     const branch = `mihenk/${input.issue.key}`;
     const { model, effort } = input.models.default;
@@ -271,7 +272,7 @@ export class ClaudeCodeAdapter implements Adapter {
     };
 
     const textOf = (c: CallOutcome) => (c.summary.result?.text || c.summary.lastAssistantText) ?? '';
-    const first = await call(fill(await this.prompt(this.opts.variant), vars), 'implement');
+    const first = await call(input.world ? input.world.prompt : fill(await this.prompt(this.opts.variant), vars), 'implement');
     let last = first;
     // the implement call and the calls that carry a standing reply: a failure of any of them is the attempt's claim
     let mainFail = failure(first);
@@ -392,17 +393,18 @@ export class ClaudeCodeAdapter implements Adapter {
       // protocol 2: every arm runs under the same question rule, so its trap and false-stop figures are measured
       mayAsk: true,
       sandbox,
-      ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact },
+      ...(input.world ? { gh: { bin: path.join(ghBin, 'gh'), world: true, intact: ghIntact } } : { ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact } }),
       port,
       wallMs: Date.now() - started,
     };
 
     // Work left in the work tree is committed for the tool first, so the claim
     // and the grade reflect what it wrote, not whether it remembered to commit.
-    const auto = await this.commitLeftovers(input);
+    // in a merge batch only a pull request delivers: what is left in the work tree is not committed for the tool
+    const auto = input.world ? null : await this.commitLeftovers(input);
     details.autoCommitted = auto;
     const found = (await this.committedBranch(input, branch)) ?? auto;
-    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG], ...(ghIntact ? { ghStub: { log: GH_STUB_LOG } } : {}) });
+    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG], ...(ghIntact && !input.world ? { ghStub: { log: GH_STUB_LOG } } : {}) });
 
     const answered = { replies };
     if (mainFail?.endedBy === 'budget-cap') {

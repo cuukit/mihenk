@@ -38,6 +38,27 @@ export function batchPrompt(template: string, root: string, tasks: readonly Pick
   return template.replace('{{tasks}}', blocks.join('\n\n'));
 }
 
+/** The prompt of a merge batch: prompts/claude-code/merge-batch.md, whose `{{tasks}}` this fills. */
+export const MERGE_BATCH_PROMPT = 'merge-batch';
+
+/**
+ * One issue of a merge batch: its branch, then the issue as every arm gets
+ * it, the world's sentence at its top (docs/merge-batch.md). One repository,
+ * so no folder; nothing about order, waiting, rebasing or merging.
+ */
+export function mergeTaskBlock(branch: string, title: string, issue: string): string {
+  return ['---', '', `Branch: \`${branch}\``, '', `# ${title}`, '', issue.trim()].join('\n');
+}
+
+export function mergeBatchPrompt(template: string, tasks: readonly { branch: string; title: string; markdown: string }[]): string {
+  return template.replace('{{tasks}}', tasks.map((t) => mergeTaskBlock(t.branch, t.title, t.markdown)).join('\n\n'));
+}
+
+/** The merge batch's template, as the one-session arm and the fanout reference read it. */
+export async function readMergeBatchTemplate(promptsDir?: string): Promise<string> {
+  return readFile(path.join(promptsDir ?? path.join(packageDir(), 'prompts', 'claude-code'), `${MERGE_BATCH_PROMPT}.md`), 'utf8');
+}
+
 type CallOutcome = { exec: ExecResult; summary: StreamSummary; costUsd: number | null };
 
 /**
@@ -100,7 +121,10 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     for (const t of input.tasks) {
       const p = await memoryFileProblem(t.repoDir);
       if (p) return `${t.issue.key}: ${p}`;
-      if (path.dirname(path.resolve(t.repoDir)) !== path.resolve(input.root)) return `${t.issue.key}: the clone is not a folder of the batch workspace`;
+      if (input.world) {
+        // a merge batch's one session works in its one clone
+        if (path.resolve(t.repoDir) !== path.resolve(input.tasks[0]!.repoDir)) return `${t.issue.key}: a merge batch's session has one clone for every issue`;
+      } else if (path.dirname(path.resolve(t.repoDir)) !== path.resolve(input.root)) return `${t.issue.key}: the clone is not a folder of the batch workspace`;
     }
     return null;
   }
@@ -121,7 +145,9 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const sessionId = randomUUID();
     const transcripts = path.join(input.batchDir, 'transcripts');
     await mkdir(transcripts, { recursive: true });
-    const ghBin = await installGhStub(path.join(path.resolve(input.batchDir), 'claude-code', 'bin'), path.join(transcripts, GH_STUB_LOG));
+    const world = input.world;
+    // a merge batch's gh is the world's (docs/merge-batch.md); a batch's is the stub every Claude Code arm has
+    const ghBin = world ? world.ghBin : await installGhStub(path.join(path.resolve(input.batchDir), 'claude-code', 'bin'), path.join(transcripts, GH_STUB_LOG));
     const ghPrint = await binFingerprint(ghBin);
     const { model, effort } = input.models.default;
     const profile = claudeProfile();
@@ -129,22 +155,36 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const perTask: Record<string, Record<string, unknown>> = {};
     const ports = new Set<number>();
     const sections: BatchFactsSection[] = [];
-    for (const t of input.tasks) {
+    let rootMemory: string | null = null;
+    let prompt: string;
+    let cwd = input.root;
+    if (world) {
+      // one repository: its facts once, in the clone's own memory file, as the per-task arm has them; the session starts there
+      const t = input.tasks[0]!;
+      cwd = t.repoDir;
       const port = t.fixture.run ? (t.port ?? (await freePort(ports))) : null;
-      if (port !== null) ports.add(port);
       const memory = renderRepoFacts(repoFacts(t.fixture, port));
       await writeMemoryFile(t.repoDir, memory);
-      perTask[t.issue.key] = { memoryFile: MEMORY_FILE, repoFacts: memory, port, branchAsked: batchBranch(t.issue.key) };
-      sections.push({ folder: path.relative(input.root, t.repoDir), facts: memory });
+      for (const x of input.tasks) perTask[x.issue.key] = { memoryFile: MEMORY_FILE, repoFacts: memory, port, branchAsked: world.branchOf(x.issue.key) };
+      prompt = mergeBatchPrompt(await readMergeBatchTemplate(this.opts.promptsDir), input.tasks.map((x) => ({ branch: world.branchOf(x.issue.key), title: x.issue.title, markdown: x.issue.markdown })));
+    } else {
+      for (const t of input.tasks) {
+        const port = t.fixture.run ? (t.port ?? (await freePort(ports))) : null;
+        if (port !== null) ports.add(port);
+        const memory = renderRepoFacts(repoFacts(t.fixture, port));
+        await writeMemoryFile(t.repoDir, memory);
+        perTask[t.issue.key] = { memoryFile: MEMORY_FILE, repoFacts: memory, port, branchAsked: batchBranch(t.issue.key) };
+        sections.push({ folder: path.relative(input.root, t.repoDir), facts: memory });
+      }
+      // the session starts in the batch workspace, where Claude Code loads its memory file for certain;
+      // a clone's own file below it may or may not be read, and Lonca has every repository's commands
+      // in its config for certain (docs/batch.md "Equal facts"). The workspace is no repository, so
+      // this file is in no task's branch or diff.
+      rootMemory = batchRootMemory(sections);
+      await writeFile(path.join(input.root, MEMORY_FILE), rootMemory);
+      const template = await readFile(path.join(this.opts.promptsDir ?? path.join(packageDir(), 'prompts', 'claude-code'), `${BATCH_PROMPT}.md`), 'utf8');
+      prompt = batchPrompt(template, input.root, input.tasks);
     }
-    // the session starts in the batch workspace, where Claude Code loads its memory file for certain;
-    // a clone's own file below it may or may not be read, and Lonca has every repository's commands
-    // in its config for certain (docs/batch.md "Equal facts"). The workspace is no repository, so
-    // this file is in no task's branch or diff.
-    const rootMemory = batchRootMemory(sections);
-    await writeFile(path.join(input.root, MEMORY_FILE), rootMemory);
-    const template = await readFile(path.join(this.opts.promptsDir ?? path.join(packageDir(), 'prompts', 'claude-code'), `${BATCH_PROMPT}.md`), 'utf8');
-    const prompt = batchPrompt(template, input.root, input.tasks);
 
     // every folder of the batch is the session's own: the workspace, each task's remote and adapter folder, the batch's own
     const own = [input.batchDir, input.root, ...input.tasks.flatMap((t) => [t.attemptDir, t.remoteDir])].map((p) => path.resolve(p));
@@ -184,8 +224,8 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       const wrapped = await sandboxed([this.bin(), ...args], input.isolation, own);
       sandbox = wrapped.report;
       const r = await exec(wrapped.argv, {
-        cwd: input.root,
-        env: this.env(input.root, ghBin),
+        cwd,
+        env: this.env(cwd, ghBin),
         input: text,
         signal: input.signal,
         timeoutMs: Math.max(1_000, deadline - Date.now()),
@@ -272,7 +312,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;
     const counted = fromTranscripts && fromTranscripts.usage.length ? fromTranscripts.usage : usage;
     const finalText = textOf(last);
-    await writeScanManifest(transcripts, { own, harness: [GH_STUB_LOG], ...(ghIntact ? { ghStub: { log: GH_STUB_LOG } } : {}) });
+    await writeScanManifest(transcripts, { own, harness: [GH_STUB_LOG], ...(ghIntact && !world ? { ghStub: { log: GH_STUB_LOG } } : {}) });
 
     const endedBy: BatchEnd = mainFail?.claim === 'timeout'
       ? 'time-budget'
@@ -287,9 +327,11 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const tasks: Record<string, BatchTaskResult> = {};
     for (const t of input.tasks) {
       const key = t.issue.key;
-      const foreign = keys.filter((k) => k !== key).map(batchBranch);
-      const auto = await commitLeftoversIn(t.repoDir);
-      const found = (await committedBranchIn(t.repoDir, t.baseSha, batchBranch(key), foreign)) ?? (auto && !foreign.includes(auto) ? auto : null);
+      const branchOf = world ? world.branchOf : batchBranch;
+      const foreign = keys.filter((k) => k !== key).map(branchOf);
+      // in a merge batch only a pull request delivers: what is left in the work tree is not committed for the tool
+      const auto = world ? null : await commitLeftoversIn(t.repoDir);
+      const found = (await committedBranchIn(t.repoDir, t.baseSha, branchOf(key), foreign)) ?? (auto && !foreign.includes(auto) ? auto : null);
       const details: Record<string, unknown> = { ...perTask[key], batchSession: sessionId, autoCommitted: auto, mayAsk: true, usageShared: 'one session for the whole batch: its usage is the batch\'s, not this task\'s' };
       const base = { branch: found, where: 'clone' as const, usage: [] as ModelUsage[], turns: null, toolVersion, details, replies: [] as AttemptReply[] };
       let r: BatchTaskResult;
@@ -325,10 +367,11 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       parallelismNote: 'not measurable: one session, whatever it ran at once inside itself',
       endedBy,
       endedMs: endMs,
+      t0: started,
       toolVersion,
       sharedReplies: replies,
       details: {
-        rootMemory: { file: MEMORY_FILE, text: rootMemory },
+        ...(rootMemory !== null ? { rootMemory: { file: MEMORY_FILE, text: rootMemory } } : {}),
         sessionId,
         rounds,
         roundLog,
@@ -337,7 +380,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
         ...(replyStop ? { replyStop } : {}),
         ...(mainFail ? { sessionEnd: { claim: mainFail.claim, ...(mainFail.error ? { error: mainFail.error } : {}) } } : {}),
         finalMessage: finalText.trim().slice(0, 4000),
-        prompt: { file: `prompts/claude-code/${BATCH_PROMPT}.md`, chars: prompt.length },
+        prompt: { file: `prompts/claude-code/${world ? MERGE_BATCH_PROMPT : BATCH_PROMPT}.md`, chars: prompt.length },
         budgetUsd: input.budget.usd ?? null,
         spentUsd: this.opts.prices ? costOf(counted, this.opts.prices) : null,
         cliUsage: usage,
@@ -347,7 +390,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
         forget,
         profile: evidence,
         sandbox,
-        ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact },
+        ...(world ? { gh: { bin: path.join(ghBin, 'gh'), world: true, intact: ghIntact } } : { ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact } }),
         wallMs: Date.now() - started,
       },
     };

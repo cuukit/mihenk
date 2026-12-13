@@ -1,0 +1,8 @@
+id: ex-merge-max-quantity
+title: Cap the quantity of a cart line
+fixture: tiny-shop
+set: merge
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 20 }
+grade: { hidden: [node, --test, "hidden-tests/**/*.test.js"] }

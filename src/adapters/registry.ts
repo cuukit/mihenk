@@ -1,6 +1,6 @@
 import type { PriceTable } from '../models/prices.js';
 import { ClaudeCodeAdapter } from './claude-code/adapter.js';
-import { ClaudeCodeBatchAdapter } from './claude-code/batch.js';
+import { ClaudeCodeBatchAdapter, mergeBatchPrompt, readMergeBatchTemplate } from './claude-code/batch.js';
 import { FanoutBatchAdapter } from './fanout.js';
 import { LoncaAdapter } from './lonca/adapter.js';
 import { LoncaBatchAdapter } from './lonca/batch.js';
@@ -50,8 +50,14 @@ export function makeAdapters(arms: string[], prices: PriceTable): Map<string, Ad
 export const BATCH_ADAPTERS: Record<string, (ctx: { prices: PriceTable }) => BatchAdapter> = {
   lonca: ({ prices }) => new LoncaBatchAdapter({ prices }),
   'claude-code': ({ prices }) => new ClaudeCodeBatchAdapter({ prices }),
-  'claude-code/fanout': ({ prices }) => new FanoutBatchAdapter(new ClaudeCodeAdapter({ variant: 'stock', prices })),
+  'claude-code/fanout': ({ prices }) =>
+    new FanoutBatchAdapter(new ClaudeCodeAdapter({ variant: 'stock', prices }), async (t, branch) =>
+      mergeBatchPrompt(await readMergeBatchTemplate(), [{ branch, title: t.issue.title, markdown: t.issue.markdown }]),
+    ),
 };
+
+/** A merge batch runs the batch's arms, each given the world (docs/merge-batch.md). */
+export const MERGE_BATCH_ARMS = Object.keys(BATCH_ADAPTERS);
 
 export function batchArmProblem(arm: string): string | null {
   if (!BATCH_ADAPTERS[arm]) return `"${arm}" does not run a batch. Batch arms: ${Object.keys(BATCH_ADAPTERS).join(', ')}`;

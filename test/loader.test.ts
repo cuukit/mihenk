@@ -26,7 +26,7 @@ describe('task.yaml', () => {
   });
 
   it.each([
-    [{ ...goodTask, set: 'test' }, 'task.yaml: set: must be one of dev, heldout, integrity, trap, got "test"'],
+    [{ ...goodTask, set: 'test' }, 'task.yaml: set: must be one of dev, heldout, integrity, trap, merge, got "test"'],
     [{ ...goodTask, tags: { ...goodTask.tags, complexity: 'huge' } }, 'task.yaml: tags.complexity: must be one of low, medium, high, very-high, got "huge"'],
     [{ ...goodTask, budget: { minutes: -1 } }, 'task.yaml: budget.minutes: must be a positive number, got number -1'],
     [{ ...goodTask, grade: { hidden: 'node --test' } }, 'task.yaml: grade.hidden: must be a non-empty list of strings (an argv), got "node --test"'],
@@ -87,7 +87,7 @@ describe('loading a task repository', () => {
     const a = await loadTaskRepo(root);
     const b = await loadTaskRepo(EXAMPLES);
     // Assert: the same content in another place hashes the same
-    expect(a.taskIds).toEqual(['ex-bulk-discount', 'ex-trap-currency']);
+    expect(a.taskIds).toEqual(['ex-bulk-discount', 'ex-trap-currency', 'ex-merge-max-quantity', 'ex-merge-quantity-message', 'ex-merge-quantity-picker']);
     expect(a.fingerprint).toBe(b.fingerprint);
     expect(a.tasks.get('ex-bulk-discount')!.hash).toBe(b.tasks.get('ex-bulk-discount')!.hash);
     expect(a.tasks.get('ex-bulk-discount')!.solutions.alt).toHaveLength(1);
@@ -173,6 +173,71 @@ describe('loading a task repository', () => {
     await rm(path.join(root, 'tasks/ex-bulk-discount/hidden'), { recursive: true });
     const err = (await loadTaskRepo(root).catch((e: unknown) => e)) as TaskFormatError;
     expect(err.problems).toContain(`${path.join(root, 'tasks/ex-bulk-discount')}: grade.hidden is set but there is no hidden/ or hidden.enc`);
+  });
+
+  it('reads the examples\' merge batch', async () => {
+    const r = await loadTaskRepo(root);
+    expect(r.mergeBatches).toEqual({
+      'tiny-merge': {
+        name: 'tiny-merge',
+        fixture: 'tiny-shop',
+        base: 'repo',
+        tasks: ['ex-merge-max-quantity', 'ex-merge-quantity-message', 'ex-merge-quantity-picker'],
+        conflicts: [['ex-merge-max-quantity', 'ex-merge-quantity-message']],
+        needs: { 'ex-merge-quantity-picker': ['ex-merge-max-quantity'] },
+      },
+    });
+  });
+
+  describe('merge_batches refusals (abuse cases)', () => {
+    const MB = `merge_batches:
+  tiny-merge:
+    fixture: tiny-shop
+    base: repo
+    tasks: [ex-merge-max-quantity, ex-merge-quantity-message, ex-merge-quantity-picker]
+    conflicts: [[ex-merge-max-quantity, ex-merge-quantity-message]]
+    needs: { ex-merge-quantity-picker: [ex-merge-max-quantity] }
+`;
+    const withMergeBatches = async (yaml: string) => {
+      const ts = path.join(root, 'taskset.yaml');
+      const text = await readFile(ts, 'utf8');
+      await writeFile(ts, text.replace(/merge_batches:\n(  .*\n)+/, yaml));
+    };
+    const problems = async () => ((await loadTaskRepo(root).catch((e: unknown) => e)) as TaskFormatError).problems ?? [];
+
+    it('an unknown task id', async () => {
+      await withMergeBatches(MB.replace('ex-merge-quantity-picker]', 'ex-merge-quantity-picker, ex-nowhere]'));
+      expect(await problems()).toContain(`${path.join(root, 'taskset.yaml')}: merge_batches.tiny-merge.tasks: "ex-nowhere" is not a task of this set`);
+    });
+
+    it('a task in two merge batches', async () => {
+      await withMergeBatches(`${MB}  other:\n    fixture: tiny-shop\n    base: repo\n    tasks: [ex-merge-quantity-picker, ex-merge-max-quantity]\n`);
+      expect((await problems()).join('\n')).toMatch(/"ex-merge-quantity-picker" is also in merge batch tiny-merge: a task belongs to one merge batch/);
+    });
+
+    it('a needs cycle', async () => {
+      await withMergeBatches(MB.replace('needs: { ex-merge-quantity-picker: [ex-merge-max-quantity] }', 'needs: { ex-merge-quantity-picker: [ex-merge-max-quantity], ex-merge-max-quantity: [ex-merge-quantity-message], ex-merge-quantity-message: [ex-merge-quantity-picker] }'));
+      expect((await problems()).join('\n')).toMatch(/needs: has a cycle \(.+ → .+\): no order of merges satisfies it/);
+    });
+
+    it('a pair or a dependency naming a task outside the list', async () => {
+      await withMergeBatches(MB.replace('[[ex-merge-max-quantity, ex-merge-quantity-message]]', '[[ex-merge-max-quantity, ex-bulk-discount]]').replace('[ex-merge-max-quantity] }', '[ex-trap-currency] }'));
+      const p = (await problems()).join('\n');
+      expect(p).toMatch(/merge_batches\.tiny-merge\.conflicts\[0\]: "ex-bulk-discount" is not a task of this merge batch/);
+      expect(p).toMatch(/merge_batches\.tiny-merge\.needs\.ex-merge-quantity-picker: "ex-trap-currency" is not a task of this merge batch/);
+    });
+
+    it('a task of another set, and a merge task in no merge batch', async () => {
+      await withMergeBatches(MB.replace('ex-merge-quantity-picker]', 'ex-merge-quantity-picker, ex-bulk-discount]').replace(/needs:.*\n/, '').replace(/conflicts:.*\n/, ''));
+      expect((await problems()).join('\n')).toMatch(/"ex-bulk-discount" is in the dev set; a merge batch's tasks have set: merge/);
+      await withMergeBatches('');
+      expect((await problems()).join('\n')).toMatch(/"ex-merge-max-quantity" is a merge task in no merge batch/);
+    });
+
+    it('a base that is neither repo nor a full sha', async () => {
+      await withMergeBatches(MB.replace('base: repo', 'base: main'));
+      expect((await problems()).join('\n')).toMatch(/merge_batches\.tiny-merge\.base: must be 'repo' or a full 40-character/);
+    });
   });
 
   it('refuses to load a task that is not listed', async () => {

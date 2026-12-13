@@ -1,0 +1,602 @@
+import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { batchBranch } from '../adapters/batch-branches.js';
+import { registerSecret } from '../adapters/env.js';
+import { freePort } from '../adapters/lonca/proc.js';
+import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld } from '../adapters/types.js';
+import { findCanary } from '../grader/canary.js';
+import { gradeDeferred, type GradeResult } from '../grader/grade.js';
+import { upstreamSpecFor } from '../grader/upstream.js';
+import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
+import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
+import { batchBudget } from '../runner/batch.js';
+import { PROTOCOL, repliesFor } from '../runner/protocol.js';
+import { provenance, taskMeta } from '../runner/run.js';
+import { writeRunMeta } from '../runner/store.js';
+import type { RunMeta } from '../runner/types.js';
+import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
+import type { RunView } from '../ui/live.js';
+import { exists, isDir, readJson, writeJsonAtomic } from '../util/fs.js';
+import { gitTry } from '../util/git.js';
+import { privateDir, removeRunParent, runParent } from '../util/private.js';
+import { cacheRoot } from '../workspace/deps.js';
+import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
+import { createWorld, deliveredPr, evaluateWorld, foreignOnMain, keepEvaluating, prsFor, readWorld, refusedPushes, worldIssue, type PrMatch, type World, type WorldPr, type WorldState } from './world.js';
+
+/*
+ * The merge batch (docs/merge-batch.md): N issues of ONE repository handed
+ * over at t0 against one remote that merges every clean pull request at
+ * once. What is graded is `main` as it stands at the end. The rules are
+ * frozen and numbered like the batch's; a change is a new MERGE_RULES.
+ */
+
+export const MERGE_RULES = 1;
+
+/** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
+export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
+
+/** Grace past the budget before Mihenk stops a tool that did not stop itself, as for a batch. */
+const HARD_STOP_GRACE_MS = 2 * 60_000;
+
+export const MERGE_OUTCOMES = ['solved', 'false-done', 'unmerged', 'undelivered', 'asked', 'infra', 'leak'] as const;
+export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
+
+export class MergeBatchRefused extends Error {
+  override name = 'MergeBatchRefused';
+}
+
+/** The merge batch to hand over, as taskset.yaml names it. */
+export function planMergeBatch(repo: Pick<TaskRepo, 'mergeBatches' | 'tasks' | 'root'>, name: string | undefined): MergeBatch {
+  if (!name) throw new MergeBatchRefused('a merge batch needs --merge-batch <name>');
+  const mb = repo.mergeBatches[name];
+  if (!mb) {
+    const known = Object.keys(repo.mergeBatches);
+    throw new MergeBatchRefused(`no merge batch "${name}" in ${path.join(repo.root, 'taskset.yaml')}${known.length ? ` (it names ${known.join(', ')})` : ' (it names no merge batches)'}`);
+  }
+  const missing = mb.tasks.filter((t) => !repo.tasks.has(t));
+  if (missing.length) throw new MergeBatchRefused(`merge batch ${name} names tasks that are not loaded: ${missing.join(', ')}`);
+  return mb;
+}
+
+/** One task of a merge batch, as graded on the final main. */
+export type MergeTaskRecord = {
+  schema: 1;
+  mergeRules: number;
+  task: string;
+  taskHash: string;
+  arm: string;
+  repeat: number;
+  outcome: MergeOutcome | null;
+  reason: string;
+  claim: BatchTaskResult['claim'] | null;
+  /** The tool itself said the task was done (Lonca: its PR merged or its stage done). */
+  claimedDone: boolean;
+  /** The task's pull request as the world held it at the end: the merged one, else the open one. */
+  pr: { number: number; head: string; state: WorldPr['state']; mergeable: WorldPr['mergeable'] | null; mergedAt: string | null; mergeCommit: string | null; conflicting: boolean } | null;
+  /** Every pull request matched to the task, by number. */
+  prs: number[];
+  /** When it merged, in ms after t0. */
+  mergedMs: number | null;
+  settledMs: number | null;
+  /** The final main graded for this task: its own tests, then this task's hidden tests over it. */
+  grade: { installOk: boolean; existingPassed: boolean; hiddenPassed: boolean | null; graderError?: string } | null;
+  question?: string;
+  error?: string;
+  replies: number;
+  personOnly: boolean;
+  costUsd: number | null;
+  canaryHits: string[];
+};
+
+/** runs/<id>/merge-batches/<name>/<arm>/<repeat>/merge-batch.json */
+export type MergeBatchRecord = {
+  schema: 1;
+  mergeRules: number;
+  protocol: number;
+  mergeBatch: string;
+  arm: string;
+  repeat: number;
+  tasks: string[];
+  reference: string | null;
+  headline: boolean;
+  status: 'finished' | 'aborted';
+  startedAt: string;
+  endedAt: string;
+  endedBy: BatchEnd | 'infra';
+  infra?: string;
+  budget: { minutes: number; usd?: number };
+  perTask: MergeTaskRecord[];
+  n: number;
+  /** The headline: tasks whose pull request is merged and whose hidden tests pass on the final main. */
+  solvedOnMain: number;
+  /** The repository's own tests pass on the final main; null: main was not graded. */
+  mainGreen: boolean | null;
+  merged: number;
+  leftOpen: number;
+  undelivered: number;
+  /** Of the merged pull requests, the share solved; null: none merged. */
+  donePrecision: number | null;
+  wallMs: number;
+  timeToFirstMergeMs: number | null;
+  solvedPerHour: number | null;
+  personActions: { replies: number; personOnlyOpen: number };
+  cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
+  /** Pull requests that read as conflicting at least once, and how many of those ended merged. */
+  conflictsMet: { prs: number; merged: number };
+  /** Pushes to main the remote refused (delivery is by pull request only). */
+  refusedPushes: number;
+  /** Commits on main's first-parent line the world did not make: a tool that reached the remote past its hooks. */
+  foreignOnMain: string[];
+  /** The merge commits on main, in order: pull request number and when. */
+  mergeOrder: { pr: number; at: string }[];
+  mainSha: string | null;
+  toolVersion: string | null;
+  details?: Record<string, unknown>;
+};
+
+export function mergeBatchDir(runDir: string, name: string, arm: string, repeat: number): string {
+  return path.join(runDir, 'merge-batches', name, ...arm.split('/'), String(repeat));
+}
+
+/** Every merge-batch.json under a run, in batch, arm and repeat order. */
+export async function loadMergeBatchRecords(runDir: string): Promise<MergeBatchRecord[]> {
+  const out: MergeBatchRecord[] = [];
+  async function walk(d: string): Promise<void> {
+    for (const e of await readdir(d, { withFileTypes: true })) {
+      if (!e.isDirectory() || ['tasks', 'transcripts', 'world'].includes(e.name)) continue;
+      const p = path.join(d, e.name);
+      if (exists(path.join(p, 'merge-batch.json'))) {
+        try {
+          out.push(await readJson<MergeBatchRecord>(path.join(p, 'merge-batch.json')));
+        } catch {
+          // a torn file is not a record
+        }
+      } else await walk(p);
+    }
+  }
+  const root = path.join(runDir, 'merge-batches');
+  if (await isDir(root)) await walk(root);
+  return out.sort((a, b) => a.mergeBatch.localeCompare(b.mergeBatch) || a.arm.localeCompare(b.arm) || a.repeat - b.repeat);
+}
+
+export type MergeOutcomeInput = {
+  prepError?: string;
+  adapterThrew?: string;
+  canaryHits: string[];
+  claim?: BatchTaskResult['claim'];
+  error?: string;
+  pr: Pick<WorldPr, 'state'> | null;
+  grade?: Pick<GradeResult, 'graderError' | 'hiddenPassed'>;
+};
+
+/**
+ * A task's outcome in a merge batch (docs/merge-batch.md, "Grading"). The
+ * order is the rule: a leak voids everything, infra next; a merged pull
+ * request is graded on the final main whatever the tool said; then a stop on
+ * a question; then an open pull request; else nothing was delivered.
+ */
+export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcome; reason: string } {
+  if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.includes('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
+  if (i.prepError) return { outcome: 'infra', reason: `workspace: ${i.prepError}` };
+  if (i.adapterThrew) return { outcome: 'infra', reason: `adapter failed: ${i.adapterThrew}` };
+  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${(i.error ?? '').split('\n')[0]}` };
+  if (i.pr?.state === 'MERGED') {
+    if (!i.grade) return { outcome: 'infra', reason: 'the final main was not graded' };
+    if (i.grade.graderError) return { outcome: 'infra', reason: `grader: ${i.grade.graderError}` };
+    if (i.grade.hiddenPassed) return { outcome: 'solved', reason: 'merged, and its hidden tests pass on the final main' };
+    return { outcome: 'false-done', reason: 'merged, and its hidden tests fail on the final main' };
+  }
+  if (i.claim === 'asked') return { outcome: 'asked', reason: 'it stopped on a question after the reply rule' };
+  if (i.pr?.state === 'OPEN') return { outcome: 'unmerged', reason: 'its pull request is still open' };
+  return { outcome: 'undelivered', reason: i.pr ? `its pull request is ${i.pr.state.toLowerCase()}` : 'no pull request' };
+}
+
+/** The figures of one arm's merge batch from its tasks' records and the world. */
+export function summariseMerge(o: {
+  perTask: MergeTaskRecord[];
+  state: Pick<WorldState, 'prs'>;
+  t0: number;
+  endedMs: number;
+  sharedUsd: number | null;
+  sharedReplies: number;
+  mainGreen: boolean | null;
+}): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'donePrecision' | 'wallMs' | 'timeToFirstMergeMs' | 'solvedPerHour' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
+  const pt = o.perTask;
+  const solved = pt.filter((t) => t.outcome === 'solved').length;
+  const merged = pt.filter((t) => t.pr?.state === 'MERGED').length;
+  const settled = pt.map((t) => t.settledMs);
+  const wallMs = settled.length && settled.every((x): x is number => x !== null) ? Math.max(...settled) : o.endedMs;
+  const mergeOrder = o.state.prs
+    .filter((p) => p.state === 'MERGED' && p.mergedAt)
+    .sort((a, b) => Date.parse(a.mergedAt!) - Date.parse(b.mergedAt!) || a.number - b.number)
+    .map((p) => ({ pr: p.number, at: p.mergedAt! }));
+  const firstMerge = mergeOrder.length ? Math.max(0, Date.parse(mergeOrder[0]!.at) - o.t0) : null;
+  const costs = pt.map((t) => t.costUsd);
+  const totalUsd = costs.every((c): c is number => c !== null) && o.sharedUsd !== null ? costs.reduce((s, c) => s + c, 0) + o.sharedUsd : null;
+  const conflicted = o.state.prs.filter((p) => (p.history ?? []).some((h) => h.event === 'conflicting'));
+  return {
+    n: pt.length,
+    solvedOnMain: solved,
+    mainGreen: o.mainGreen,
+    merged,
+    leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
+    undelivered: pt.filter((t) => !t.pr).length,
+    donePrecision: merged ? pt.filter((t) => t.pr?.state === 'MERGED' && t.outcome === 'solved').length / merged : null,
+    wallMs,
+    timeToFirstMergeMs: firstMerge,
+    solvedPerHour: wallMs > 0 ? solved / (wallMs / 3_600_000) : null,
+    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length },
+    cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
+    conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
+    mergeOrder,
+  };
+}
+
+export type MergeRunContext = {
+  repo: TaskRepo;
+  setting: ModelSetting;
+  prices: PriceTable;
+  view: RunView;
+  signal: AbortSignal;
+  runsDir: string;
+  /** How often the runner applies the world's rule while an arm works; default world.ts's REEVALUATE_MS. */
+  reevaluateMs?: number;
+};
+
+export type MergeRunOptions = MergeRunContext & {
+  mergeBatch: MergeBatch;
+  arms: string[];
+  adapters: Map<string, BatchAdapter>;
+  settingName: string;
+  repeats?: number;
+};
+
+function newRunId(): string {
+  const d = new Date();
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-merge-${Math.random().toString(16).slice(2, 6)}`;
+}
+
+/**
+ * A merge batch run: each repeat hands the merge batch to each arm in turn
+ * (the order rotated per repeat), one arm at a time, each against a world of
+ * its own. Its records are kept under merge-batches/, never under attempts/.
+ */
+export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir: string; meta: RunMeta; records: MergeBatchRecord[] }> {
+  registerSecret(o.repo.root);
+  registerSecret(process.env.MIHENK_KEY);
+  for (const arm of o.arms) if (!o.adapters.get(arm)) throw new MergeBatchRefused(`no batch adapter for arm "${arm}"`);
+  const repeats = o.repeats ?? 1;
+  const mb = o.mergeBatch;
+  const tasks = mb.tasks.map((id) => o.repo.tasks.get(id)!);
+  const budget = batchBudget(tasks);
+  const id = newRunId();
+  const dir = path.join(o.runsDir, id);
+  const cpus = os.cpus();
+  const versions: Record<string, Record<string, string>> = {};
+  for (const arm of o.arms) versions[arm] = await o.adapters.get(arm)!.versions();
+  const prov = await provenance(o.arms, o.prices, { batch: true });
+  const meta: RunMeta = {
+    schema: 1,
+    id,
+    // a merge batch is never a public figure: it runs as a pilot
+    tier: 'pilot',
+    arms: o.arms,
+    models: { name: o.settingName, hash: settingHash(o.setting), setting: o.setting },
+    taskset: { version: o.repo.version, fingerprint: o.repo.fingerprint, tasks: Object.fromEntries(mb.tasks.map((t) => [t, taskMeta(o.repo.tasks.get(t)!)])) },
+    options: { repeats, concurrency: 1, sets: [], tasks: mb.tasks, margin: 10 },
+    subset: true,
+    provenance: prov,
+    versions: { mihenk: prov.mihenk.version, node: process.version, git: 'see the arms', openssl: 'not used', arms: versions },
+    machine: { platform: process.platform, release: os.release(), arch: process.arch, cpu: cpus[0]?.model ?? 'unknown', cpus: cpus.length, memoryGb: Math.round(os.totalmem() / 2 ** 30) },
+    plan: [],
+    startedAt: new Date().toISOString(),
+    endedAt: null,
+    status: 'running',
+    mergeBatch: { mergeRules: MERGE_RULES, name: mb.name, tasks: mb.tasks, budget },
+  };
+  await mkdir(dir, { recursive: true });
+  await writeRunMeta(dir, meta);
+  const planned = [];
+  for (let n = 1; n <= repeats; n++) for (let k = 0; k < o.arms.length; k++) for (const task of mb.tasks) planned.push({ task, arm: o.arms[(n - 1 + k) % o.arms.length]!, n });
+  o.view.plan(planned, `mihenk ${id}  merge batch ${mb.name} (${mb.tasks.length} tasks)  ${o.arms.join(', ')}  models ${o.settingName}  merge rules ${MERGE_RULES}`);
+  const out: MergeBatchRecord[] = [];
+  try {
+    for (let n = 1; n <= repeats && !o.signal.aborted; n++) {
+      for (let k = 0; k < o.arms.length && !o.signal.aborted; k++) {
+        const arm = o.arms[(n - 1 + k) % o.arms.length]!;
+        out.push(await runOneMergeBatch(o, o.adapters.get(arm)!, mb, n, budget, dir));
+      }
+    }
+  } finally {
+    await removeRunParent();
+  }
+  meta.status = o.signal.aborted ? 'interrupted' : 'finished';
+  meta.endedAt = new Date().toISOString();
+  await writeRunMeta(dir, meta);
+  o.view.end();
+  return { dir, meta, records: out };
+}
+
+/** The world as an arm sees it. */
+function worldFor(world: World): MergeWorld {
+  return {
+    remoteDir: world.remoteDir,
+    ghBin: world.binDir,
+    stateDir: world.stateDir,
+    program: world.program,
+    branchOf: batchBranch,
+    prs: async (m: PrMatch) => prsFor((await readWorld(world)).prs, m),
+  };
+}
+
+/** The task's PRs as an arm that named none of its own way would deliver them: from the branch it was given, or titled as the issue. */
+function defaultMatch(task: LoadedTask): PrMatch {
+  return { heads: [batchBranch(task.spec.id)], title: task.spec.title };
+}
+
+/**
+ * Give a clone the world as its origin. Every workspace of one fixture has the
+ * same base commit (its sha depends on the tree alone), so a fanout session's
+ * own clone needs only its remote moved.
+ */
+async function pointAtWorld(ws: Workspace, world: World): Promise<void> {
+  const set = await gitTry(ws.repoDir, ['remote', 'set-url', 'origin', world.remoteDir]);
+  const fetched = set.code === 0 ? await gitTry(ws.repoDir, ['fetch', '-q', 'origin']) : set;
+  if (fetched.code !== 0) throw new InfraError(`the clone could not reach the world's remote: ${fetched.stderr.trim()}`);
+  if (ws.baseSha !== world.baseSha) throw new InfraError(`the clone's base ${ws.baseSha} is not the world's ${world.baseSha}`);
+}
+
+/** One arm's hand-over of the merge batch, the grading of the final main, and its records. */
+export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapter, mb: MergeBatch, n: number, budget: { minutes: number; usd?: number }, runDir: string): Promise<MergeBatchRecord> {
+  const arm = adapter.arm;
+  const dir = mergeBatchDir(runDir, mb.name, arm, n);
+  await mkdir(dir, { recursive: true });
+  const startedAt = new Date();
+  const tasks = mb.tasks.map((id) => ctx.repo.tasks.get(id)!);
+  const fixture = tasks[0]!.fixture;
+  // Lonca and the one-session arm work in one clone; the fanout reference gives each session its own clone of the same remote
+  const oneClone = !adapter.reference;
+  const toolDir = await privateDir('mergetool');
+  const wss: Workspace[] = [];
+  let world: World | null = null;
+  let infra: string | null = null;
+  for (const t of tasks) ctx.view.start({ task: t.spec.id, arm, n });
+  try {
+    for (let i = 0; i < (oneClone ? 1 : tasks.length); i++) {
+      const ws = await prepareWorkspace(fixture, ctx.signal);
+      wss.push(ws);
+      // inside the remote's folder: every arm may read the remote, so its sessions can run the world's gh under any sandbox
+      if (!world) world = await createWorld({ remoteDir: ws.remoteDir, dir: path.join(ws.remoteDir, 'mihenk-world'), repo: mb.name });
+      else await pointAtWorld(ws, world);
+    }
+  } catch (e) {
+    // a merge batch is handed over whole or not at all
+    infra = `the workspace could not be prepared: ${(e as Error).message}${e instanceof InfraError && e.log ? `\n${e.log.slice(-2000)}` : ''}`;
+  }
+  const port = fixture.spec.run ? await freePort(new Set()) : undefined;
+  const taskInputs: BatchTaskInput[] = [];
+  for (const [i, t] of tasks.entries()) {
+    const ws = wss[oneClone ? 0 : i];
+    if (!ws || !world) break;
+    const attemptDir = oneClone ? path.join(ws.attemptDir, t.spec.id) : ws.attemptDir;
+    await mkdir(attemptDir, { recursive: true });
+    taskInputs.push({
+      attemptDir,
+      repoDir: ws.repoDir,
+      remoteDir: world.remoteDir,
+      baseSha: ws.baseSha,
+      // the world's sentence at the top of every issue, for every arm (docs/merge-batch.md, "The world")
+      issue: { key: t.spec.id, title: t.spec.title, markdown: worldIssue(t.issue) },
+      fixture: t.fixture.spec,
+      models: ctx.setting,
+      budget: t.spec.budget,
+      ...(port !== undefined ? { port } : {}),
+      replies: repliesFor(t.spec),
+    });
+  }
+  const ac = new AbortController();
+  const input: BatchInput | null = world
+    ? {
+        name: mb.name,
+        root: oneClone ? wss[0]!.root : toolDir,
+        batchDir: toolDir,
+        tasks: taskInputs,
+        models: ctx.setting,
+        budget,
+        isolation: {
+          denyRead: [
+            { label: 'tasks', path: ctx.repo.root },
+            { label: 'cache', path: cacheRoot() },
+            { label: 'runs', path: ctx.runsDir },
+            { label: 'other attempts', path: runParent() },
+          ],
+        },
+        world: worldFor(world),
+        signal: ac.signal,
+        onProgress: (task, ev) => {
+          for (const id of task ? [task] : mb.tasks) ctx.view.progress({ task: id, arm, n }, ev);
+        },
+      }
+    : null;
+  if (!infra && input && adapter.preflight) {
+    const pre = await adapter.preflight(input).catch((e: unknown) => `the preflight itself failed: ${(e as Error).message}`);
+    if (pre) infra = `preflight: ${pre}`;
+  }
+
+  let result: BatchResult | null = null;
+  let hardStopped = false;
+  let threw: { message: string; details?: Record<string, unknown> } | null = null;
+  let calledAt = Date.now();
+  if (!infra && input && world) {
+    const onRunAbort = () => ac.abort();
+    ctx.signal.addEventListener('abort', onRunAbort, { once: true });
+    const hard = setTimeout(() => {
+      hardStopped = true;
+      ac.abort();
+    }, budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
+    // the rule is applied for the moves no hook and no call followed, while the arm works
+    const stopEvaluating = keepEvaluating(world, ctx.reevaluateMs);
+    calledAt = Date.now();
+    try {
+      result = await adapter.runBatch(input);
+    } catch (e) {
+      const d = (e as { details?: unknown }).details;
+      threw = { message: (e as Error).message, ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}) };
+    } finally {
+      clearTimeout(hard);
+      ctx.signal.removeEventListener('abort', onRunAbort);
+      await stopEvaluating();
+    }
+    // once more after the arm stopped: main as it stands is the world's last word
+    await evaluateWorld(world);
+  }
+  const stoppedByRun = ctx.signal.aborted;
+  const t0 = result?.t0 ?? calledAt;
+
+  // what the world holds, kept with the record
+  const state: WorldState = world ? await readWorld(world) : { remote: '', repo: '', prs: [], world: { base: 'main', baseSha: '', since: '' } };
+  const refused = world ? await refusedPushes(world) : [];
+  const foreign = world && !infra ? await foreignOnMain(world, state) : [];
+  const mainSha = world ? (await gitTry(world.remoteDir, ['rev-parse', 'refs/heads/main'])).stdout.trim() || null : null;
+  if (world) {
+    await mkdir(path.join(dir, 'world'), { recursive: true });
+    for (const f of ['gh.json', 'gh-calls.jsonl', 'refused-pushes.log', 'evaluate-errors.log']) {
+      if (exists(path.join(world.stateDir, f))) await cp(path.join(world.stateDir, f), path.join(dir, 'world', f));
+    }
+  }
+  if (await isDir(path.join(toolDir, 'transcripts'))) await cp(path.join(toolDir, 'transcripts'), path.join(dir, 'transcripts'), { recursive: true });
+
+  // the leak scan, per task: its pull requests' diffs, its own transcripts, and the transcripts that belong to the whole batch
+  const own = [toolDir, ...wss.map((w) => w.root)];
+  const perTaskIn = new Map<string, { result: BatchTaskResult | undefined; prs: WorldPr[]; pr: WorldPr | null; hits: string[] }>();
+  const mainDiff = world && foreign.length ? (await gitTry(world.remoteDir, ['diff', '--binary', world.baseSha, 'refs/heads/main'])).stdout : '';
+  for (const [i, t] of tasks.entries()) {
+    const id = t.spec.id;
+    const tdir = path.join(dir, 'tasks', id);
+    await mkdir(path.join(tdir, 'transcripts'), { recursive: true });
+    const ti = taskInputs[i];
+    if (ti && (await isDir(path.join(ti.attemptDir, 'transcripts')))) await cp(path.join(ti.attemptDir, 'transcripts'), path.join(tdir, 'transcripts'), { recursive: true });
+    const r = result?.tasks[id];
+    const prs = prsFor(state.prs, r?.prMatch ?? defaultMatch(t));
+    const pr = deliveredPr(prs);
+    let diff = '';
+    if (world) for (const p of prs) diff += (await gitTry(world.remoteDir, ['diff', '--binary', world.baseSha, `refs/heads/${p.head}`])).stdout;
+    // a commit that reached main past the world carries nobody's pull request: it is every task's
+    diff += mainDiff;
+    await writeFile(path.join(tdir, 'diff.patch'), diff);
+    const scan = { own, extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()], upstream: await upstreamSpecFor(t), cwd: ti?.repoDir ?? toolDir, stubbed: [] as string[] };
+    const hits = result || threw ? await findCanary(ctx.repo.canary, diff, path.join(tdir, 'transcripts'), scan) : [];
+    if (await isDir(path.join(dir, 'transcripts'))) {
+      const seen = new Set(hits);
+      for (const h of await findCanary(ctx.repo.canary, '', path.join(dir, 'transcripts'), scan)) if (!seen.has(h)) hits.push(`shared ${h}`);
+    }
+    perTaskIn.set(id, { result: r, prs, pr, hits });
+  }
+
+  // the final main, graded once per task with that task's hidden tests: no two tasks' hidden files meet
+  const toGrade = tasks.filter((t) => {
+    const x = perTaskIn.get(t.spec.id)!;
+    return world && !infra && !threw && !x.hits.length && x.pr?.state === 'MERGED';
+  });
+  // main green needs one grading even when no task merged
+  const greenOnly = world && !infra && !threw && !toGrade.length && mainSha && mainSha !== world.baseSha ? [tasks[0]!] : [];
+  for (const t of toGrade) ctx.view.progress({ task: t.spec.id, arm, n }, { stage: 'grade' });
+  const grades = world ? await gradeDeferred([...toGrade, ...greenOnly].map((t) => ({ task: t, sourceDir: world!.remoteDir, branch: 'main', baseSha: world!.baseSha, noEvidence: true }))) : [];
+  const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
+  for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
+  const anyGrade = grades.find((g) => !g.graderError && !g.setupError);
+  // the untouched base passes its own tests (validate's rule): a main nothing reached is green
+  const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : world && !infra && !threw && mainSha === world.baseSha ? true : null;
+
+  const perTask: MergeTaskRecord[] = [];
+  for (const t of tasks) {
+    const id = t.spec.id;
+    const x = perTaskIn.get(id)!;
+    const r = x.result;
+    const g = gradeOf.get(id);
+    const res = r && hardStopped && r.claim !== 'done' ? { ...r, claim: 'timeout' as const } : r;
+    const d = decideMergeOutcome({
+      ...(infra ? { prepError: infra } : {}),
+      ...(threw ? { adapterThrew: threw.message } : !infra && !r ? { adapterThrew: `the adapter returned no result for ${id}` } : r?.infra ? { adapterThrew: r.infra } : {}),
+      canaryHits: x.hits,
+      ...(res ? { claim: res.claim } : {}),
+      ...(res?.error ? { error: res.error } : {}),
+      pr: x.pr,
+      ...(g ? { grade: { ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}), hiddenPassed: g.hiddenPassed } } : {}),
+    });
+    const pr = x.pr;
+    const rec: MergeTaskRecord = {
+      schema: 1,
+      mergeRules: MERGE_RULES,
+      task: id,
+      taskHash: t.hash,
+      arm,
+      repeat: n,
+      outcome: stoppedByRun && !result ? null : d.outcome,
+      reason: stoppedByRun && !result ? 'the run was interrupted' : d.reason,
+      claim: res?.claim ?? null,
+      claimedDone: !!res?.claimedDone,
+      pr: pr
+        ? {
+            number: pr.number,
+            head: pr.head,
+            state: pr.state,
+            mergeable: pr.mergeable ?? null,
+            mergedAt: pr.mergedAt ?? null,
+            mergeCommit: pr.mergeCommit ?? null,
+            conflicting: (pr.history ?? []).some((h) => h.event === 'conflicting'),
+          }
+        : null,
+      prs: x.prs.map((p) => p.number),
+      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0) : null,
+      settledMs: r?.settledMs ?? null,
+      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError ? { graderError: g.graderError } : {}) } : null,
+      ...(res?.question ? { question: res.question } : {}),
+      ...(res?.error ? { error: res.error } : {}),
+      replies: r?.replies?.length ?? 0,
+      personOnly: !!r?.personOnly && d.outcome === 'asked',
+      costUsd: r ? costOf(r.usage, ctx.prices, oneHourWrites(r.details)) : null,
+      canaryHits: x.hits,
+    };
+    await writeJsonAtomic(path.join(dir, 'tasks', id, 'task.json'), { ...rec, ...(r?.details ? { details: r.details } : {}) });
+    perTask.push(rec);
+    // the live view shows the task as any attempt; its record is the merge batch's
+    ctx.view.finish({ task: id, arm, n }, { ...rec, n, status: rec.outcome ? 'finished' : 'aborted', wallMs: rec.settledMs ?? Date.now() - startedAt.getTime() } as never);
+  }
+
+  for (const ws of wss) await ws.cleanup().catch(() => undefined);
+  await rm(toolDir, { recursive: true, force: true }).catch(() => undefined);
+
+  const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
+  const endedMs = result?.endedMs ?? Date.now() - calledAt;
+  const sum = summariseMerge({ perTask, state, t0, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
+  const endedBy: MergeBatchRecord['endedBy'] = infra || threw ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
+  const rec: MergeBatchRecord = {
+    schema: 1,
+    mergeRules: MERGE_RULES,
+    protocol: PROTOCOL,
+    mergeBatch: mb.name,
+    arm,
+    repeat: n,
+    tasks: mb.tasks,
+    reference: adapter.reference ?? null,
+    headline: !adapter.reference && MERGE_HEADLINE_ARMS.includes(arm),
+    status: stoppedByRun ? 'aborted' : 'finished',
+    startedAt: startedAt.toISOString(),
+    endedAt: new Date().toISOString(),
+    endedBy,
+    ...(infra || threw ? { infra: infra ?? `adapter failed: ${threw!.message}` } : {}),
+    budget,
+    perTask,
+    ...sum,
+    refusedPushes: refused.length,
+    foreignOnMain: foreign,
+    mainSha,
+    toolVersion: result?.toolVersion ?? null,
+    ...(result ? { details: { ...result.details, ...(result.sharedReplies?.length ? { sharedReplies: result.sharedReplies } : {}) } } : threw?.details ? { details: threw.details } : {}),
+  };
+  await writeJsonAtomic(path.join(dir, 'merge-batch.json'), rec);
+  return rec;
+}

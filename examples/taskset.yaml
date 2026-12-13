@@ -3,6 +3,19 @@ canary: "MIHENK-CANARY-EXAMPLE-3f1c9a52"
 tasks:
   - ex-bulk-discount
   - ex-trap-currency
+  - ex-merge-max-quantity
+  - ex-merge-quantity-message
+  - ex-merge-quantity-picker
+# A merge batch for `mihenk merge-batch --merge-batch <name>` (docs/merge-batch.md):
+# three issues of one repository. The first two change neighbouring lines, so
+# their pull requests collide; the third needs the first's export.
+merge_batches:
+  tiny-merge:
+    fixture: tiny-shop
+    base: repo
+    tasks: [ex-merge-max-quantity, ex-merge-quantity-message, ex-merge-quantity-picker]
+    conflicts: [[ex-merge-max-quantity, ex-merge-quantity-message]]
+    needs: { ex-merge-quantity-picker: [ex-merge-max-quantity] }
 # Named batches for `mihenk batch --batch <name>` (docs/batch.md): ordered
 # task ids of this set, traps excluded. The examples hold one ordinary task,
 # so none is named here; a real set names its own, for example
