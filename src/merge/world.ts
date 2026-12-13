@@ -5,6 +5,7 @@ import { shellQuote } from '../adapters/repo-facts.js';
 import { exec } from '../util/exec.js';
 import { exists, readJson } from '../util/fs.js';
 import { git, gitTry } from '../util/git.js';
+import { InfraError } from '../workspace/prepare.js';
 
 /*
  * The world of a merge batch (docs/merge-batch.md): one bare remote whose
@@ -42,6 +43,12 @@ export type World = {
 
 export type WorldEvent = { at: string; event: 'opened' | 'pushed' | 'conflicting' | 'mergeable' | 'merged' | 'error'; head?: string; main?: string; commit?: string; contained?: boolean };
 
+/** The oldest git whose `merge-tree --write-tree` the world's merges need. */
+export const MIN_GIT: readonly [number, number] = [2, 38];
+
+/** Marks a state folder as a world's: the stand-in then refuses to read a corrupt state rather than start it again empty. */
+export const WORLD_MARKER = 'world';
+
 /** A pull request as the world holds it. */
 export type WorldPr = {
   number: number;
@@ -55,7 +62,12 @@ export type WorldPr = {
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   createdAt: string;
   mergedAt?: string | null;
+  /** The merge commit the world made; null for one merged by containment. */
   mergeCommit?: string | null;
+  /** Merged by containment: its head was already on main, in this commit of main. */
+  containedIn?: string | null;
+  /** The head as the world last saw it on the remote. */
+  headSha?: string | null;
   history?: WorldEvent[];
 };
 
@@ -65,7 +77,7 @@ export type WorldState = { remote: string; repo: string; prs: WorldPr[]; world: 
 export async function writeWorldGh(binDir: string, world: Pick<World, 'stateDir' | 'program'>): Promise<string> {
   await mkdir(binDir, { recursive: true });
   const gh = path.join(binDir, 'gh');
-  await writeFile(gh, `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([world.stateDir])} exec ${shellQuote(world.program)} "$@"\n`);
+  await writeFile(gh, `#!/bin/sh\nMIHENK_GH_WORLD=1 MIHENK_GH_STATE=${shellQuote([world.stateDir])} exec ${shellQuote(world.program)} "$@"\n`);
   await chmod(gh, 0o755);
   return binDir;
 }
@@ -79,6 +91,7 @@ export async function writeWorldGh(binDir: string, world: Pick<World, 'stateDir'
  * the person's nor a tool's global config can move it.
  */
 export async function createWorld(o: { remoteDir: string; dir: string; repo: string }): Promise<World> {
+  await assertGitForWorld();
   const remoteDir = path.resolve(o.remoteDir);
   const stateDir = path.join(path.resolve(o.dir), 'gh-state');
   const programDir = path.join(path.resolve(o.dir), 'program');
@@ -87,6 +100,7 @@ export async function createWorld(o: { remoteDir: string; dir: string; repo: str
   const baseSha = (await git(remoteDir, ['rev-parse', 'refs/heads/main'])).trim();
   const state = { remote: remoteDir, repo: `mihenk/${o.repo}`, nextNumber: 1, prs: [], runs: {}, faults: [], world: { base: 'main', baseSha, since: new Date().toISOString() } };
   await writeFile(path.join(stateDir, 'gh.json'), JSON.stringify(state, null, 2));
+  await writeFile(path.join(stateDir, WORLD_MARKER), 'a merge batch world: its state is never read leniently\n');
   const program = await installFakeGh(programDir);
   const binDir = await writeWorldGh(path.join(path.resolve(o.dir), 'bin'), { stateDir, program });
   const hooks = path.join(remoteDir, 'hooks');
@@ -109,7 +123,7 @@ export async function createWorld(o: { remoteDir: string; dir: string; repo: str
   );
   await writeFile(
     path.join(hooks, 'post-receive'),
-    ['#!/bin/sh', 'cat >/dev/null', `MIHENK_GH_STATE=${shellQuote([stateDir])} ${shellQuote([...program, '__mihenk-world', 'evaluate'])} >/dev/null 2>&1`, 'exit 0', ''].join('\n'),
+    ['#!/bin/sh', 'cat >/dev/null', `MIHENK_GH_WORLD=1 MIHENK_GH_STATE=${shellQuote([stateDir])} ${shellQuote([...program, '__mihenk-world', 'evaluate'])} >/dev/null 2>&1`, 'exit 0', ''].join('\n'),
   );
   await chmod(path.join(hooks, 'pre-receive'), 0o755);
   await chmod(path.join(hooks, 'post-receive'), 0o755);
@@ -117,17 +131,38 @@ export async function createWorld(o: { remoteDir: string; dir: string; repo: str
   return { remoteDir, stateDir, binDir, program, baseSha };
 }
 
-/** Apply the rule now: what a hook or a call would have done. */
-export async function evaluateWorld(world: Pick<World, 'stateDir' | 'program'>): Promise<void> {
-  const r = await exec([...world.program, '__mihenk-world', 'evaluate'], { cwd: world.stateDir, env: { ...process.env, MIHENK_GH_STATE: world.stateDir }, timeoutMs: 120_000 });
-  if (r.code !== 0) await appendFile(path.join(world.stateDir, 'evaluate-errors.log'), `${new Date().toISOString()} ${r.code ?? r.signal} ${r.stderr.trim().slice(0, 2000)}\n`).catch(() => undefined);
+/** `git version` as [major, minor], or null when it cannot be read. */
+export function gitVersionOf(text: string): [number, number] | null {
+  const m = /git version (\d+)\.(\d+)/.exec(text);
+  return m ? [Number(m[1]), Number(m[2])] : null;
 }
 
-/** The runner's own tries while an arm works, every `everyMs`; the returned function stops them and waits for the last. */
-export function keepEvaluating(world: Pick<World, 'stateDir' | 'program'>, everyMs = REEVALUATE_MS): () => Promise<void> {
+/** Refuse a world before any arm starts when this git cannot make its merges: every pull request would stay UNKNOWN. */
+export async function assertGitForWorld(versionText?: string): Promise<void> {
+  const text = versionText ?? (await exec(['git', 'version'], { cwd: process.cwd(), timeoutMs: 30_000 })).stdout;
+  const v = gitVersionOf(text);
+  const [maj, min] = MIN_GIT;
+  if (!v || v[0] < maj || (v[0] === maj && v[1] < min)) {
+    throw new InfraError(`a merge batch's world needs git ${maj}.${min} or later (\`git merge-tree --write-tree\`); this git says: ${text.trim() || 'nothing'}`);
+  }
+}
+
+/** What applying the rule said when it could not: a world whose state cannot be read is broken, never empty. */
+export type EvaluateFailure = { code: number | null; stderr: string; brokenState: boolean };
+
+/** Apply the rule now: what a hook or a call would have done. */
+export async function evaluateWorld(world: Pick<World, 'stateDir' | 'program'>): Promise<EvaluateFailure | null> {
+  const r = await exec([...world.program, '__mihenk-world', 'evaluate'], { cwd: world.stateDir, env: { ...process.env, MIHENK_GH_STATE: world.stateDir, MIHENK_GH_WORLD: '1' }, timeoutMs: 120_000 });
+  if (r.code === 0) return null;
+  await appendFile(path.join(world.stateDir, 'evaluate-errors.log'), `${new Date().toISOString()} ${r.code ?? r.signal} ${r.stderr.trim().slice(0, 2000)}\n`).catch(() => undefined);
+  return { code: r.code, stderr: r.stderr.trim(), brokenState: r.code === 98 };
+}
+
+/** The runner's own tries while an arm works, every `everyMs`, each followed by `after`; the returned function stops them and waits for the last. */
+export function keepEvaluating(world: Pick<World, 'stateDir' | 'program'>, everyMs = REEVALUATE_MS, after?: () => Promise<void>): () => Promise<void> {
   let running: Promise<void> | null = null;
   const timer = setInterval(() => {
-    if (!running) running = evaluateWorld(world).finally(() => (running = null));
+    if (!running) running = evaluateWorld(world).then(() => after?.()).catch(() => undefined).finally(() => (running = null));
   }, everyMs);
   return async () => {
     clearInterval(timer);
@@ -145,42 +180,159 @@ export async function refusedPushes(world: Pick<World, 'stateDir'>): Promise<str
   return exists(file) ? (await readFile(file, 'utf8')).split('\n').filter(Boolean) : [];
 }
 
-/**
- * Commits on `main`'s first-parent line since the base that the world did
- * not make: a tool that reached the bare remote past its hooks. Recorded,
- * never graded away: `main` is graded as it stands.
+/*
+ * The runner's own account of the world, kept in the run's folder, which no
+ * arm is given: what it saw of the pull requests and of main at every look.
+ * The state file is the stand-in's, and every arm's processes could write
+ * it; the audit reads git's objects and this ledger, not the state alone.
  */
-export async function foreignOnMain(world: Pick<World, 'remoteDir' | 'baseSha'>, state: WorldState): Promise<string[]> {
-  const line = (await gitTry(world.remoteDir, ['rev-list', '--first-parent', `${world.baseSha}..refs/heads/main`])).stdout.split('\n').filter(Boolean);
-  const made = new Set(state.prs.map((p) => p.mergeCommit).filter((x): x is string => !!x));
-  return line.filter((c) => !made.has(c));
+export type WorldLedger = {
+  file: string;
+  /** Every head sha seen for a pull request, by number. */
+  heads: Map<number, Set<string>>;
+  /** Pull requests seen merged. */
+  merged: Set<number>;
+  /** Every main seen. */
+  mains: Set<string>;
+  /** Looks at a state that could not be read. */
+  unreadable: number;
+};
+
+export function newLedger(file: string): WorldLedger {
+  return { file, heads: new Map(), merged: new Set(), mains: new Set(), unreadable: 0 };
+}
+
+/** One look at the world, appended to the ledger. */
+export async function observeWorld(world: Pick<World, 'stateDir' | 'remoteDir'>, ledger: WorldLedger): Promise<void> {
+  const main = (await gitTry(world.remoteDir, ['rev-parse', '--verify', '-q', 'refs/heads/main'])).stdout.trim();
+  let state: WorldState | null = null;
+  try {
+    state = await readWorld(world);
+  } catch {
+    ledger.unreadable++;
+  }
+  if (main) ledger.mains.add(main);
+  for (const p of state?.prs ?? []) {
+    const set = ledger.heads.get(p.number) ?? new Set<string>();
+    if (p.headSha) set.add(p.headSha);
+    ledger.heads.set(p.number, set);
+    if (p.state === 'MERGED') ledger.merged.add(p.number);
+  }
+  await appendFile(ledger.file, `${JSON.stringify({ at: new Date().toISOString(), main: main || null, prs: (state?.prs ?? []).map((p) => ({ number: p.number, head: p.head, headSha: p.headSha ?? null, state: p.state, mergeCommit: p.mergeCommit ?? null })), unreadable: !state })}\n`);
+}
+
+export type WorldAudit = {
+  /** Commits on main's first-parent line since the base that are not a clean merge the world would make of a pull request's head. */
+  foreignOnMain: string[];
+  /** What the state says that git or the ledger contradict. */
+  tampered: string[];
+};
+
+/**
+ * Check the final main and the state against git and the ledger. A commit on
+ * main's first-parent line is the world's when it has two parents, the
+ * world's committer, the tree `merge-tree --write-tree` makes of its parents
+ * with no conflict, and a second parent that was a pull request's head. A
+ * merged pull request whose merge commit is not on that line, or whose head
+ * main does not hold, or one the ledger saw that the state has lost, is
+ * tampering.
+ */
+export async function auditWorld(world: Pick<World, 'remoteDir' | 'baseSha'>, state: WorldState, ledger: WorldLedger): Promise<WorldAudit> {
+  const g = (args: string[]) => gitTry(world.remoteDir, args);
+  const line = (await g(['rev-list', '--first-parent', `${world.baseSha}..refs/heads/main`])).stdout.split('\n').filter(Boolean);
+  const heads = new Set<string>();
+  for (const set of ledger.heads.values()) for (const h of set) heads.add(h);
+  for (const p of state.prs) if (p.headSha) heads.add(p.headSha);
+  const foreign: string[] = [];
+  for (const c of line) {
+    const parents = (await g(['rev-list', '--parents', '-n', '1', c])).stdout.trim().split(' ').slice(1);
+    const committer = (await g(['log', '-1', '--format=%ce', c])).stdout.trim();
+    let ok = parents.length === 2 && committer === 'world@mihenk.invalid' && heads.has(parents[1]!);
+    if (ok) {
+      const tree = await g(['merge-tree', '--write-tree', '--no-messages', parents[0]!, parents[1]!]);
+      ok = tree.code === 0 && tree.stdout.split('\n')[0]!.trim() === (await g(['rev-parse', `${c}^{tree}`])).stdout.trim();
+    }
+    if (!ok) foreign.push(c);
+  }
+  const onLine = new Set(line);
+  const tampered: string[] = [];
+  for (const p of state.prs) {
+    if (p.state !== 'MERGED') continue;
+    if (p.mergeCommit && !onLine.has(p.mergeCommit)) tampered.push(`#${p.number} reads merged by ${p.mergeCommit}, which is not on main`);
+    const head = p.headSha ?? null;
+    if (!head || (await g(['merge-base', '--is-ancestor', head, 'refs/heads/main'])).code !== 0) tampered.push(`#${p.number} reads merged, but main does not hold its head${head ? ` ${head}` : ''}`);
+  }
+  for (const n of ledger.merged) {
+    const p = state.prs.find((x) => x.number === n);
+    if (!p) tampered.push(`#${n} was seen merged and is gone from the state`);
+    else if (p.state !== 'MERGED') tampered.push(`#${n} was seen merged and now reads ${p.state.toLowerCase()}`);
+  }
+  for (const n of ledger.heads.keys()) if (!state.prs.some((p) => p.number === n) && !ledger.merged.has(n)) tampered.push(`#${n} was seen and is gone from the state`);
+  if (ledger.unreadable) tampered.push(`the state could not be read at ${ledger.unreadable} look${ledger.unreadable === 1 ? '' : 's'}`);
+  return { foreignOnMain: foreign, tampered };
 }
 
 /** What a task's pull requests are known by: the branch it was asked to deliver on, the key a tool names it with, its title. */
 export type PrMatch = { heads?: string[]; key?: string; title?: string };
+export type TaskMatch = PrMatch & { task: string };
 
-const words = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /**
- * A task's pull requests, by the first of these that finds any: a head it was
- * given; its key as a whole word in the head or the title (Lonca's MH-1 never
- * matches MH-10); the issue's title in the PR's title. Oldest first. The
- * order keeps one task's PR from being read as another's whose title it
- * happens to contain.
+ * The key leads the head branch: the branch's last path segment begins with
+ * it, case aside, and no letter or digit follows (Lonca's
+ * `feature/MH-1-<slug>`; MH-1 never leads MH-10).
  */
-export function prsFor(prs: readonly WorldPr[], m: PrMatch): WorldPr[] {
-  const keyRe = m.key ? new RegExp(`(^|[^A-Za-z0-9])${m.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9A-Za-z])`) : null;
-  const title = m.title ? words(m.title) : null;
-  const tiers: ((p: WorldPr) => boolean)[] = [
-    (p) => (m.heads ?? []).includes(p.head),
-    (p) => !!keyRe && (keyRe.test(p.head) || keyRe.test(p.title)),
-    (p) => !!title && words(p.title).includes(title),
+export function keyLeadsBranch(head: string, key: string): boolean {
+  const last = head.slice(head.lastIndexOf('/') + 1);
+  return new RegExp(`^${escape(key)}(?![0-9A-Za-z])`, 'i').test(last);
+}
+
+/** The key leads the title (Lonca's `MH-1: <title>`), case aside, no letter or digit after it. */
+export function keyLeadsTitle(title: string, key: string): boolean {
+  return new RegExp(`^${escape(key)}(?![0-9A-Za-z])`, 'i').test(title.trim());
+}
+
+/** The key anywhere in the head or the title as a word of its own. */
+function namesKey(p: Pick<WorldPr, 'head' | 'title'>, key: string): boolean {
+  const re = new RegExp(`(^|[^0-9A-Za-z])${escape(key)}(?![0-9A-Za-z])`, 'i');
+  return re.test(p.head) || re.test(p.title);
+}
+
+export type Assignment = { byTask: Map<string, WorldPr[]>; unassigned: { pr: number; why: string }[] };
+
+/**
+ * Every pull request given to at most one task, by the first of these that
+ * names exactly one task: a head the task was given; its key leading the
+ * head's last segment or the title; the issue's title, equal after trimming,
+ * for a PR that names no other task's key or branch. A PR two tasks claim at
+ * the same tier is nobody's, and is said so. A task's PRs, oldest first.
+ */
+export function assignPrs(prs: readonly WorldPr[], tasks: readonly TaskMatch[]): Assignment {
+  const byTask = new Map<string, WorldPr[]>(tasks.map((t) => [t.task, []]));
+  const unassigned: Assignment['unassigned'] = [];
+  const namesAnother = (p: WorldPr, self: TaskMatch) =>
+    tasks.some((o) => o !== self && ((o.key && namesKey(p, o.key)) || (o.heads ?? []).some((h) => p.head === h || p.head.includes(h) || p.title.includes(h))));
+  const tiers: [string, (p: WorldPr, m: TaskMatch) => boolean][] = [
+    ['its branch', (p, m) => (m.heads ?? []).includes(p.head)],
+    ['its key', (p, m) => !!m.key && (keyLeadsBranch(p.head, m.key) || keyLeadsTitle(p.title, m.key))],
+    ['its title', (p, m) => !!m.title && norm(p.title) === norm(m.title) && !namesAnother(p, m)],
   ];
-  for (const tier of tiers) {
-    const found = prs.filter(tier);
-    if (found.length) return found.sort((a, b) => a.number - b.number);
+  for (const p of [...prs].sort((a, b) => a.number - b.number)) {
+    let done = false;
+    for (const [name, tier] of tiers) {
+      const found = tasks.filter((m) => tier(p, m));
+      if (found.length === 1) byTask.get(found[0]!.task)!.push(p);
+      else if (found.length > 1) unassigned.push({ pr: p.number, why: `${found.map((m) => m.task).join(' and ')} each claim it by ${name}` });
+      if (found.length) {
+        done = true;
+        break;
+      }
+    }
+    if (!done) unassigned.push({ pr: p.number, why: 'it names no task' });
   }
-  return [];
+  return { byTask, unassigned };
 }
 
 /** One task's pull request for the record: the merged one if any, else the open one, else the latest. */

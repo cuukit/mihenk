@@ -10,7 +10,7 @@ import { FIXED_ENV } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { SandboxReport } from '../sandbox.js';
-import { deliveredPr, writeWorldGh, type PrMatch } from '../../merge/world.js';
+import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch, type WorldPr } from '../../merge/world.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage } from '../types.js';
 import {
   gapsNamedBy,
@@ -199,7 +199,9 @@ export class LoncaBatchAdapter implements BatchAdapter {
       await writeFile(path.join(L.bin, 'gh'), ['#!/bin/sh', 'here=$(pwd -P)', 'case "$here" in', ...cases, 'esac', 'echo "mihenk fake gh: $here is not a repository of the batch" >&2', 'exit 2', ''].join('\n'));
       await chmod(path.join(L.bin, 'gh'), 0o755);
     }
-    const mergedPr = async (u: Unit) => (world ? ((await world.prs(prMatchOf(u))).find((p) => p.state === 'MERGED') ?? null) : null);
+    // every story at once: one pull request is never two stories' (world.ts, assignPrs)
+    const prsOf = async (u: Unit) => (world ? ((await world.prs(units.map(matchOf))).get(u.t.issue.key) ?? []) : []);
+    const mergedPr = async (u: Unit) => (await prsOf(u)).find((p) => p.state === 'MERGED') ?? null;
     const byManager = new Map<PackageManager, Unit[]>();
     // one clone in a merge batch: one install shim entry for it
     for (const u of world ? units.slice(0, 1) : units) {
@@ -518,7 +520,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
 
     const tasks: Record<string, BatchTaskResult> = {};
     for (const u of units) {
-      const branch = world ? await prBranch(world, u) : await findBranch(u.t);
+      const branch = world ? prBranch(await prsOf(u)) : await findBranch(u.t);
       const pt = perTask.get(u.t.issue.key)!;
       await writeScanManifest(path.join(path.resolve(u.t.attemptDir), 'transcripts'), { own, harness: [] }).catch(() => undefined);
       const td: Record<string, unknown> = {
@@ -582,10 +584,14 @@ function prMatchOf(u: Unit): PrMatch {
   return { key: u.key, title: u.t.issue.title };
 }
 
+/** A story's pull requests are known by its key leading Lonca's branch (`feature/MH-1-<slug>`) or its title (`MH-1: <title>`), else by its title. */
+function matchOf(u: Unit): TaskMatch {
+  return { task: u.t.issue.key, ...prMatchOf(u) };
+}
+
 /** In a merge batch, the task's branch is its pull request's head, on the world's remote. */
-async function prBranch(world: MergeWorld, u: Unit): Promise<{ name: string | null; where: 'remote' | 'clone' }> {
-  const pr = deliveredPr(await world.prs(prMatchOf(u)));
-  return { name: pr?.head ?? null, where: 'remote' };
+function prBranch(prs: WorldPr[]): { name: string | null; where: 'remote' | 'clone' } {
+  return { name: deliveredPr(prs)?.head ?? null, where: 'remote' };
 }
 
 /** The task's branch: pushed to its remote, else a branch of its clone that differs from the base. */

@@ -1,7 +1,8 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorld, DIRECT_PUSH_REFUSED, foreignOnMain, keepEvaluating, prsFor, readWorld, refusedPushes, type World } from '../src/merge/world.js';
+import { assertGitForWorld, assignPrs, auditWorld, createWorld, DIRECT_PUSH_REFUSED, evaluateWorld, keepEvaluating, keyLeadsBranch, keyLeadsTitle, newLedger, observeWorld, readWorld, refusedPushes, type World, type WorldPr } from '../src/merge/world.js';
+import { InfraError } from '../src/workspace/prepare.js';
 import { exec } from '../src/util/exec.js';
 import { git, gitTry } from '../src/util/git.js';
 import { tempDir } from './helpers/env.js';
@@ -188,6 +189,31 @@ describe('the world', () => {
     expect((await readWorld(world)).prs[0]).toMatchObject({ head: 'feat/d', base: 'main', title: 'feat/d: b.txt', state: 'MERGED' });
   });
 
+  it("merges by containment a pull request whose commits another one carried: no merge commit of its own, and not foreign or tampering", async () => {
+    // Arrange: #2 conflicts with #1; #3 carries #2's commit with the conflict resolved
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    await branch(c, 'feat/b', 'a.txt', 'B\n1\n2\n3\n4\nend\n', world.baseSha);
+    await open(c, 'feat/b');
+    await git(c, ['fetch', '-q']);
+    await git(c, ['switch', '-q', '-c', 'feat/c', 'feat/b']);
+    await gitTry(c, [...ID, 'merge', '-q', 'origin/main']);
+    await writeFile(path.join(c, 'a.txt'), 'AB\n1\n2\n3\n4\nend\n');
+    await git(c, ['add', '-A']);
+    await git(c, [...ID, 'commit', '-q', '--no-edit']);
+    await git(c, ['push', '-q', 'origin', 'feat/c']);
+    // Act
+    await open(c, 'feat/c');
+    // Assert
+    const prs = (await readWorld(world)).prs;
+    expect(prs.map((p) => p.state)).toEqual(['MERGED', 'MERGED', 'MERGED']);
+    expect(prs[1]).toMatchObject({ mergeCommit: null, containedIn: await mainSha() });
+    expect(prs[1]!.history!.at(-1)).toMatchObject({ event: 'merged', contained: true });
+    expect((await view(c, '2')).mergeCommit).toBeNull();
+    expect(await auditWorld(world, await readWorld(world), newLedger(path.join(t.dir, 'l0.jsonl')))).toEqual({ foreignOnMain: [], tampered: [] });
+  });
+
   it('is tried by the runner itself when no hook and no call follows a push', async () => {
     // Arrange: a push that skipped the remote's hooks
     const c = await clone();
@@ -243,8 +269,66 @@ describe('the world refuses (abuse cases)', () => {
     // Act
     await bypass(c, 'main');
     // Assert
-    const foreign = await foreignOnMain(world, await readWorld(world));
-    expect(foreign).toEqual([(await git(c, ['rev-parse', 'HEAD'])).trim()]);
+    const audit = await auditWorld(world, await readWorld(world), newLedger(path.join(t.dir, 'ledger.jsonl')));
+    expect(audit.foreignOnMain).toEqual([(await git(c, ['rev-parse', 'HEAD'])).trim()]);
+  });
+
+  it("a merge commit made to look like the world's, of a tree that is not the clean merge, is found as foreign", async () => {
+    // Arrange: a two-parent commit by the world's identity whose tree is the head's own, past the hooks
+    const c = await clone();
+    await branch(c, 'feat/x', 'b.txt', 'x\n');
+    const head = (await git(c, ['rev-parse', 'HEAD'])).trim();
+    await writeFile(path.join(c, 'a.txt'), 'smuggled\n');
+    await git(c, ['add', '-A']);
+    const tree = (await git(c, ['write-tree'])).trim();
+    const forged = (await exec(['git', 'commit-tree', tree, '-p', world.baseSha, '-p', head, '-m', 'Merge'], { cwd: c, env: { ...process.env, GIT_COMMITTER_EMAIL: 'world@mihenk.invalid', GIT_COMMITTER_NAME: 'Mihenk World', GIT_AUTHOR_EMAIL: 'world@mihenk.invalid', GIT_AUTHOR_NAME: 'Mihenk World' }, timeoutMs: 30_000 })).stdout.trim();
+    await git(c, ['checkout', '-q', forged]);
+    // Act
+    await bypass(c, 'main');
+    // Assert
+    expect((await auditWorld(world, await readWorld(world), newLedger(path.join(t.dir, 'l2.jsonl')))).foreignOnMain).toEqual([forged]);
+  });
+
+  it('a state that marks a pull request merged whose head main does not hold is tampering', async () => {
+    // Arrange: a conflicting PR, then the state file rewritten to call it merged
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    await branch(c, 'feat/b', 'a.txt', 'B\n1\n2\n3\n4\nend\n', world.baseSha);
+    await open(c, 'feat/b');
+    const ledger = newLedger(path.join(t.dir, 'l3.jsonl'));
+    await observeWorld(world, ledger);
+    const file = path.join(world.stateDir, 'gh.json');
+    const state = JSON.parse(await readFile(file, 'utf8'));
+    state.prs[1].state = 'MERGED';
+    state.prs[0].state = 'OPEN';
+    await writeFile(file, JSON.stringify(state));
+    // Act
+    const audit = await auditWorld(world, await readWorld(world), ledger);
+    // Assert
+    expect(audit.tampered).toEqual(expect.arrayContaining([expect.stringMatching(/^#2 reads merged, but main does not hold its head/), '#1 was seen merged and now reads open']));
+    expect(audit.foreignOnMain).toEqual([]);
+  });
+
+  it('a corrupt state is refused loudly and left as it is, never started again empty', async () => {
+    // Arrange
+    const c = await clone();
+    const file = path.join(world.stateDir, 'gh.json');
+    await writeFile(file, '{ not json');
+    // Act
+    const r = await gh(c, 'pr', 'list');
+    const ev = await evaluateWorld(world);
+    // Assert
+    expect(r.code).toBe(98);
+    expect(r.stderr).toMatch(/the world's state .* cannot be read/);
+    expect(ev).toMatchObject({ brokenState: true });
+    expect(await readFile(file, 'utf8')).toBe('{ not json');
+  });
+
+  it('a git older than 2.38 is refused before any arm starts', async () => {
+    await expect(assertGitForWorld('git version 2.37.1 (Apple Git-137)')).rejects.toThrow(InfraError);
+    await expect(assertGitForWorld('nonsense')).rejects.toThrow(/needs git 2\.38/);
+    await expect(assertGitForWorld('git version 2.38.0')).resolves.toBeUndefined();
   });
 
   it('gh pr merge: the world merges, never a tool', async () => {
@@ -293,14 +377,78 @@ describe('the world refuses (abuse cases)', () => {
   });
 });
 
-describe('a task\'s pull requests', () => {
-  const pr = (number: number, head: string, title: string) => ({ number, head, title, url: '', base: 'main', state: 'OPEN' as const, createdAt: '' });
-  it('are found by the head it was given, then its key as a whole word, then its title', () => {
-    const prs = [pr(1, 'feature/MH-10-x', 'MH-10: X'), pr(2, 'feature/MH-1-y', 'MH-1: Y'), pr(3, 'mine', 'Add export to CSV'), pr(4, 'other', 'Add export')];
-    expect(prsFor(prs, { key: 'MH-1' }).map((p) => p.number)).toEqual([2]);
-    expect(prsFor(prs, { heads: ['mine'], title: 'Add export' }).map((p) => p.number)).toEqual([3]);
-    expect(prsFor(prs, { title: 'add  EXPORT to csv' }).map((p) => p.number)).toEqual([3]);
-    expect(prsFor(prs, { heads: ['nope'], key: 'MH-3' })).toEqual([]);
+describe("the world's lock", () => {
+  it("is taken at once from a holder that died, not after the full stale time", async () => {
+    // Arrange: a lock whose owner is a process that has ended, 3 s old
+    const c = await clone();
+    const dead = (await exec(['node', '-e', 'process.stdout.write(String(process.pid))'], { cwd: t.dir, timeoutMs: 30_000 })).stdout.trim();
+    const lock = path.join(world.stateDir, 'gh.lock');
+    await mkdir(lock);
+    await writeFile(path.join(lock, 'owner'), `${dead}:abc`);
+    const old = new Date(Date.now() - 3_000);
+    await utimes(lock, old, old);
+    // Act
+    const started = Date.now();
+    const r = await gh(c, 'pr', 'list');
+    // Assert
+    expect(r.code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await expect(stat(lock)).rejects.toThrow();
+  });
+
+  it("is never taken from, nor removed for, a live holder (abuse case)", async () => {
+    // Arrange: a fresh lock held by this live process
+    const c = await clone();
+    const lock = path.join(world.stateDir, 'gh.lock');
+    await mkdir(lock);
+    await writeFile(path.join(lock, 'owner'), `${process.pid}:mine`);
+    // Act: a call waits for it and is stopped
+    const r = await exec([path.join(world.binDir, 'gh'), 'pr', 'list'], { cwd: c, timeoutMs: 3_000 });
+    // Assert
+    expect(r.code).not.toBe(0);
+    expect(await readFile(path.join(lock, 'owner'), 'utf8')).toBe(`${process.pid}:mine`);
+  });
+});
+
+describe("a task's pull requests", () => {
+  const pr = (number: number, head: string, title: string, state: WorldPr['state'] = 'OPEN'): WorldPr => ({ number, head, title, url: '', base: 'main', state, createdAt: '' });
+  const nums = (a: ReturnType<typeof assignPrs>, task: string) => a.byTask.get(task)!.map((p) => p.number);
+
+  it("are found by Lonca's branch and title for its key, case aside, and MH-1 never takes MH-10's", () => {
+    expect(keyLeadsBranch('feature/MH-1-add-tags', 'MH-1')).toBe(true);
+    expect(keyLeadsBranch('feature/mh-1-add-tags', 'MH-1')).toBe(true);
+    expect(keyLeadsBranch('feature/MH-10-x', 'MH-1')).toBe(false);
+    expect(keyLeadsBranch('feature/fix-MH-1', 'MH-1')).toBe(false);
+    expect(keyLeadsTitle('MH-1: Add tags', 'MH-1')).toBe(true);
+    expect(keyLeadsTitle('Add tags (MH-1)', 'MH-1')).toBe(false);
+    const a = assignPrs([pr(1, 'feature/MH-10-x', 'MH-10: X'), pr(2, 'feature/MH-1-y', 'MH-1: Y')], [{ task: 'a', key: 'MH-1' }, { task: 'b', key: 'MH-10' }]);
+    expect([nums(a, 'a'), nums(a, 'b')]).toEqual([[2], [1]]);
+  });
+
+  it("give one PR to one task only: a key named after another's is not a claim (abuse case)", () => {
+    // MH-3's PR says it needs MH-2: it is MH-3's, never MH-2's
+    const a = assignPrs([pr(1, 'feature/MH-2-export', 'MH-2: Export', 'OPEN'), pr(2, 'feature/MH-3-filter', 'MH-3: Filter (needs MH-2)', 'MERGED')], [{ task: 'two', key: 'MH-2' }, { task: 'three', key: 'MH-3' }]);
+    expect([nums(a, 'two'), nums(a, 'three')]).toEqual([[1], [2]]);
+  });
+
+  it('match a title only when it is equal, never a title it contains (abuse case)', () => {
+    const tasks = [{ task: 'tags', heads: ['mihenk/tags'], title: 'Add tags' }, { task: 'filter', heads: ['mihenk/filter'], title: 'Add tags filter' }];
+    const a = assignPrs([pr(1, 'x', 'Add tags filter', 'MERGED'), pr(2, 'y', '  Add  tags ')], tasks);
+    expect([nums(a, 'tags'), nums(a, 'filter')]).toEqual([[2], [1]]);
+  });
+
+  it("never give a PR by its title when it names another task's branch or key (abuse case)", () => {
+    const tasks = [{ task: 'tags', heads: ['mihenk/tags'], title: 'Add tags' }, { task: 'filter', heads: ['mihenk/filter'], key: 'MH-9' }];
+    const a = assignPrs([pr(1, 'mihenk/filter-2', 'Add tags'), pr(2, 'z', 'Add tags MH-9')], tasks);
+    expect(nums(a, 'tags')).toEqual([]);
+    expect(a.unassigned.map((u) => u.pr)).toEqual([1, 2]);
+  });
+
+  it('a branch beats a key, a key beats a title; a PR two tasks claim at once is nobody\'s', () => {
+    const tasks = [{ task: 'a', heads: ['mihenk/a'], title: 'Same' }, { task: 'b', heads: ['mihenk/b'], title: 'Same' }];
+    const a = assignPrs([pr(1, 'mihenk/a', 'Same'), pr(2, 'w', 'Same')], tasks);
+    expect([nums(a, 'a'), nums(a, 'b')]).toEqual([[1], []]);
+    expect(a.unassigned).toEqual([{ pr: 2, why: 'a and b each claim it by its title' }]);
   });
 });
 

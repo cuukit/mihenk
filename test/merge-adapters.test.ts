@@ -10,7 +10,7 @@ import type { LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import { LoncaBatchAdapter } from '../src/adapters/lonca/batch.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
 import type { BatchInput, MergeWorld } from '../src/adapters/types.js';
-import { createWorld, prsFor, readWorld, WORLD_SENTENCE, worldIssue, type World } from '../src/merge/world.js';
+import { assignPrs, createWorld, readWorld, WORLD_SENTENCE, worldIssue, type World } from '../src/merge/world.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { repliesFor } from '../src/runner/protocol.js';
@@ -60,7 +60,7 @@ afterAll(async () => {
 });
 
 function mergeWorld(world: World): MergeWorld {
-  return { remoteDir: world.remoteDir, ghBin: world.binDir, stateDir: world.stateDir, program: world.program, branchOf: batchBranch, prs: async (m) => prsFor((await readWorld(world)).prs, m) };
+  return { remoteDir: world.remoteDir, ghBin: world.binDir, stateDir: world.stateDir, program: world.program, branchOf: batchBranch, prs: async (m) => assignPrs((await readWorld(world)).prs, m).byTask };
 }
 
 /** Two merge tasks against one world: in one clone, or (`fanout`) each in a clone of its own. */
@@ -234,5 +234,24 @@ describe("Lonca's arm in a merge batch", () => {
     // Lonca's gh is the world's: it sees the merge from any folder
     const listed = JSON.parse(execFileSync(path.join(input.batchDir, 'lonca', 'bin', 'gh'), ['pr', 'list', '--state=all', '--json', 'number,state'], { cwd: clone, encoding: 'utf8' })) as { state: string }[];
     expect(listed).toEqual([{ number: 1, state: 'MERGED' }]);
+  });
+
+  it("never settles a story on another story's merged pull request that names it (abuse case)", async () => {
+    // Arrange: MH-2's merged PR says it needs MH-1; MH-1 has no PR of its own
+    const { input, world } = await mergeInput({ budget: { minutes: 0.05 } });
+    const clone = input.tasks[0]!.repoDir;
+    await git(clone, ['switch', '-q', '-c', 'feature/MH-2-message']);
+    await writeFile(path.join(clone, 'src', 'msg.js'), 'export const M = 1;\n');
+    await git(clone, ['add', '-A']);
+    await git(clone, [...ID, 'commit', '-q', '-m', 'MH-2: message']);
+    await git(clone, ['push', '-q', 'origin', 'feature/MH-2-message']);
+    execFileSync(path.join(world.binDir, 'gh'), ['pr', 'create', '--head', 'feature/MH-2-message', '--title', `MH-2: ${input.tasks[1]!.issue.title} (needs MH-1)`, '--body', 'b'], { cwd: clone });
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: lonca([]) });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'done', claimedDone: true, branch: 'feature/MH-2-message' });
+    expect(r.tasks[MAX]!.claimedDone).toBe(false);
+    expect(r.tasks[MAX]!.branch).toBeNull();
   });
 });

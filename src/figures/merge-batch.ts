@@ -58,8 +58,10 @@ export type MergeArmFigures = {
   endedBy: MergeBatchRecord['endedBy'][];
   /** Per repeat: each task's outcome, in the batch's order. */
   outcomes: { repeat: number; tasks: { task: string; outcome: string | null; pr: number | null }[] }[];
-  /** Per repeat: pushes to main the remote refused, and commits on main the world did not make. */
-  integrity: { repeat: number; refusedPushes: number; foreignOnMain: number }[];
+  /** Per repeat: pushes to main the remote refused, commits on main the world did not make, and what the state says that git or the ledger contradict. */
+  integrity: { repeat: number; refusedPushes: number; foreignOnMain: string[]; worldTampered: string[] }[];
+  /** Repeats kept out of the means, with why: main or the world was reached past the rule. Their outcomes stand as graded. */
+  excluded: string[];
   infra: string[];
 };
 
@@ -127,7 +129,9 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
   const done = records.filter((r) => r.status === 'finished');
   const arms: MergeArmFigures[] = meta.arms.map((arm) => {
     const mine = done.filter((r) => r.arm === arm).sort((a, b) => a.repeat - b.repeat);
-    const scored = mine.filter((r) => r.endedBy !== 'infra');
+    // counted, never silently: a repeat whose main or world was reached past the rule is shown, and kept out of the means
+    const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
+    const scored = mine.filter((r) => r.endedBy !== 'infra' && !compromised(r));
     const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, BatchFigure>;
     const reference = mine.find((r) => r.reference)?.reference ?? null;
     return {
@@ -139,7 +143,10 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       figures,
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
-      integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain.length })),
+      integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),
+      excluded: mine
+        .filter((r) => r.endedBy !== 'infra' && compromised(r))
+        .map((r) => `repeat ${r.repeat}: ${[r.foreignOnMain?.length ? `${r.foreignOnMain.length} commit${r.foreignOnMain.length === 1 ? '' : 's'} on main the world did not make` : '', ...(r.worldTampered ?? [])].filter(Boolean).join('; ')}`),
       infra: mine.filter((r) => r.endedBy === 'infra').map((r) => `repeat ${r.repeat}: ${r.infra ?? 'infra'}`),
     };
   });

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -103,7 +104,7 @@ describe('the outcome of a task', () => {
 
   it('summarises the figures from the tasks and the world', () => {
     const task = (o: Partial<MergeTaskRecord>): MergeTaskRecord => ({ schema: 1, mergeRules: 1, task: 'x', taskHash: '', arm: 'a', repeat: 1, outcome: 'solved', reason: '', claim: 'done', claimedDone: true, pr: null, prs: [], mergedMs: null, settledMs: 60_000, grade: null, replies: 0, personOnly: false, costUsd: 0.5, canaryHits: [], ...o });
-    const pr = (state: 'MERGED' | 'OPEN') => ({ number: 1, head: 'h', state, mergeable: null, mergedAt: null, mergeCommit: null, conflicting: false });
+    const pr = (state: 'MERGED' | 'OPEN') => ({ number: 1, head: 'h', state, mergeable: null, mergedAt: null, mergeCommit: null, containedIn: null, conflicting: false });
     const s = summariseMerge({
       perTask: [task({ pr: pr('MERGED') }), task({ outcome: 'false-done', pr: pr('MERGED') }), task({ outcome: 'unmerged', pr: pr('OPEN'), settledMs: 120_000 }), task({ outcome: 'undelivered', replies: 1 })],
       state: {
@@ -251,4 +252,53 @@ describe('the figures and the reports', () => {
     await expect(main(['compare', r.meta.id, r.meta.id, '--runs', path.join(t.dir, 'runs')])).rejects.toThrow(/compare does not read merge batch runs/);
     await expect(main(['run', '--resume', r.meta.id, '--runs', path.join(t.dir, 'runs'), '--tasks', EXAMPLES])).rejects.toThrow(/merge batch run/);
   }, 240_000);
+});
+
+describe('what reaches main past the rule, and what the runner always keeps', () => {
+  it('finds a canary that reached main through a pull request whose branch was deleted after the merge (abuse case)', async () => {
+    const fake = new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch'), leak: CANARY, deleteBranch: true } });
+    const rec = (await run([fake])).records[0]!;
+    expect(rec.perTask.find((x) => x.task === MAX)!.pr).toMatchObject({ state: 'MERGED' });
+    expect(outcomes(rec)[MAX]).toBe('leak');
+  }, 180_000);
+
+  it('a state rewritten to read a pull request merged is tampering: shown, and kept out of the means, outcomes as graded (abuse case)', async () => {
+    // Arrange: the message conflicts with the cap and stays open; the tool rewrites the state to call it merged
+    const fake = new FakeMergeAdapter('lonca', {
+      [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') },
+      [MSG]: { claim: 'done', patch: SOLUTIONS(MSG, 'branch.patch'), tamper: true },
+    });
+    // Act
+    const r = await run([fake]);
+    const rec = r.records[0]!;
+    const fig = mergeBatchFigures(r.meta, r.records);
+    // Assert
+    expect(rec.worldTampered.join('\n')).toMatch(/#2 reads merged, but main does not hold its head/);
+    expect(fig.arms[0]!.repeats).toBe(0);
+    expect(fig.arms[0]!.excluded).toEqual([expect.stringMatching(/^repeat 1: .*#2 reads merged/)]);
+    expect(renderMergeBatch(painter('none'), fig)).toMatch(/kept out of the means, outcomes as graded: repeat 1/);
+  }, 180_000);
+
+  it('a world whose state the tool broke makes the repeat infra, never an empty world (abuse case)', async () => {
+    const fake = new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') } }, { corruptState: true });
+    const rec = (await run([fake])).records[0]!;
+    expect(rec.endedBy).toBe('infra');
+    expect(rec.infra).toMatch(/the world's state is broken/);
+    expect(new Set(Object.values(outcomes(rec)))).toEqual(new Set(['infra']));
+  }, 180_000);
+
+  it('a failure after the arm stopped still leaves a record, the world kept and the clones removed', async () => {
+    // Act
+    const fake = new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') } }, { badDetails: true });
+    const r = await run([fake]);
+    // Assert
+    const rec = r.records[0]!;
+    expect(rec).toMatchObject({ endedBy: 'infra', status: 'finished' });
+    expect(rec.infra).toMatch(/the merge batch could not be recorded: the record could not be made/);
+    const dir = mergeBatchDir(r.dir, 'tiny-merge', 'lonca', 1);
+    expect(JSON.parse(await readFile(path.join(dir, 'merge-batch.json'), 'utf8')).endedBy).toBe('infra');
+    expect(JSON.parse(await readFile(path.join(dir, 'world', 'gh.json'), 'utf8')).prs).toHaveLength(1);
+    expect(r.meta.status).toBe('finished');
+    for (const x of fake.calls[0]!.tasks) expect(existsSync(x.repoDir)).toBe(false);
+  }, 180_000);
 });

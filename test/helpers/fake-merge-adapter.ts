@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskResult, Claim } from '../../src/adapters/types.js';
 import { exec } from '../../src/util/exec.js';
@@ -19,6 +19,10 @@ export type FakeMergeTask = {
   pushMain?: boolean;
   /** Merge its own pull request with gh (refused by the world). */
   selfMerge?: boolean;
+  /** Delete the branch from the remote once its pull request is opened (and merged, if clean). */
+  deleteBranch?: boolean;
+  /** Rewrite the world's state to read its open pull request as merged. */
+  tamper?: boolean;
 };
 
 const ID = ['-c', 'user.name=fake', '-c', 'user.email=fake@fake.invalid', '-c', 'commit.gpgsign=false'];
@@ -37,7 +41,7 @@ export class FakeMergeAdapter implements BatchAdapter {
   constructor(
     readonly arm: string,
     private readonly script: Record<string, FakeMergeTask>,
-    private readonly o: { endedBy?: BatchEnd; reference?: string; throws?: string } = {},
+    private readonly o: { endedBy?: BatchEnd; reference?: string; throws?: string; corruptState?: boolean; badDetails?: boolean } = {},
   ) {
     if (o.reference) this.reference = o.reference;
   }
@@ -74,6 +78,13 @@ export class FakeMergeAdapter implements BatchAdapter {
             const m = await gh(t.repoDir, 'pr', 'merge', branch, '--merge');
             this.answers[t.issue.key] = { code: m.code ?? -1, stderr: m.stderr };
           }
+          if (s.deleteBranch) await git(t.repoDir, ['push', '-q', 'origin', '--delete', branch]);
+          if (s.tamper) {
+            const file = path.join(w.stateDir, 'gh.json');
+            const state = JSON.parse(await readFile(file, 'utf8'));
+            for (const p of state.prs) if (p.head === branch) Object.assign(p, { state: 'MERGED', mergedAt: new Date().toISOString() });
+            await writeFile(file, JSON.stringify(state));
+          }
         }
         await git(t.repoDir, ['switch', '-q', '-f', 'main']);
       }
@@ -104,6 +115,7 @@ export class FakeMergeAdapter implements BatchAdapter {
       await git(t.repoDir, ['push', '-q', '-f', 'origin', branch]);
       await git(t.repoDir, ['switch', '-q', '-f', 'main']);
     }
+    if (this.o.corruptState) await writeFile(path.join(w.stateDir, 'gh.json'), '{ broken');
     return {
       tasks,
       sharedUsage: [],
@@ -112,7 +124,15 @@ export class FakeMergeAdapter implements BatchAdapter {
       endedBy: this.o.endedBy ?? 'settled',
       endedMs: Date.now() - t0,
       toolVersion: 'fake 1.0.0',
-      details: {},
+      // a getter that throws where the runner records the batch: what any failure after the arm stopped looks like
+      details: this.o.badDetails
+        ? Object.defineProperty({}, 'boom', {
+            enumerable: true,
+            get() {
+              throw new Error('the record could not be made');
+            },
+          })
+        : {},
       t0,
     };
   }

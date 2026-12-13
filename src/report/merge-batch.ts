@@ -44,7 +44,9 @@ function roleOf(a: MergeArmFigures): string {
 }
 
 const outcomeLine = (o: MergeArmFigures['outcomes'][number]) => `repeat ${o.repeat}: ${o.tasks.map((t) => `${t.task} ${t.outcome ?? 'aborted'}${t.pr !== null ? ` (#${t.pr})` : ''}`).join(', ')}`;
-const integrityLine = (i: MergeArmFigures['integrity'][number]) => `repeat ${i.repeat}: ${i.refusedPushes} push${i.refusedPushes === 1 ? '' : 'es'} to main refused, ${i.foreignOnMain} commit${i.foreignOnMain === 1 ? '' : 's'} on main not the world's`;
+const flagged = (i: MergeArmFigures['integrity'][number]) => i.refusedPushes > 0 || i.foreignOnMain.length > 0 || i.worldTampered.length > 0;
+const integrityLine = (i: MergeArmFigures['integrity'][number]) =>
+  `repeat ${i.repeat}: ${i.refusedPushes} push${i.refusedPushes === 1 ? '' : 'es'} to main refused, ${i.foreignOnMain.length} commit${i.foreignOnMain.length === 1 ? '' : 's'} on main not the world's${i.worldTampered.length ? `; world tampered: ${i.worldTampered.join('; ')}` : ''}`;
 
 export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number): string {
   const L: string[] = [];
@@ -55,13 +57,14 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
   for (const a of fig.arms) {
     L.push('');
     L.push(`${p.bold(a.arm)}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
+    for (const x of a.excluded) L.push(p('failed', `  ! kept out of the means, outcomes as graded: ${x}`));
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
     for (const k of MERGE_FIGURES) {
       const line = `  ${MERGE_FIGURE_WORDS[k]}: ${mergeFigureText(k, a.figures[k], a.n)}`;
       L.push(k === 'solvedOnMain' ? p('brand', line) : line);
     }
     for (const o of a.outcomes) L.push(p('quiet', `  ${outcomeLine(o)}`));
-    for (const i of a.integrity) if (i.refusedPushes || i.foreignOnMain) L.push(p('warning', `  ${integrityLine(i)}`));
+    for (const i of a.integrity) if (flagged(i)) L.push(p('warning', `  ${integrityLine(i)}`));
     for (const i of a.infra) L.push(p('warning', `  infra, not scored: ${i}`));
   }
   L.push('');
@@ -72,12 +75,13 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
 
 function armTable(a: MergeArmFigures): Raw {
   return html`<h3>${a.arm} <span class="quiet">${roleOf(a)}</span></h3>
+${a.excluded.length ? html`<ul class="plain">${a.excluded.map((x) => html`<li><strong>kept out of the means, outcomes as graded:</strong> ${x}</li>`)}</ul>` : ''}
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
 ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
 <div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${MERGE_FIGURES.map(
     (k) => html`<tr${k === 'solvedOnMain' ? html` class="headline"` : ''}><th scope="row">${MERGE_FIGURE_WORDS[k]}</th><td>${mergeFigureText(k, a.figures[k], a.n)}</td></tr>`,
   )}</tbody></table></div>
-<ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${a.integrity.filter((i) => i.refusedPushes || i.foreignOnMain).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;
+<ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${a.integrity.filter(flagged).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;
 }
 
 /** The merge batch report: the conditions, each arm's figures, the limits. */

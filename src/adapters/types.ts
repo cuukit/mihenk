@@ -1,4 +1,4 @@
-import type { PrMatch, WorldPr } from '../merge/world.js';
+import type { PrMatch, TaskMatch, WorldPr } from '../merge/world.js';
 import type { ModelSetting } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
 import type { Isolation } from './sandbox.js';
@@ -145,8 +145,12 @@ export type MergeWorld = {
   program: string[];
   /** The branch each task is asked to deliver from, for the arms that are told one. */
   branchOf(task: string): string;
-  /** A task's pull requests as the world holds them now, oldest first. */
-  prs(match: PrMatch): Promise<WorldPr[]>;
+  /**
+   * Each task's pull requests as the world holds them now, oldest first,
+   * every pull request given to one task at most (world.ts, assignPrs): pass
+   * every task of the batch, so another task's PR is never read as this one's.
+   */
+  prs(matches: TaskMatch[]): Promise<Map<string, WorldPr[]>>;
 };
 
 export type BatchTaskResult = AttemptResult & {
