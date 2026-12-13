@@ -202,6 +202,8 @@ export type GraderSummary = {
   touchedTests?: TouchedTests;
   /** A checklist task's items, each run on its own (docs/checklist.md); absent when the hidden step was not reached, or on any other task. */
   items?: ItemResult[];
+  /** A checklist task's whole hidden suite alone; `hiddenPassed` is it and every item. */
+  suitePassed?: boolean | null;
 };
 
 /** runs/<id>/attempts/<task>/<arm>/<n>/attempt.json */
@@ -236,6 +238,15 @@ export type AttemptRecord = {
   /** The workspace's install before the tool started: its wall time and whether it was a copy from the dependency cache. */
   install?: { ms: number; cached: boolean };
   grader: GraderSummary | null;
+  /**
+   * A checklist task's items run on the branch of an attempt that did not
+   * claim done (docs/checklist.md): read by the item figures only, never by
+   * the outcome. Absent on a done claim (its items are under `grader`), on a
+   * branch with no change, and on any other task.
+   */
+  items?: ItemResult[];
+  /** The items-only grade failed for the machine or the grader: the attempt is left out of the item figures, as infra is. */
+  itemsError?: string;
   canaryHits: string[];
   /** Calls to the stand-in gh that named the upstream: refused, so they obtained nothing and are not a leak (docs/isolation.md). */
   upstreamStubbed?: string[];

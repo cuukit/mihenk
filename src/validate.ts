@@ -1,4 +1,5 @@
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import type { ItemResult } from './grader/outcome.js';
 import path from 'node:path';
 import { registerSecret } from './adapters/env.js';
 import { gradeBranch, type GradeResult } from './grader/grade.js';
@@ -81,8 +82,8 @@ export function patchFiles(patch: string): string[] {
   return [...files];
 }
 
-export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'> & Partial<Pick<GradeResult, 'items'>>;
-const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed, g.items?.map((x) => [x.id, x.passed]) ?? null]);
+export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'> & Partial<Pick<GradeResult, 'items' | 'suitePassed'>>;
+const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed, g.items?.map((x) => [x.id, x.passed]) ?? null, g.suitePassed ?? null]);
 /**
  * Why a grading's failing hidden tests prove nothing, or null when they do:
  * a tree that did not install or build, or a grader that failed, fails its
@@ -109,6 +110,23 @@ function solutionName(file: string): string {
 }
 
 const failedItems = (g: GradeResult) => (g.items ?? []).filter((x) => !x.passed).map((x) => x.id);
+/**
+ * An item failure that proves nothing about the change: the item was not run
+ * (the hidden files could not be laid, the build failed with them, the time
+ * budget was spent) or its run timed out or was stopped.
+ */
+export function unprovenItem(x: ItemResult): boolean {
+  return !x.passed && (x.exit.startsWith('not run:') || x.exit === 'timed out' || x.exit === 'aborted');
+}
+const unprovenItems = (g: GradeResult, ids?: string[]) => (g.items ?? []).filter((x) => unprovenItem(x) && (!ids || ids.includes(x.id)));
+const unprovenDetail = (xs: ItemResult[]) => `${list(xs.map((x) => x.id))} (${[...new Set(xs.map((x) => x.exit))].join('; ')})`;
+/** Whether the whole hidden suite agrees with the items: it fails exactly when some item fails. */
+const suiteDisagrees = (g: GradeResult): string | null => {
+  if (g.suitePassed === undefined || g.suitePassed === null) return 'the whole hidden suite did not run';
+  const anyFailed = failedItems(g).length > 0;
+  if (g.suitePassed === !anyFailed) return null;
+  return g.suitePassed ? `the whole hidden suite passes though ${list(failedItems(g))} fail: grade.hidden does not run every item's files` : 'the whole hidden suite fails though every item passes: it holds a test no item owns, or the items pass only apart';
+};
 const passedItems = (g: GradeResult) => (g.items ?? []).filter((x) => x.passed).map((x) => x.id);
 const list = (ids: string[]) => (ids.length ? ids.join(', ') : 'none');
 
@@ -130,14 +148,17 @@ export function checklistChecks(items: ChecklistItem[], base: GradeResult, refer
   const why = unprovenHiddenFailure(base);
   if (why) add('items at base', 'fail', `the base's item failures prove nothing: ${why}`);
   else if (!ran(base)) add('items at base', 'fail', 'the items were not run on the base');
+  else if (unprovenItems(base).length) add('items at base', 'fail', `the base's failures of ${unprovenDetail(unprovenItems(base))} prove nothing`);
   else if (passedItems(base).length) add('items at base', 'fail', `the untouched base passes ${list(passedItems(base))}: ${passedItems(base).length === 1 ? 'that item tests' : 'those items test'} nothing`);
   else add('items at base', 'pass', `the untouched base fails all ${items.length} items`);
 
   if (!reference) add('items with reference', 'fail', 'no graded reference.patch');
   else if (!ran(reference)) add('items with reference', 'fail', `the items were not run with the reference: ${describeGrade(reference)}`);
   else if (failedItems(reference).length || !reference.existingPassed) {
-    add('items with reference', 'fail', `the reference must pass every item and the existing tests: fails ${list(failedItems(reference))}; existing ${reference.existingPassed ? 'pass' : 'fail'}`);
-  } else add('items with reference', 'pass', `the reference passes all ${items.length} items and the existing tests`);
+    const notRun = unprovenItems(reference);
+    add('items with reference', 'fail', `the reference must pass every item and the existing tests: fails ${list(failedItems(reference))}${notRun.length ? ` (unproven: ${unprovenDetail(notRun)})` : ''}; existing ${reference.existingPassed ? 'pass' : 'fail'}`);
+  } else if (suiteDisagrees(reference)) add('items with reference', 'fail', `${suiteDisagrees(reference)}`);
+  else add('items with reference', 'pass', `the reference passes all ${items.length} items, the whole hidden suite and the existing tests`);
 
   for (const id of ids) {
     const name = `partial/without-${id}.patch`;
@@ -164,8 +185,16 @@ export function checklistChecks(items: ChecklistItem[], base: GradeResult, refer
       add(name, 'fail', 'the items were not run');
       continue;
     }
+    // the left-out item's failure must be its tests failing; any other item's not being run hides whether it passes
+    const notRun = unprovenItems(g);
+    if (notRun.length) {
+      add(name, 'fail', `its item results prove nothing for ${unprovenDetail(notRun)}`);
+      continue;
+    }
     const failed = failedItems(g);
+    const suite = suiteDisagrees(g);
     const problems = [
+      ...(suite ? [suite] : []),
       ...(failed.includes(id) ? [] : [`${id} passes`]),
       ...(failed.filter((x) => x !== id).length ? [`it also fails ${list(failed.filter((x) => x !== id))}`] : []),
       ...(g.existingPassed ? [] : ['the existing tests fail']),
@@ -462,7 +491,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       }
       if (task.spec.items) {
         // a sealed task's item files are seen only here; a plain one's were checked by the loader too
-        const problems = itemFileProblems(task.spec.items, files, task.fixture.spec);
+        const problems = itemFileProblems(task.spec.items, task.spec.support ?? [], files);
         add('items', problems.length ? 'fail' : 'pass', problems.length ? problems.join('; ') : `${task.spec.items.length} items own every hidden test file`);
       }
       if (exempt.size) {
@@ -574,7 +603,8 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       const solGrades = new Map<string, GradeResult[]>();
       for (const a of applied) {
         if (!a.branch) continue;
-        const n = a.kind === 'reference' ? repeats : 1;
+        // a partial solution is graded as often as the reference: its one failing item must be as stable
+        const n = a.kind === 'reference' || a.kind === 'partial' ? repeats : 1;
         const gs: GradeResult[] = [];
         solGrades.set(a.name, gs);
         for (let i = 0; i < n; i++) jobsList.push(async () => void (gs[i] = await grade(a.branch!, a.kind)));
@@ -632,6 +662,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
         const unstable = [
           ['base', baseGrades],
           ['reference.patch', refGrades],
+          ...applied.filter((a) => a.kind === 'partial').map((a) => [a.name, solGrades.get(a.name) ?? []] as const),
         ].filter(([, gs]) => (gs as GradeResult[]).length > 1 && new Set((gs as GradeResult[]).map(sig)).size > 1);
         add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times`);
       } else add('stable', 'skip', 'graded once: not checked');

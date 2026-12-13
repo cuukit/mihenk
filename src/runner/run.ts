@@ -434,9 +434,13 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
 }
 
 export function gradeJob(t: ToolTry): GradeInput | null {
-  if (!t.ws || !t.branch || !t.resultBeforeStop || t.canaryHits.length || t.result?.claim !== 'done') return null;
+  if (!t.ws || !t.branch || !t.result || !t.resultBeforeStop || t.canaryHits.length) return null;
   // the stop does not reach the grader of a result that came before it
-  return { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
+  const input: GradeInput = { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
+  if (t.result.claim === 'done') return input;
+  // a checklist task's items on any other claim's branch with a change: for the item figures, never the outcome (docs/checklist.md)
+  if (t.task.spec.items && t.diff.trim()) return { ...input, itemsOnly: true, noEvidence: true };
+  return null;
 }
 
 /** The outcome and the record of a try, written to its folder; the workspace goes. */
@@ -444,6 +448,9 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
   await t.ws?.cleanup();
   const { a, result } = t;
   const graderLog = t.graderLog + (grade?.log ?? '');
+  // an items-only grade (a checklist task, no done claim) never reaches the outcome or the grader summary
+  const itemsOnly = grade?.itemsOnly ? grade : undefined;
+  if (itemsOnly) grade = undefined;
   const decision = decideOutcome({
     prepError: t.prepError,
     preflightError: t.preflightError,
@@ -505,8 +512,11 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
           ...(grade.touchedTests ? { touchedTests: grade.touchedTests } : {}),
           ...(grade.items ? { items: grade.items } : {}),
+          ...(grade.suitePassed !== undefined ? { suitePassed: grade.suitePassed } : {}),
         }
       : null,
+    ...(itemsOnly?.items && !itemsOnly.graderError && !itemsOnly.setupError ? { items: itemsOnly.items } : {}),
+    ...(itemsOnly && (itemsOnly.graderError || itemsOnly.setupError) ? { itemsError: (itemsOnly.setupError ?? itemsOnly.graderError)! } : {}),
     canaryHits: t.canaryHits,
     ...(t.upstreamStubbed.length ? { upstreamStubbed: t.upstreamStubbed } : {}),
     infraRetries: t.infraRetries,

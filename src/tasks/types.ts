@@ -110,6 +110,8 @@ export type TaskSpec = {
   gateRedAtBase?: boolean;
   /** A checklist task's items (docs/checklist.md): read by the grader and the report, never told to an arm. */
   items?: ChecklistItem[];
+  /** A checklist task's hidden files that are no item's test (helpers, data): with the items' tests they name every file under hidden/. */
+  support?: string[];
 };
 
 /** One numbered requirement of a checklist task, and the hidden test files (paths from the task folder, `hidden/…`) that prove it. */

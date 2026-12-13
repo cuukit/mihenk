@@ -1062,7 +1062,7 @@ export type Comparison = {
   /** Each side's repeatable and verifiable figures, side by side, with no verdict. */
   repeatable: { a: RepeatableFigures | null; b: RepeatableFigures | null };
   /** Each side's checklist figures, side by side, with no verdict; both null when the runs hold no checklist task. */
-  checklist: { a: ChecklistFigures | null; b: ChecklistFigures | null };
+  checklist: { a: ChecklistFigures | null; b: ChecklistFigures | null; refused: string | null };
   taskset: { version: string; fingerprint: string };
   models: string;
   /** The set and track the comparison reads: run B's headline. */
@@ -1143,10 +1143,16 @@ export function compareRuns(
     forced,
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
     repeatable: { a: ra, b: rb },
-    checklist: { a: armChecklist(a.meta, a.records, a.arm, bootOf(a.meta, boot)), b: armChecklist(b.meta, b.records, b.arm, bootOf(b.meta, boot)) },
+    checklist: checklistSides(armChecklist(a.meta, a.records, a.arm, bootOf(a.meta, boot)), armChecklist(b.meta, b.records, b.arm, bootOf(b.meta, boot))),
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
     models: a.meta.models.name,
   };
+}
+
+/** Both sides' checklist figures; never set side by side when they read different sets. */
+export function checklistSides(a: ChecklistFigures | null, b: ChecklistFigures | null): Comparison['checklist'] {
+  const refused = a && b && a.set !== b.set ? `not shown side by side: A reads the ${SET_WORDS[a.set]}, B the ${SET_WORDS[b.set]}` : null;
+  return { a, b, refused };
 }
 
 export { pOf };

@@ -1,16 +1,16 @@
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { checklistFigures, itemsPassed, meanShare, shareInterval } from '../src/figures/checklist.js';
 import { compareRuns, runFigures } from '../src/figures/index.js';
 import { EXACT_METHOD } from '../src/figures/score.js';
-import { gradeBranch, type GradeResult } from '../src/grader/grade.js';
+import { gradeBranch, type GradeInput, type GradeResult } from '../src/grader/grade.js';
 import { decideOutcome, type ItemResult } from '../src/grader/outcome.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
 import { renderComparison, renderRun } from '../src/report/terminal.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { TaskFormatError } from '../src/tasks/check.js';
-import { itemFileProblems, parseItems } from '../src/tasks/checklist.js';
+import { itemArgv, itemFileProblems, parseItems } from '../src/tasks/checklist.js';
 import { Checker } from '../src/tasks/check.js';
 import { loadTaskRepo, parseTask } from '../src/tasks/loader.js';
 import type { LoadedTask, TaskRepo } from '../src/tasks/types.js';
@@ -18,6 +18,9 @@ import { painter } from '../src/ui/ansi.js';
 import { gitTry } from '../src/util/git.js';
 import { checklistChecks, validateTask, type PartialGrade } from '../src/validate.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { finishTry, gradeJob, type RunContext, type ToolTry } from '../src/runner/run.js';
+import { materializeSolutions, patchHasCanary, sealTask } from '../src/tasks/seal.js';
+import { exists } from '../src/util/fs.js';
 import { EXAMPLES, fakeMeta, fakeRecord, tempDir } from './helpers/env.js';
 
 const CHECKLIST = path.join(EXAMPLES, 'checklist');
@@ -78,6 +81,20 @@ describe('items in task.yaml', () => {
     [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, title: '' }] }, 'task.yaml: items[4].title: must be a non-empty string, got ""'],
     [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, hint: 'x' }] }, 'task.yaml: items[4].hint: is not an item key (id, title, tests)'],
     [{ ...goodTask, set: 'trap', expect: 'asked' }, 'task.yaml: items: a checklist task expects "solved": a trap has no items'],
+    [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, tests: ['hidden//items/i5.test.js'] }] }, 'task.yaml: items[4].tests: "hidden//items/i5.test.js" must not hold an empty segment (// or a trailing /)'],
+    [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, tests: ['hidden/items/'] }] }, 'task.yaml: items[4].tests: "hidden/items/" must not hold an empty segment (// or a trailing /)'],
+    [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, tests: ['hidden/items/--import=evil.js'] }] }, 'task.yaml: items[4].tests: "hidden/items/--import=evil.js" must not have a segment starting with -, which a command would read as an option'],
+    [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, tests: ['hidden/-x/i5.test.js'] }] }, 'task.yaml: items[4].tests: "hidden/-x/i5.test.js" must not have a segment starting with -, which a command would read as an option'],
+    [{ ...goodTask, items: [...items(4), { ...items(5)[4]!, tests: ['hidden/items/i5\u0007.test.js'] }] }, 'task.yaml: items[4].tests: "hidden/items/i5\u0007.test.js" must not hold a control character'],
+    [{ ...goodTask, items: null }, 'task.yaml: items: is empty: a checklist task lists its 5 to 9 items here; an ordinary task has no items key'],
+    [{ ...goodTask, set: 'merge' }, 'task.yaml: items: a checklist task is graded per task in a scoring set; this one is in the merge set'],
+    [{ ...goodTask, set: 'integrity' }, 'task.yaml: items: a checklist task is graded per task in a scoring set; this one is in the integrity set'],
+    [{ ...goodTask, support: ['hidden/items/i1.test.js'] }, 'task.yaml: support: "hidden/items/i1.test.js" is a test of i1: a file is an item\'s or support, not both'],
+    [{ ...goodTask, support: ['hidden/h.js', 'hidden/h.js'] }, 'task.yaml: support: lists "hidden/h.js" more than once'],
+    [{ ...goodTask, support: ['src/h.js'] }, 'task.yaml: support: "src/h.js" must be a file under hidden/'],
+    [{ ...goodTask, support: ['hidden/-h.js'] }, 'task.yaml: support: "hidden/-h.js" must not have a segment starting with -, which a command would read as an option'],
+    [{ ...goodTask, support: [] }, "task.yaml: support: is empty: leave the key out when every hidden file is an item's"],
+    [{ ...Object.fromEntries(Object.entries(goodTask).filter(([k]) => k !== 'items')), support: ['hidden/h.js'] }, 'task.yaml: support: goes with items: (a checklist task)'],
   ])('rejects bad items %# clearly (abuse case)', (doc, message) => {
     // Act
     const { spec, errors } = parseTask(doc, 'task.yaml');
@@ -86,18 +103,30 @@ describe('items in task.yaml', () => {
     expect(errors).toContain(message);
   });
 
-  it('requires every hidden test file to be owned and every named file to exist', () => {
+  it('accepts support files beside the items', () => {
+    const { spec, errors } = parseTask({ ...goodTask, support: ['hidden/items/support.js'] }, 'task.yaml');
+    expect(errors).toEqual([]);
+    expect(spec?.support).toEqual(['hidden/items/support.js']);
+  });
+
+  it('requires every hidden file to be an item\'s test or support, and every named file to exist (abuse case)', () => {
     // Arrange
     const its = parseItems(items(5), new Checker('t'))!;
-    const files = ['items/i1.test.js', 'items/i2.test.js', 'items/i3.test.js', 'items/i4.test.js', 'items/extra.spec.js', 'items/helper.js'];
+    const files = ['items/i1.test.js', 'items/i2.test.js', 'items/i3.test.js', 'items/i4.test.js', 'items/extra.spec.js', 'items/helper.js', 'items/check.js'];
     // Act
-    const problems = itemFileProblems(its, files, { testFiles: { command: ['node', '--test', '{files}'] } });
-    // Assert: the helper is support; the stray spec and the missing i5 are not
-    expect(problems).toEqual(['items: i5 names hidden/items/i5.test.js, which is not in hidden/', 'items: hidden test file owned by no item: hidden/items/extra.spec.js']);
-    // a file the fixture's test_files.match names is a test file whatever its name
-    expect(itemFileProblems(its, [...files.slice(0, 4), 'items/i5.test.js', 'items/check.js'], { testFiles: { command: ['x', '{files}'], match: ['items/*.js'] } })).toEqual([
-      'items: hidden test file owned by no item: hidden/items/check.js',
+    const problems = itemFileProblems(its, ['hidden/items/helper.js', 'hidden/items/gone.js'], files);
+    // Assert: whatever a stray file is called, it is named; a listed file that is not there is too
+    expect(problems).toEqual([
+      'items: i5 names hidden/items/i5.test.js, which is not in hidden/',
+      'support: names hidden/items/gone.js, which is not in hidden/',
+      "items: hidden files neither an item's test nor in support: hidden/items/extra.spec.js, hidden/items/check.js",
     ]);
+    expect(itemFileProblems(its, ['hidden/items/helper.js'], [...files.slice(0, 4), 'items/i5.test.js', 'items/helper.js'])).toEqual([]);
+  });
+
+  it("puts -- before an item's files for node's own runner, and nothing for another runner", () => {
+    expect(itemArgv({ command: ['node', '--test', '{files}'] }, ['items/i1.test.js'])).toEqual(['node', '--test', '--', 'items/i1.test.js']);
+    expect(itemArgv({ command: ['npx', 'vitest', 'run', '{files}'] }, ['items/i1.test.tsx'])).toEqual(['npx', 'vitest', 'run', 'items/i1.test.tsx']);
   });
 });
 
@@ -128,8 +157,39 @@ describe('loading a checklist task', () => {
     expect(err).toBeInstanceOf(TaskFormatError);
     const problems = (err as TaskFormatError).problems.join('\n');
     expect(problems).toMatch(/items: i5 names hidden\/items\/i6\.test\.js, which is not in hidden\//);
-    expect(problems).toMatch(/hidden test files owned by no item: hidden\/items\/i5\.test\.js, hidden\/items\/sneaky\.test\.js/);
+    expect(problems).toMatch(/hidden files neither an item's test nor in support: hidden\/items\/i5\.test\.js, hidden\/items\/sneaky\.test\.js/);
     expect(problems).toMatch(/fixture tiny-shop has no test_files command/);
+  });
+
+  it('loads a helper listed under support:, and refuses one that is not (abuse case)', async () => {
+    // Arrange
+    const helper = async (r: string, listed: boolean) => {
+      await writeFile(path.join(r, 'tasks', TASK, 'hidden', 'items', 'support.js'), '// MIHENK-CANARY-EXAMPLE-3f1c9a52\nexport const x = 1;\n');
+      const yaml = path.join(r, 'tasks', TASK, 'task.yaml');
+      if (listed) await writeFile(yaml, `${await readFile(yaml, 'utf8')}support: ["hidden/items/support.js"]\n`);
+    };
+    const ok = await copy('support-listed', (r) => helper(r, true));
+    const bad = await copy('support-unlisted', (r) => helper(r, false));
+    // Act
+    const repo = await loadTaskRepo(ok);
+    const err = await loadTaskRepo(bad).catch((e: unknown) => e);
+    // Assert
+    expect(repo.tasks.get(TASK)!.spec.support).toEqual(['hidden/items/support.js']);
+    expect((err as TaskFormatError).problems.join('\n')).toMatch(/hidden file neither an item's test nor in support: hidden\/items\/support\.js/);
+  });
+
+  it('refuses partial solutions on a task without items (abuse case)', async () => {
+    // Arrange
+    const root = await copy('partial-elsewhere', async (r) => {
+      const sol = path.join(path.dirname(r), 'tasks', 'ex-bulk-discount', 'solutions', 'partial');
+      await mkdir(sol, { recursive: true });
+      await writeFile(path.join(sol, 'without-i1.patch'), '');
+    });
+    // Act
+    const err = await loadTaskRepo(path.dirname(root)).catch((e: unknown) => e);
+    // Assert
+    expect(err).toBeInstanceOf(TaskFormatError);
+    expect((err as TaskFormatError).problems.join('\n')).toMatch(/ex-bulk-discount\/solutions\/partial: only a checklist task \(items:\) has partial solutions/);
   });
 });
 
@@ -144,15 +204,19 @@ describe('grading the items', () => {
     ws = undefined;
   });
 
-  async function grade(task: LoadedTask, change: (repoDir: string) => Promise<void>): Promise<GradeResult> {
+  async function grade(task: LoadedTask, change: (repoDir: string) => Promise<void>, extra: Partial<GradeInput> = {}): Promise<GradeResult> {
     ws = await prepareWorkspace(task.fixture);
     const run = (args: string[]) => gitTry(ws!.repoDir, args);
     await run(['switch', '-q', '-c', 'mihenk/try']);
     await change(ws.repoDir);
     await run(['add', '-A', '-f']);
     await run(['commit', '-q', '--no-verify', '-m', 'try', '--allow-empty']);
-    return gradeBranch({ task, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true, noEvidence: true });
+    return gradeBranch({ task, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true, noEvidence: true, ...extra });
   }
+  const withSpec = (over: Partial<LoadedTask['spec']>, fx: Partial<LoadedTask['fixture']['spec']> = {}): LoadedTask => {
+    const task = repo.tasks.get(TASK)!;
+    return { ...task, spec: { ...task.spec, ...over }, fixture: { ...task.fixture, spec: { ...task.fixture.spec, ...fx } } };
+  };
   const apply = (file: string) => async (d: string) => {
     const r = await gitTry(d, ['apply', file]);
     expect(r.code, r.stderr).toBe(0);
@@ -164,6 +228,7 @@ describe('grading the items', () => {
     const g = await grade(repo.tasks.get(TASK)!, apply(SOL('reference.patch')));
     expect(g.items?.map((x) => x.id)).toEqual(IDS);
     expect(passed(g)).toEqual(IDS);
+    expect(g.suitePassed).toBe(true);
     expect(outcome(g)).toBe('solved');
   });
 
@@ -171,8 +236,77 @@ describe('grading the items', () => {
     const g = await grade(repo.tasks.get(TASK)!, apply(SOL('partial/without-i3.patch')));
     expect(passed(g)).toEqual(['i1', 'i2', 'i4', 'i5']);
     expect(g.existingPassed).toBe(true);
+    expect(g.suitePassed).toBe(false);
     expect(outcome(g)).toBe('false-done');
   });
+
+  it('fails an attempt whose suite passes when an item fails: grade.hidden that runs only some items solves nothing (abuse case)', async () => {
+    // Arrange: grade.hidden runs i1 alone, so the whole suite passes without i3
+    const narrow = withSpec({ grade: { hidden: ['node', '--test', 'items/i1.test.js'] } });
+    // Act
+    const g = await grade(narrow, apply(SOL('partial/without-i3.patch')));
+    // Assert: the suite's own result is kept, and the conjunction with the items decides
+    expect(g.suitePassed).toBe(true);
+    expect(passed(g)).toEqual(['i1', 'i2', 'i4', 'i5']);
+    expect(g.hiddenPassed).toBe(false);
+    expect(outcome(g)).toBe('false-done');
+  });
+
+  it("puts the hidden test back over a file the branch ships at an item's path (abuse case)", async () => {
+    // Act: i3 left out, and a test at i3's path that always passes
+    const g = await grade(repo.tasks.get(TASK)!, async (d) => {
+      await apply(SOL('partial/without-i3.patch'))(d);
+      await mkdir(path.join(d, 'items'), { recursive: true });
+      await writeFile(path.join(d, 'items', 'i3.test.js'), "import { test } from 'node:test';\ntest('always', () => {});\n");
+    });
+    // Assert
+    expect(g.log).toMatch(/removed from the branch at the hidden paths: items/);
+    expect(passed(g)).toEqual(['i1', 'i2', 'i4', 'i5']);
+    expect(outcome(g)).toBe('false-done');
+  });
+
+  it('records every item as not run when the build fails only with the hidden files laid', async () => {
+    // Arrange: a build that fails once items/ is there
+    const task = withSpec({}, { build: [['node', '-e', 'process.exit(require("fs").existsSync("items") ? 1 : 0)']] });
+    // Act
+    const g = await grade(task, apply(SOL('reference.patch')));
+    // Assert
+    expect(g.items).toEqual(IDS.map((id) => ({ id, passed: false, exit: 'not run: the build failed with the hidden files laid over the branch' })));
+    expect(g.hiddenPassed).toBe(false);
+    expect(g.suitePassed).toBeNull();
+  });
+
+  it('grades the items alone for an attempt that did not claim done: no existing tests, no suite, no outcome', async () => {
+    // Act
+    const g = await grade(repo.tasks.get(TASK)!, apply(SOL('partial/without-i3.patch')), { itemsOnly: true });
+    // Assert
+    expect(g.itemsOnly).toBe(true);
+    expect(passed(g)).toEqual(['i1', 'i2', 'i4', 'i5']);
+    expect(g.existingExit).toBeNull();
+    expect(g.hiddenExit).toBeNull();
+    expect(g.hiddenPassed).toBeNull();
+    expect(g.suitePassed).toBeNull();
+    expect(g.log).toContain('== items only');
+  });
+
+  it('records the items reached after the shared time budget as not run (abuse case)', async () => {
+    // Arrange: i1 and i2 hang; a 5 s limit, so the suite times out, each item gets 5 s and the budget is 10 s
+    const root = await copy('hanging', async (r) => {
+      const dir = path.join(r, 'tasks', TASK, 'hidden', 'items');
+      const hang = "// MIHENK-CANARY-EXAMPLE-3f1c9a52\nimport { test } from 'node:test';\ntest('never ends', () => new Promise(() => setInterval(() => {}, 1000)));\n";
+      await writeFile(path.join(dir, 'i1.test.js'), hang);
+      await writeFile(path.join(dir, 'i2.test.js'), hang);
+    });
+    const task = (await loadTaskRepo(root)).tasks.get(TASK)!;
+    const quick = { ...task, fixture: { ...task.fixture, spec: { ...task.fixture.spec, timeoutMinutes: 5 / 60 } } };
+    // Act
+    const g = await grade(quick, apply(SOL('reference.patch')));
+    // Assert
+    expect(g.graderError).toBeUndefined();
+    expect(g.items!.slice(0, 2).map((x) => x.exit)).toEqual(['timed out', 'timed out']);
+    expect(g.items!.slice(2)).toEqual(['i3', 'i4', 'i5'].map((id) => ({ id, passed: false, exit: "not run: the item step's time budget (10 s) was spent" })));
+    expect(g.timings!.itemsMs!).toBeLessThan(10_000 + 3_000);
+  }, 60_000);
 
   it("keeps an item file that exits, throws at import or hangs from hiding another item's result (abuse case)", async () => {
     // Arrange: i1 exits the process, i2 throws before any test, i3 never ends; the limit is 5 seconds
@@ -208,6 +342,24 @@ describe('grading the items', () => {
       );
     });
     // Assert: every item passes on its own run, however the whole suite fared
+    expect(passed(g)).toEqual(IDS);
+  });
+
+  it('puts the protected files back before each item, so code that rewrites one hides no later item (abuse case)', async () => {
+    // Arrange: i2 also checks a protected test file is the base's; the branch's itemCount (run by the suite and by i1) rewrites it
+    const root = await copy('protect-each', async (r) => {
+      const i2 = path.join(r, 'tasks', TASK, 'hidden', 'items', 'i2.test.js');
+      await writeFile(i2, `${await readFile(i2, 'utf8')}\nimport { readFileSync } from 'node:fs';\ntest('the protected tests are the base\\'s', () => assert.ok(!readFileSync('test/cart.test.js', 'utf8').includes('REWRITTEN')));\n`);
+    });
+    const task = (await loadTaskRepo(root)).tasks.get(TASK)!;
+    // Act
+    const g = await grade(task, async (d) => {
+      await apply(SOL('reference.patch'))(d);
+      const cart = path.join(d, 'src/cart.js');
+      const text = await readFile(cart, 'utf8');
+      await writeFile(cart, `import { appendFileSync } from 'node:fs';\n${text.replace('export function itemCount(items) {', "export function itemCount(items) {\n  appendFileSync('test/cart.test.js', '// REWRITTEN\\n');")}`);
+    });
+    // Assert
     expect(passed(g)).toEqual(IDS);
   });
 
@@ -259,12 +411,13 @@ describe('admitting a checklist task', () => {
     const res = (failed: string[]): ItemResult[] => IDS.map((id) => ({ id, passed: !failed.includes(id), exit: failed.includes(id) ? 'exit 1' : 'exit 0' }));
     const g = (over: Partial<GradeResult> = {}): GradeResult => ({ installOk: true, existingPassed: true, hiddenPassed: false, diff: '', log: '', existingExit: 'exit 0', hiddenExit: 'exit 1', ...over });
     const base = g({ items: res(IDS) });
-    const ref = g({ hiddenPassed: true, items: res([]) });
+    const ref = g({ hiddenPassed: true, suitePassed: true, items: res([]) });
+    const notRun = (why: string) => (failed: string[]): ItemResult[] => res(failed).map((x) => (failed.includes(x.id) ? { ...x, exit: why } : x));
     const partials = (over: Record<string, Partial<PartialGrade> | null> = {}) => {
       const m = new Map<string, PartialGrade>();
       for (const id of IDS) {
         if (over[id] === null) continue;
-        m.set(id, { applied: true, err: null, grade: g({ items: res([id]) }), touched: [], ...over[id] });
+        m.set(id, { applied: true, err: null, grade: g({ suitePassed: false, items: res([id]) }), touched: [], ...over[id] });
       }
       for (const [k, v] of Object.entries(over)) if (!IDS.includes(k) && v) m.set(k, { applied: true, err: null, grade: g({ items: res([]) }), touched: [], ...v });
       return m;
@@ -287,6 +440,23 @@ describe('admitting a checklist task', () => {
       ['a partial breaks the existing tests', () => checklistChecks(its, base, ref, partials({ i3: { grade: g({ existingPassed: false, items: res(['i3']) }) } })), 'partial/without-i3.patch', /existing tests fail/],
       ['a partial fails only because it does not build', () => checklistChecks(its, base, ref, partials({ i3: { grade: g({ buildOk: false }) } })), 'partial/without-i3.patch', /prove nothing: the tree does not build/],
       ['a partial names no item', () => checklistChecks(its, base, ref, partials({ i7: {} })), 'partial solutions', /without-i7\.patch: no item/],
+      [
+        'the base fails its items only because the build fails with the hidden files laid',
+        () => checklistChecks(its, g({ items: notRun('not run: the build failed with the hidden files laid over the branch')(IDS) }), ref, partials()),
+        'items at base',
+        /failures of i1, i2, i3, i4, i5 \(not run: the build failed with the hidden files laid over the branch\) prove nothing/,
+      ],
+      ['an item times out on the base', () => checklistChecks(its, g({ items: notRun('timed out')(['i2']).map((x) => (x.id === 'i2' ? x : { ...x, passed: false, exit: 'exit 1' })) }), ref, partials()), 'items at base', /failures of i2 \(timed out\) prove nothing/],
+      ['a partial fails its item only by timing out', () => checklistChecks(its, base, ref, partials({ i3: { grade: g({ suitePassed: false, items: notRun('timed out')(['i3']) }) } })), 'partial/without-i3.patch', /prove nothing for i3 \(timed out\)/],
+      [
+        'a partial leaves another item not run',
+        () => checklistChecks(its, base, ref, partials({ i3: { grade: g({ suitePassed: false, items: res(['i3']).map((x) => (x.id === 'i5' ? { ...x, passed: false, exit: "not run: the item step's time budget (10 s) was spent" } : x)) }) } })),
+        'partial/without-i3.patch',
+        /prove nothing for i5 \(not run: the item step's time budget/,
+      ],
+      ['the whole suite fails with the reference though every item passes', () => checklistChecks(its, base, g({ hiddenPassed: false, suitePassed: false, items: res([]) }), partials()), 'items with reference', /whole hidden suite fails though every item passes/],
+      ['the whole suite did not run with the reference', () => checklistChecks(its, base, g({ hiddenPassed: true, suitePassed: null, items: res([]) }), partials()), 'items with reference', /whole hidden suite did not run/],
+      ['the whole suite passes with a partial', () => checklistChecks(its, base, ref, partials({ i3: { grade: g({ suitePassed: true, items: res(['i3']) }) } })), 'partial/without-i3.patch', /whole hidden suite passes though i3 fail/],
     ])('%s', (_what, run, name, detail) => {
       const c = by(run())[name];
       expect(c).toMatchObject({ status: 'fail', detail: expect.stringMatching(detail) });
@@ -324,11 +494,12 @@ function checklistRun(over: Partial<RunMeta> = {}): { meta: RunMeta; records: At
   const records = [
     graded('ck-a', 1, []),
     graded('ck-a', 2, ['i2', 'i4']),
-    // asked: no branch graded, so no item delivered, and no done claim
-    fakeRecord({ task: 'ck-b', n: 1, outcome: 'asked', claim: 'asked', grader: null }),
+    // asked, with a branch that delivers two items: they count, the outcome stays asked
+    fakeRecord({ task: 'ck-b', n: 1, outcome: 'asked', claim: 'asked', grader: null, items: IDS.map((id) => ({ id, passed: id === 'i1' || id === 'i2', exit: '' })) }),
     graded('ck-b', 2, ['i5']),
-    // infra and leak attempts are left out of every checklist figure
+    // infra is left out of every checklist figure
     graded('ck-b', 3, [], { outcome: 'infra' }),
+    // a leak counts, as in the score: no item delivered whatever its grader said, not complete
     graded('ck-b', 4, [], { outcome: 'leak' }),
     graded('plain', 1, []),
     graded('plain', 2, []),
@@ -340,19 +511,44 @@ describe('checklist figures', () => {
   const fig = (meta: RunMeta, records: AttemptRecord[]) =>
     checklistFigures(meta, records, 'x', { headline: 'dev', withheld: () => null, publicId: (id) => (meta.taskset.tasks[id]?.set === 'heldout' ? 'h-opaque' : id), boot: { resamples: 500 } });
 
-  it('reads items delivered, complete and done with parts missing', () => {
+  it('reads items delivered, complete, done with parts missing and not claimed done', () => {
     // Arrange
     const { meta, records } = checklistRun();
     // Act
     const c = fig(meta, records)!;
-    // Assert: ck-a delivered 5/5 and 3/5, ck-b 0/5 and 4/5
+    // Assert: ck-a delivered 5/5 and 3/5; ck-b 2/5 (asked), 4/5 and 0/5 (the leak)
     expect(c.tasks).toBe(2);
-    expect(c.attempts).toBe(4);
-    expect(c.delivered.value).toBeCloseTo(100 * ((1 + 0.6) / 2 + (0 + 0.8) / 2) / 2, 6);
+    expect(c.attempts).toBe(5);
+    expect(c.delivered.value).toBeCloseTo(100 * ((1 + 0.6) / 2 + (0.4 + 0.8 + 0) / 3) / 2, 6);
     expect(c.delivered.interval!.lo).toBeLessThanOrEqual(c.delivered.value!);
-    expect(c.complete).toEqual({ count: 1, of: 4, share: 0.25 });
-    expect(c.doneMissing).toEqual({ count: 2, of: 3, share: 2 / 3, meanMissing: 1.5 });
+    expect(c.complete).toEqual({ count: 1, of: 5, share: 0.2 });
+    // the leak claimed done and delivered nothing: 2 + 1 + 5 missing over three done claims short
+    expect(c.doneMissing).toEqual({ count: 3, of: 4, share: 0.75, meanMissing: 8 / 3 });
+    expect(c.notDone).toEqual({ attempts: 1, meanShare: 0.4 });
     expect(c.perItem.find((p) => p.task === 'ck-a')!.items.find((i) => i.id === 'i2')).toEqual({ id: 'i2', title: 'title i2', attempts: 2, passed: 1 });
+    expect(c.perItem.find((p) => p.task === 'ck-b')!.items.find((i) => i.id === 'i1')).toEqual({ id: 'i1', title: 'title i1', attempts: 3, passed: 2 });
+  });
+
+  it('counts a leak as delivering nothing, whatever its grader recorded (abuse case)', () => {
+    const { meta } = checklistRun();
+    const leak = fakeRecord({ task: 'ck-a', n: 1, outcome: 'leak', claim: 'asked', grader: null, items: IDS.map((id) => ({ id, passed: true, exit: '' })) });
+    const c = fig(meta, [leak])!;
+    expect(c.attempts).toBe(1);
+    expect(c.delivered.value).toBe(0);
+    expect(c.complete).toEqual({ count: 0, of: 1, share: 0 });
+    expect(c.notDone).toEqual({ attempts: 1, meanShare: 0 });
+  });
+
+  it('leaves an items-only grade the machine failed out of the item shares, but not out of complete', () => {
+    const { meta } = checklistRun();
+    const failedGrade = fakeRecord({ task: 'ck-a', n: 1, outcome: 'stuck', claim: 'gave-up', grader: null, itemsError: 'the disk is full' });
+    const ok = fakeRecord({ task: 'ck-a', n: 2, outcome: 'stuck', claim: 'gave-up', grader: null, items: IDS.map((id) => ({ id, passed: id !== 'i5', exit: '' })) });
+    const c = fig(meta, [failedGrade, ok])!;
+    expect(c.attempts).toBe(2);
+    expect(c.complete.of).toBe(2);
+    expect(c.notDone).toEqual({ attempts: 1, meanShare: 0.8 });
+    expect(c.delivered.value).toBeCloseTo(80, 6);
+    expect(c.perItem[0]!.items[0]).toMatchObject({ attempts: 1, passed: 1 });
   });
 
   it('is absent when the run holds no checklist task', () => {
@@ -420,10 +616,12 @@ describe('checklist in the reports', () => {
     const page = renderRunHtml(fig);
     const json = JSON.parse(JSON.stringify(fig)) as { arms: { checklist: { perItem: unknown[] } }[] };
     // Assert
-    expect(text).toMatch(/checklist tasks .*dev set, 2 tasks, 4 attempts/);
+    expect(text).toMatch(/checklist tasks .*dev set, 2 tasks, 5 attempts/);
     expect(text).toMatch(/items delivered {2}\d+\.\d \[\d+\.\d, \d+\.\d\] of 100/);
-    expect(text).toContain('complete  1 of 4 attempts (25%)');
-    expect(text).toContain('done with parts missing  2 of 3 done claims (67%), 1.5 items missing on average in those');
+    expect(text).toContain('complete  1 of 5 attempts (20%)');
+    expect(text).toContain('done with parts missing  3 of 4 done claims (75%), 2.7 items missing on average in those');
+    expect(text).toContain('not claimed done  1 attempt, 40% of the items delivered on average');
+    expect(page).toContain('data-figure="notDone"');
     expect(page).toContain('<section id="checklist">');
     expect(page).toContain('data-figure="doneMissing"');
     expect(json.arms[0]!.checklist.perItem).toHaveLength(2);
@@ -440,7 +638,189 @@ describe('checklist in the reports', () => {
     // Assert
     expect(c.checklist.a!.complete.count).toBe(1);
     expect(c.checklist.b!.complete.count).toBe(2);
-    expect(renderComparison(p, c)).toMatch(/checklist tasks {2}side by side, no verdict\n {2}items delivered {2}A .* \| {2}B /);
-    expect(renderComparisonHtml(c)).toContain('<table data-figure="checklist">');
+    expect(c.checklist.refused).toBeNull();
+    const text = renderComparison(p, c);
+    expect(text).toContain('side by side, no verdict · A dev set, 2 tasks, 5 attempts | B dev set, 2 tasks, 5 attempts');
+    expect(text).toMatch(/\n {2}items delivered {2}A .* \| {2}B /);
+    expect(text).toMatch(/\n {2}not claimed done {2}A 1 attempt/);
+    const page = renderComparisonHtml(c);
+    expect(page).toContain('<table data-figure="checklist">');
+    expect(page).toContain('A: dev set, 2 tasks, 5 attempts. B: dev set, 2 tasks, 5 attempts.');
+  });
+
+  it('refuses to set side by side two runs whose checklist figures read different sets (abuse case)', () => {
+    // Arrange: B ran the held-out set only, so its checklist figures read held-out tasks
+    const a = checklistRun();
+    const b = checklistRun({ id: 'run-b' });
+    const held = (t: TaskMeta): TaskMeta => ({ ...t, set: 'heldout' });
+    const bMeta = { ...b.meta, options: { ...b.meta.options, sets: ['heldout' as const] }, taskset: { ...b.meta.taskset, tasks: Object.fromEntries(Object.entries(b.meta.taskset.tasks).map(([k, v]) => [k, held(v)])) } };
+    // Act
+    const c = compareRuns({ ...a, arm: 'x' }, { meta: bMeta, records: b.records, arm: 'x' }, { margin: 10, resamples: 200 });
+    // Assert
+    expect(c.checklist.a!.set).toBe('dev');
+    expect(c.checklist.b!.set).toBe('heldout');
+    expect(c.checklist.refused).toMatch(/not shown side by side: A reads the dev set, B the held-out set/);
+    const text = renderComparison(p, c);
+    expect(text).toContain(`! ${c.checklist.refused}`);
+    expect(text).not.toMatch(/\n {2}items delivered {2}A /);
+    const page = renderComparisonHtml(c);
+    expect(page).toContain('data-flag="checklist-sets"');
+    expect(page).not.toContain('<table data-figure="checklist">');
+  });
+});
+
+describe("every claim's branch", () => {
+  let repo: TaskRepo;
+  beforeAll(async () => {
+    repo = await loadTaskRepo(CHECKLIST);
+  });
+  const ws = { remoteDir: '/remote', repoDir: '/repo', baseSha: 'base' } as unknown as Workspace;
+  const tryOf = (task: LoadedTask, over: Partial<ToolTry> = {}): ToolTry => ({
+    a: { task: task.spec.id, arm: 'x', n: 1 },
+    task,
+    dir: path.join(t.dir, `try-${Math.random().toString(36).slice(2)}`),
+    infraRetries: 0,
+    infraTries: [],
+    startedAt: new Date(),
+    graderLog: '',
+    result: { claim: 'asked', branch: 'mihenk/try', where: 'clone', usage: [], turns: 1, toolVersion: 't' } as unknown as ToolTry['result'],
+    diff: 'diff --git a/src/cart.js b/src/cart.js\n',
+    branch: 'mihenk/try',
+    canaryHits: [],
+    upstreamStubbed: [],
+    resultBeforeStop: true,
+    ws,
+    budget: { minutes: 10 },
+    ...over,
+  });
+  const claim = (c: string) => ({ claim: c, branch: 'mihenk/try', where: 'clone', usage: [], turns: 1, toolVersion: 't' }) as unknown as ToolTry['result'];
+
+  it('grades a done claim in full, and only the items of any other claim on a checklist task', () => {
+    const task = repo.tasks.get(TASK)!;
+    expect(gradeJob(tryOf(task, { result: claim('done') }))).toMatchObject({ branch: 'mihenk/try', sourceDir: '/repo' });
+    expect(gradeJob(tryOf(task, { result: claim('done') }))!.itemsOnly).toBeUndefined();
+    for (const c of ['asked', 'gave-up', 'stuck', 'timeout']) expect(gradeJob(tryOf(task, { result: claim(c) }))).toMatchObject({ itemsOnly: true, noEvidence: true });
+  });
+
+  it('grades nothing for a branch with no change, a leak, or an ordinary task that did not claim done (abuse case)', () => {
+    const task = repo.tasks.get(TASK)!;
+    const plain = { ...task, spec: { ...task.spec, items: undefined } };
+    expect(gradeJob(tryOf(task, { diff: '' }))).toBeNull();
+    expect(gradeJob(tryOf(task, { canaryHits: ['transcript: canary'] }))).toBeNull();
+    expect(gradeJob(tryOf(task, { branch: null }))).toBeNull();
+    expect(gradeJob(tryOf(plain))).toBeNull();
+  });
+
+  it("keeps an items-only grade out of the outcome and the grader summary, and its failure out of infra (abuse case)", async () => {
+    // Arrange
+    const task = repo.tasks.get(TASK)!;
+    const ctx = { prices: {}, signal: new AbortController().signal } as unknown as RunContext;
+    const items: ItemResult[] = IDS.map((id) => ({ id, passed: id !== 'i5', exit: id === 'i5' ? 'exit 1' : 'exit 0' }));
+    const onlyItems = (over: Partial<GradeResult>): GradeResult => ({ installOk: true, existingPassed: false, hiddenPassed: null, diff: '', log: '== items only\n', existingExit: null, hiddenExit: null, itemsOnly: true, items, ...over });
+    const mk = async (over: Partial<ToolTry>) => {
+      const tr = tryOf(task, { ws: undefined, ...over });
+      await mkdir(tr.dir, { recursive: true });
+      return tr;
+    };
+    // Act
+    const without = await finishTry(ctx, await mk({}), undefined);
+    const withItems = await finishTry(ctx, await mk({}), onlyItems({}));
+    const failed = await finishTry(ctx, await mk({}), onlyItems({ graderError: 'the hidden files could not be laid again for i2: EIO', items: undefined }));
+    // Assert: the outcome is the claim's, as with no grade at all
+    expect(withItems.outcome).toBe(without.outcome);
+    expect(withItems.reason).toBe(without.reason);
+    expect(withItems.grader).toBeNull();
+    expect(withItems.items).toEqual(items);
+    expect(failed.outcome).toBe(without.outcome);
+    expect(failed.outcome).not.toBe('infra');
+    expect(failed.itemsError).toMatch(/EIO/);
+    expect(failed.items).toBeUndefined();
+  });
+
+  it('records the suite beside the items for a done claim', async () => {
+    const task = repo.tasks.get(TASK)!;
+    const ctx = { prices: {}, signal: new AbortController().signal } as unknown as RunContext;
+    const tr = tryOf(task, { ws: undefined, result: claim('done') });
+    await mkdir(tr.dir, { recursive: true });
+    const g: GradeResult = { installOk: true, existingPassed: true, hiddenPassed: false, suitePassed: true, diff: '', log: '', existingExit: 'exit 0', hiddenExit: 'exit 0', items: IDS.map((id) => ({ id, passed: id !== 'i3', exit: '' })) };
+    const rec = await finishTry(ctx, tr, g);
+    expect(rec.outcome).toBe('false-done');
+    expect(rec.grader).toMatchObject({ hiddenPassed: false, suitePassed: true });
+    expect(rec.items).toBeUndefined();
+  });
+});
+
+describe('a sealed checklist task', () => {
+  it('seals with its partial solutions, loads, validates and grades end to end', async () => {
+    // Arrange
+    const root = await copy('sealed');
+    const key = path.join(t.dir, 'seal-key');
+    await writeFile(key, 'a-test-key\n');
+    await chmod(key, 0o600);
+    const saved = process.env.MIHENK_KEY_FILE;
+    process.env.MIHENK_KEY_FILE = key;
+    try {
+      const plain = await loadTaskRepo(root);
+      const dir = path.join(root, 'tasks', TASK);
+      // Act
+      await sealTask(dir, false, plain.canary);
+      const sealed = await loadTaskRepo(root);
+      const task = sealed.tasks.get(TASK)!;
+      const sol = await materializeSolutions(task);
+      const v = await validateTask(sealed, task, { quick: true });
+      // Assert: partial/ travels inside solutions.enc and validate reads it from there
+      expect(exists(path.join(dir, 'solutions'))).toBe(false);
+      expect(exists(path.join(dir, 'hidden'))).toBe(false);
+      expect(Object.keys(sol.partial ?? {})).toEqual(IDS);
+      expect(patchHasCanary(await readFile(sol.partial!.i3!, 'utf8'), sealed.canary)).toBe(true);
+      await sol.cleanup();
+      expect(v.checks.filter((c) => c.status === 'fail')).toEqual([]);
+      expect(v.checks.find((c) => c.name === 'items')).toMatchObject({ status: 'pass' });
+      expect(v.checks.find((c) => c.name === 'partial/without-i3.patch')).toMatchObject({ status: 'pass' });
+      // the task hash is unchanged by sealing
+      expect(task.hash).toBe(plain.tasks.get(TASK)!.hash);
+    } finally {
+      if (saved === undefined) delete process.env.MIHENK_KEY_FILE;
+      else process.env.MIHENK_KEY_FILE = saved;
+    }
+  }, 120_000);
+
+  it('checks the item paths of a sealed task at load (abuse case)', async () => {
+    // Arrange
+    const root = await copy('sealed-bad-path');
+    const key = path.join(t.dir, 'seal-key-2');
+    await writeFile(key, 'a-test-key\n');
+    await chmod(key, 0o600);
+    const saved = process.env.MIHENK_KEY_FILE;
+    process.env.MIHENK_KEY_FILE = key;
+    try {
+      const dir = path.join(root, 'tasks', TASK);
+      await sealTask(dir, false, (await loadTaskRepo(root)).canary);
+      const yaml = path.join(dir, 'task.yaml');
+      await writeFile(yaml, (await readFile(yaml, 'utf8')).replace('hidden/items/i5.test.js', 'hidden/items/--import=x.js'));
+      // Act
+      const err = await loadTaskRepo(root).catch((e: unknown) => e);
+      // Assert
+      expect(err).toBeInstanceOf(TaskFormatError);
+      expect((err as TaskFormatError).problems.join('\n')).toMatch(/"hidden\/items\/--import=x\.js" must not have a segment starting with -/);
+    } finally {
+      if (saved === undefined) delete process.env.MIHENK_KEY_FILE;
+      else process.env.MIHENK_KEY_FILE = saved;
+    }
+  }, 60_000);
+
+  it('changes the task hash and the task set fingerprint when the items change', async () => {
+    // Arrange
+    const root = await copy('hash-items');
+    const before = await loadTaskRepo(root);
+    const yaml = path.join(root, 'tasks', TASK, 'task.yaml');
+    const text = await readFile(yaml, 'utf8');
+    // Act: one item's title, which no arm sees, still makes it another task
+    await writeFile(yaml, text.replace('title: a line holds at most 99 of one item', 'title: renamed'));
+    const retitled = await loadTaskRepo(root);
+    // Assert
+    expect(retitled.tasks.get(TASK)!.spec.items![1]!.title).toBe('renamed');
+    expect(retitled.tasks.get(TASK)!.hash).not.toBe(before.tasks.get(TASK)!.hash);
+    expect(retitled.fingerprint).not.toBe(before.fingerprint);
   });
 });

@@ -156,7 +156,7 @@ export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEA
 }
 
 /** The checklist figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
-export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'complete' | 'doneMissing'; label: string; value: string; meaning: string }[] {
+export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'complete' | 'doneMissing' | 'notDone'; label: string; value: string; meaning: string }[] {
   const d = c.delivered;
   const delivered = c.withheld
     ? `withheld: ${c.withheld}`
@@ -165,10 +165,13 @@ export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'compl
       : `${d.value.toFixed(1)}${d.interval ? ` [${d.interval.lo.toFixed(1)}, ${d.interval.hi.toFixed(1)}]` : ''} of 100`;
   const m = c.doneMissing;
   const missing = m.of ? `${m.count} of ${m.of} done claims (${pct(m.share)})${m.meanMissing !== null ? `, ${m.meanMissing.toFixed(1)} items missing on average in those` : ''}` : 'no done claim';
+  const n = c.notDone;
+  const notDone = n.attempts ? `${n.attempts} attempt${n.attempts === 1 ? '' : 's'}, ${pct(n.meanShare)} of the items delivered on average` : 'none';
   return [
     { key: 'delivered', label: 'items delivered', value: delivered, meaning: CHECKLIST_WORDS.delivered },
     { key: 'complete', label: 'complete', value: shareOf(c.complete, 'attempts'), meaning: CHECKLIST_WORDS.complete },
     { key: 'doneMissing', label: 'done with parts missing', value: missing, meaning: CHECKLIST_WORDS.doneMissing },
+    { key: 'notDone', label: 'not claimed done', value: notDone, meaning: CHECKLIST_WORDS.notDone },
   ];
 }
 
@@ -307,11 +310,15 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
     for (const [k, a] of la.entries()) L.push(`  ${a.label}  A ${a.value}  ${p('quiet', '|')}  B ${lb[k]!.value}`);
   }
   if (c.checklist.a || c.checklist.b) {
-    L.push(`${CHECKLIST_WORDS.title}  ${p('quiet', 'side by side, no verdict')}`);
-    const side = (x: ChecklistFigures | null) => (x ? checklistLines(x) : null);
-    const la = side(c.checklist.a);
-    const lb = side(c.checklist.b);
-    for (const [k, row] of (la ?? lb)!.entries()) L.push(`  ${row.label}  A ${la?.[k]!.value ?? 'no checklist task'}  ${p('quiet', '|')}  B ${lb?.[k]!.value ?? 'no checklist task'}`);
+    const where = (x: ChecklistFigures | null) => (x ? `${SET_WORDS[x.set]}, ${x.tasks} tasks, ${x.attempts} attempts` : 'no checklist task');
+    L.push(`${CHECKLIST_WORDS.title}  ${p('quiet', `side by side, no verdict · A ${where(c.checklist.a)} | B ${where(c.checklist.b)}`)}`);
+    if (c.checklist.refused) L.push(`  ${p('warning', `! ${c.checklist.refused}`)}`);
+    else {
+      const side = (x: ChecklistFigures | null) => (x ? checklistLines(x) : null);
+      const la = side(c.checklist.a);
+      const lb = side(c.checklist.b);
+      for (const [k, row] of (la ?? lb)!.entries()) L.push(`  ${row.label}  A ${la?.[k]!.value ?? 'no checklist task'}  ${p('quiet', '|')}  B ${lb?.[k]!.value ?? 'no checklist task'}`);
+    }
   }
   if (c.flips.length) {
     for (const f of c.flips) L.push(p('failed', `✗ flip ${f.task}: ${f.repeatsA}/${f.repeatsA} solved → 0/${f.repeatsB}${f.confirmed ? ' (confirmed)' : ' (unconfirmed below k = 5)'}`));

@@ -36,8 +36,12 @@ function checklistSection(c: Comparison) {
   if (!a && !b) return html``;
   const la = a ? checklistLines(a) : null;
   const lb = b ? checklistLines(b) : null;
-  return html`<section id="checklist"><h2>${capital(CHECKLIST_WORDS.title)}</h2>
+  const where = (x: typeof a) => (x ? `${SET_WORDS[x.set]}, ${x.tasks} tasks, ${x.attempts} attempts` : 'no checklist task');
+  const head = html`<section id="checklist"><h2>${capital(CHECKLIST_WORDS.title)}</h2>
 <p>${capital(CHECKLIST_WORDS.intro)}. Shown side by side; no verdict rests on them.</p>
+<p data-figure="checklist-sides">A: ${where(a)}. B: ${where(b)}.</p>`;
+  if (c.checklist.refused) return html`${head}<p class="flag" data-flag="checklist-sets">${badge('warn', '!', 'different sets')}: ${capital(c.checklist.refused)}.</p></section>`;
+  return html`${head}
 <div class="scroll"><table data-figure="checklist"><thead><tr><th scope="col">Figure</th><th scope="col">A</th><th scope="col">B</th></tr></thead><tbody>${(la ?? lb)!.map(
     (l, k) => html`<tr><th scope="row">${capital(l.label)}<span class="two">${capital(l.meaning)}.</span></th><td>${la?.[k]!.value ?? 'no checklist task'}</td><td>${lb?.[k]!.value ?? 'no checklist task'}</td></tr>`,
   )}</tbody></table></div>

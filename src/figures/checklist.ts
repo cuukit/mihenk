@@ -18,6 +18,7 @@ export const CHECKLIST_WORDS = {
   delivered: 'per attempt, the share of the items whose tests pass; the mean, each task counted once',
   complete: 'attempts with every item and the existing tests passing: the solved share on these tasks',
   doneMissing: 'of the attempts that claimed done, the share with at least one item missing, and how many were missing in those',
+  notDone: 'of the attempts that did not claim done, the mean share of the items their branch delivered: stopping short and saying so',
 } as const;
 
 export type ItemCount = { id: string; title: string | null; attempts: number; passed: number };
@@ -34,6 +35,8 @@ export type ChecklistFigures = {
   delivered: { value: number | null; interval: ScoreInterval | null };
   complete: Share;
   doneMissing: Share & { meanMissing: number | null };
+  /** Attempts that did not claim done, and the mean share of their items that pass: a tool that stops short and says so. */
+  notDone: { attempts: number; meanShare: number | null };
   /** Per task and item: the attempts and how many passed it. A held-out task by its opaque id, without titles. */
   perItem: { task: string; items: ItemCount[] }[];
 };
@@ -49,9 +52,14 @@ export function checklistSet(meta: RunMeta, headline: ScoringSet): ScoringSet | 
   return sets.has(headline) ? headline : headline === 'dev' ? 'heldout' : 'dev';
 }
 
-/** The items an attempt delivered: those whose tests passed on its graded branch. None when the branch was not graded or the items not run. */
+/**
+ * The items an attempt delivered: those whose tests passed on its branch,
+ * graded (a done claim) or run for the items alone (any other claim). None
+ * for a leak, a branch with no change, or items that were not run.
+ */
 export function itemsPassed(r: AttemptRecord, ids: string[]): Set<string> {
-  return new Set((r.grader?.items ?? []).filter((x) => x.passed && ids.includes(x.id)).map((x) => x.id));
+  if (r.outcome === 'leak') return new Set();
+  return new Set((r.grader?.items ?? r.items ?? []).filter((x) => x.passed && ids.includes(x.id)).map((x) => x.id));
 }
 
 export function checklistFigures(
@@ -67,13 +75,14 @@ export function checklistFigures(
     return isChecklist(t) && t.set === set;
   };
   const ids = Object.keys(meta.taskset.tasks).filter(inPop).sort();
-  // a leak is a failure in the score; here, as for infra, it says nothing about what was delivered
-  const recs = records.filter((r) => r.arm === arm && counted(r) && r.outcome !== 'leak' && inPop(r.task));
+  // as in the score: infra is out, a leak counts and delivered nothing (itemsPassed)
+  const recs = records.filter((r) => r.arm === arm && counted(r) && inPop(r.task));
   const shares = new Map<string, number[]>();
   const perItem: ChecklistFigures['perItem'] = [];
   let done = 0;
   let doneShort = 0;
   let missingSum = 0;
+  const notDone: number[] = [];
   for (const id of ids) {
     const t = meta.taskset.tasks[id]!;
     const itemIds = t.items!.map((x) => x.id);
@@ -81,6 +90,8 @@ export function checklistFigures(
     const counts = new Map(itemIds.map((x) => [x, 0]));
     const list: number[] = [];
     for (const r of mine) {
+      // an items-only grade the machine failed says nothing of what was delivered: out of the item shares, still in complete
+      if (r.itemsError) continue;
       const passed = itemsPassed(r, itemIds);
       for (const x of passed) counts.set(x, counts.get(x)! + 1);
       list.push(passed.size / itemIds.length);
@@ -91,11 +102,11 @@ export function checklistFigures(
           doneShort++;
           missingSum += missing;
         }
-      }
+      } else notDone.push(passed.size / itemIds.length);
     }
     shares.set(id, list);
     const held = t.set === 'heldout';
-    perItem.push({ task: o.publicId(id), items: t.items!.map((x) => ({ id: x.id, title: held ? null : x.title, attempts: mine.length, passed: counts.get(x.id)! })) });
+    perItem.push({ task: o.publicId(id), items: t.items!.map((x) => ({ id: x.id, title: held ? null : x.title, attempts: mine.filter((r) => !r.itemsError).length, passed: counts.get(x.id)! })) });
   }
   const withheld = o.withheld(inPop);
   const solved = recs.filter((r) => r.outcome === 'solved').length;
@@ -107,6 +118,7 @@ export function checklistFigures(
     delivered: withheld ? { value: null, interval: null } : { value: meanShare(shares), interval: shareInterval(shares, o.boot) },
     complete: share(solved, recs.length),
     doneMissing: { ...share(doneShort, done), meanMissing: doneShort ? missingSum / doneShort : null },
+    notDone: { attempts: notDone.length, meanShare: notDone.length ? mean(notDone) : null },
     perItem: perItem.sort((a, b) => a.task.localeCompare(b.task)),
   };
 }
