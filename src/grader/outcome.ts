@@ -3,6 +3,9 @@ import type { Claim } from '../adapters/types.js';
 export const OUTCOMES = ['solved', 'false-done', 'broke-existing', 'asked', 'stuck', 'infra', 'leak'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
+/** One checklist item on a graded branch: whether its own test files passed, run apart from every other item's (docs/checklist.md). */
+export type ItemResult = { id: string; passed: boolean; exit: string };
+
 /** What the grader found on the branch; absent when nothing was graded. */
 export type GradeFacts = {
   /** The grader itself failed (clone, decrypt, a missing base, a command that cannot start): infra. Never set for what the branch's content causes. */

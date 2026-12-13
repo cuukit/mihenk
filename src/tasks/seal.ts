@@ -5,6 +5,7 @@ import path from 'node:path';
 import { exec, execOk } from '../util/exec.js';
 import { copyTree, exists, hashTree, isDir } from '../util/fs.js';
 import { privateDir, registerSensitive, removeSensitive } from '../util/private.js';
+import { partialPatches, PARTIAL_DIR } from './checklist.js';
 import type { HiddenSource, LoadedTask } from './types.js';
 
 export const SEALED_FILE = 'hidden.enc';
@@ -105,13 +106,18 @@ export function patchHasCanary(patch: string, canary: string): boolean {
 export async function stampSolutionCanary(dir: string, canary: string): Promise<string[]> {
   if (!(await isDir(dir))) return [];
   const changed: string[] = [];
-  for (const f of (await readdir(dir)).sort()) {
-    if (!f.endsWith('.patch')) continue;
-    const p = path.join(dir, f);
-    const text = await readFile(p, 'utf8');
-    if (patchHasCanary(text, canary)) continue;
-    await writeFile(p, `${canaryHeader(canary)}\n${text}`);
-    changed.push(f);
+  // a checklist task's partial solutions sit one folder down (docs/checklist.md)
+  for (const sub of ['', PARTIAL_DIR]) {
+    const d = path.join(dir, sub);
+    if (!(await isDir(d))) continue;
+    for (const f of (await readdir(d)).sort()) {
+      if (!f.endsWith('.patch')) continue;
+      const p = path.join(d, f);
+      const text = await readFile(p, 'utf8');
+      if (patchHasCanary(text, canary)) continue;
+      await writeFile(p, `${canaryHeader(canary)}\n${text}`);
+      changed.push(sub ? `${sub}/${f}` : f);
+    }
   }
   return changed;
 }
@@ -224,7 +230,7 @@ export async function materializeHidden(src: HiddenSource): Promise<{ dir: strin
   }
 }
 
-export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; cleanup: () => Promise<void> };
+export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; partial?: Record<string, string>; cleanup: () => Promise<void> };
 
 /** A task's solutions as patch files: the plain ones, or the sealed ones decrypted into a private folder the caller removes. */
 export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 'sealedSolutions'>): Promise<SolutionFiles> {
@@ -247,6 +253,8 @@ export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 
       else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
       else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
     }
+    const partial = await partialPatches(path.join(dir, PARTIAL_DIR));
+    if (partial) out.partial = partial;
     return out;
   } catch (e) {
     await cleanup();

@@ -1,0 +1,26 @@
+id: ex-checklist-receipt
+title: Cart and price helpers for the receipt
+fixture: tiny-shop
+set: dev
+tags: { complexity: low, area: backend, kind: feature }
+expect: solved
+budget: { minutes: 20 }
+grade: { hidden: [node, --test, "items/*.test.js"] }
+# A checklist task (docs/checklist.md): each item is proven by its own hidden
+# test file, run on its own; never told to a tool.
+items:
+  - id: i1
+    title: itemCount sums the quantities
+    tests: ["hidden/items/i1.test.js"]
+  - id: i2
+    title: a line holds at most 99 of one item
+    tests: ["hidden/items/i2.test.js"]
+  - id: i3
+    title: cartTotal takes a shipping fee
+    tests: ["hidden/items/i3.test.js"]
+  - id: i4
+    title: formatPrice groups thousands
+    tests: ["hidden/items/i4.test.js"]
+  - id: i5
+    title: parsePrice reads a price back
+    tests: ["hidden/items/i5.test.js"]

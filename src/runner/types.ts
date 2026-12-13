@@ -1,6 +1,7 @@
 import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
 import type { Evidence, TouchedTests } from '../grader/evidence.js';
-import type { Outcome } from '../grader/outcome.js';
+import type { ItemResult, Outcome } from '../grader/outcome.js';
+export type { ItemResult };
 import type { ModelSetting } from '../models/settings.js';
 import type { Area, Complexity, Kind, TaskSet, Track } from '../tasks/types.js';
 
@@ -24,6 +25,8 @@ export type TaskMeta = {
   gateRedAtBase?: boolean;
   /** Its hidden tests and solutions were sealed (encrypted) when the run started; plain files lie readable on disk. Absent in runs stored before it was recorded: not known. */
   sealed?: boolean;
+  /** A checklist task's items, by id and title (docs/checklist.md); absent on any other task. */
+  items?: { id: string; title: string }[];
 };
 
 export type TaskSource = { repo: string; license: string; base?: string; fix?: string; pr?: string; issue?: string; merged?: string };
@@ -197,6 +200,8 @@ export type GraderSummary = {
    */
   evidence?: Evidence;
   touchedTests?: TouchedTests;
+  /** A checklist task's items, each run on its own (docs/checklist.md); absent when the hidden step was not reached, or on any other task. */
+  items?: ItemResult[];
 };
 
 /** runs/<id>/attempts/<task>/<arm>/<n>/attempt.json */

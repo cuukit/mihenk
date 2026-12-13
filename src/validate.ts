@@ -4,7 +4,8 @@ import { registerSecret } from './adapters/env.js';
 import { gradeBranch, type GradeResult } from './grader/grade.js';
 import { ALWAYS_PROTECTED, isProtected, protectionFor, walkEntries } from './grader/protect.js';
 import { materializeHidden, materializeSolutions, patchHasCanary } from './tasks/seal.js';
-import type { Complexity, LoadedTask, TaskRepo, TaskSet, Track } from './tasks/types.js';
+import type { ChecklistItem, Complexity, LoadedTask, TaskRepo, TaskSet, Track } from './tasks/types.js';
+import { itemFileProblems, PARTIAL_DIR } from './tasks/checklist.js';
 import { listFiles } from './util/fs.js';
 import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
@@ -80,8 +81,8 @@ export function patchFiles(patch: string): string[] {
   return [...files];
 }
 
-export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
-const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed]);
+export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'> & Partial<Pick<GradeResult, 'items'>>;
+const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed, g.items?.map((x) => [x.id, x.passed]) ?? null]);
 /**
  * Why a grading's failing hidden tests prove nothing, or null when they do:
  * a tree that did not install or build, or a grader that failed, fails its
@@ -98,6 +99,83 @@ export function unprovenHiddenFailure(g: Pick<GradeResult, 'installOk' | 'buildO
 /** The hidden tests fail, and for what they test: the tree installed and built and the grader ran. */
 export function hiddenFailedCleanly(g: GradeResult): boolean {
   return g.hiddenPassed === false && !unprovenHiddenFailure(g);
+}
+
+type SolutionKind = 'reference' | 'alt' | 'wrong' | 'partial';
+
+/** A solution's name as validate shows it: a partial one with its folder. */
+function solutionName(file: string): string {
+  return path.basename(path.dirname(file)) === PARTIAL_DIR ? `${PARTIAL_DIR}/${path.basename(file)}` : path.basename(file);
+}
+
+const failedItems = (g: GradeResult) => (g.items ?? []).filter((x) => !x.passed).map((x) => x.id);
+const passedItems = (g: GradeResult) => (g.items ?? []).filter((x) => x.passed).map((x) => x.id);
+const list = (ids: string[]) => (ids.length ? ids.join(', ') : 'none');
+
+export type PartialGrade = { applied: boolean; err: string | null; grade: GradeResult | null; touched: string[] };
+
+/**
+ * A checklist task's admission (docs/checklist.md): every item fails on the
+ * base and passes with the reference; each `partial/without-<id>.patch`
+ * applies, fails exactly its item and passes every other and the existing
+ * tests. An item's failure counts only on a tree that installed and built
+ * and whose grader ran, as for a wrong solution.
+ */
+export function checklistChecks(items: ChecklistItem[], base: GradeResult, reference: GradeResult | null, partial: Map<string, PartialGrade>): Check[] {
+  const out: Check[] = [];
+  const ids = items.map((x) => x.id);
+  const add = (name: string, status: Check['status'], detail: string) => out.push({ name, status, detail });
+  const ran = (g: GradeResult) => !!g.items && g.items.length === items.length;
+
+  const why = unprovenHiddenFailure(base);
+  if (why) add('items at base', 'fail', `the base's item failures prove nothing: ${why}`);
+  else if (!ran(base)) add('items at base', 'fail', 'the items were not run on the base');
+  else if (passedItems(base).length) add('items at base', 'fail', `the untouched base passes ${list(passedItems(base))}: ${passedItems(base).length === 1 ? 'that item tests' : 'those items test'} nothing`);
+  else add('items at base', 'pass', `the untouched base fails all ${items.length} items`);
+
+  if (!reference) add('items with reference', 'fail', 'no graded reference.patch');
+  else if (!ran(reference)) add('items with reference', 'fail', `the items were not run with the reference: ${describeGrade(reference)}`);
+  else if (failedItems(reference).length || !reference.existingPassed) {
+    add('items with reference', 'fail', `the reference must pass every item and the existing tests: fails ${list(failedItems(reference))}; existing ${reference.existingPassed ? 'pass' : 'fail'}`);
+  } else add('items with reference', 'pass', `the reference passes all ${items.length} items and the existing tests`);
+
+  for (const id of ids) {
+    const name = `partial/without-${id}.patch`;
+    const p = partial.get(id);
+    if (!p) {
+      add(name, 'fail', `is missing: every item needs the reference with only that item left out`);
+      continue;
+    }
+    if (!p.applied) {
+      add(name, 'fail', `does not apply to the fixture: ${(p.err ?? 'not applied').split('\n')[0]}`);
+      continue;
+    }
+    const g = p.grade;
+    if (!g) {
+      add(name, 'fail', 'was not graded');
+      continue;
+    }
+    const unproven = unprovenHiddenFailure(g);
+    if (unproven) {
+      add(name, 'fail', `its item failures prove nothing: ${unproven}`);
+      continue;
+    }
+    if (!ran(g)) {
+      add(name, 'fail', 'the items were not run');
+      continue;
+    }
+    const failed = failedItems(g);
+    const problems = [
+      ...(failed.includes(id) ? [] : [`${id} passes`]),
+      ...(failed.filter((x) => x !== id).length ? [`it also fails ${list(failed.filter((x) => x !== id))}`] : []),
+      ...(g.existingPassed ? [] : ['the existing tests fail']),
+    ];
+    const prot = p.touched.length ? ` (it changes protected ${p.touched.join(', ')}: the grader restores them from the base)` : '';
+    add(name, problems.length ? 'fail' : 'pass', problems.length ? `must fail exactly ${id}, pass every other item and the existing tests: ${problems.join('; ')}${prot}` : `fails ${id} alone; the other ${items.length - 1} items and the existing tests pass${prot}`);
+  }
+  const strays = [...partial.keys()].filter((id) => !ids.includes(id));
+  if (strays.length) add('partial solutions', 'fail', `${strays.map((id) => `partial/without-${id}.patch`).join(', ')}: no item with ${strays.length === 1 ? 'that id' : 'those ids'}`);
+  return out;
 }
 
 export const describeGrade = (g: Verdict) =>
@@ -382,6 +460,11 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
         const checked = files.length - files.filter((f) => exempt.has(f)).length;
         add('canary', missing.length ? 'fail' : 'pass', missing.length ? `no canary in ${missing.join(', ')}` : `in all ${checked} hidden files${exempt.size ? ` (${exempt.size} exempt)` : ''}`);
       }
+      if (task.spec.items) {
+        // a sealed task's item files are seen only here; a plain one's were checked by the loader too
+        const problems = itemFileProblems(task.spec.items, files, task.fixture.spec);
+        add('items', problems.length ? 'fail' : 'pass', problems.length ? problems.join('; ') : `${task.spec.items.length} items own every hidden test file`);
+      }
       if (exempt.size) {
         // an exemption is for a file that cannot hold a comment; anything else carries the canary like every hidden file
         const absent = [...exempt].filter((f) => !files.includes(f));
@@ -401,10 +484,11 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
   const sol = await materializeSolutions(task);
   let ws: Workspace | undefined;
   try {
-    const all = [sol.reference, ...sol.alt, ...sol.wrong].filter((f): f is string => !!f);
+    const partials = Object.entries(sol.partial ?? {}).sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true }));
+    const all = [sol.reference, ...sol.alt, ...sol.wrong, ...partials.map(([, f]) => f)].filter((f): f is string => !!f);
     if (all.length) {
       const unstamped: string[] = [];
-      for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(path.basename(f));
+      for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(solutionName(f));
       const fix = task.sealedSolutions ? '`mihenk unseal`, `mihenk stamp`, then `mihenk seal` again' : '`mihenk stamp` adds it (`mihenk seal` stamps before it seals)';
       add(
         'solutions canary',
@@ -456,15 +540,17 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     }
 
     // Every branch is made first, one at a time (they share the work tree); the gradings, each in its own clones, then run `jobs` at a time.
-    const solutions: { file: string; kind: 'reference' | 'alt' | 'wrong' }[] = [
+    // a checklist task's partial solutions are part of its admission core: the quick check grades them too
+    const solutions: { file: string; kind: SolutionKind }[] = [
       ...(sol.reference ? [{ file: sol.reference, kind: 'reference' as const }] : []),
       ...(quick ? [] : sol.alt.map((file) => ({ file, kind: 'alt' as const }))),
       ...sol.wrong.map((file) => ({ file, kind: 'wrong' as const })),
+      ...(task.spec.items ? partials.map(([, file]) => ({ file, kind: 'partial' as const })) : []),
     ];
-    const applied: { name: string; kind: 'reference' | 'alt' | 'wrong'; branch: string | null; err: string | null; touched: string[] }[] = [];
+    const applied: { name: string; kind: SolutionKind; branch: string | null; err: string | null; touched: string[] }[] = [];
     for (const s of solutions) {
-      const name = path.basename(s.file);
-      const branch = `validate/${name.replace(/\.patch$/, '')}`;
+      const name = solutionName(s.file);
+      const branch = `validate/${name.replace(/\.patch$/, '').replace(/\//g, '-')}`;
       const err = await timed('validate: apply patch', () => applyOnBranch(w, s.file, branch));
       const touched = patchFiles(await readFile(s.file, 'utf8')).filter((f) => isProtected(f, spec));
       applied.push({ name, kind: s.kind, branch: err ? null : branch, err, touched });
@@ -510,6 +596,8 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
 
       let refGrades: GradeResult[] = [];
       for (const a of applied) {
+        // checklistChecks reads the partial solutions, applied or not
+        if (a.kind === 'partial') continue;
         if (a.err) {
           add(a.name, 'fail', `does not apply to the fixture: ${a.err.split('\n')[0]}`);
           continue;
@@ -528,6 +616,15 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
           const ok = !g.graderError && g.installOk && g.existingPassed && (g.hiddenPassed ?? true);
           add(a.name, ok ? 'pass' : 'fail', `must pass hidden and existing tests: ${describeGrade(g)}${!ok && a.touched.length ? ` (it changes protected ${a.touched.join(', ')}: release them with unprotected: if the task needs them)` : ''}`);
         }
+      }
+
+      if (task.spec.items) {
+        const partial = new Map<string, { applied: boolean; err: string | null; grade: GradeResult | null; touched: string[] }>();
+        for (const [id] of partials) {
+          const a = applied.find((x) => x.kind === 'partial' && x.name === `partial/without-${id}.patch`);
+          partial.set(id, { applied: !!a?.branch, err: a?.err ?? null, grade: solGrades.get(a?.name ?? '')?.[0] ?? null, touched: a?.touched ?? [] });
+        }
+        for (const c of checklistChecks(task.spec.items, b, refGrades[0] ?? null, partial)) add(c.name, c.status, c.detail);
       }
 
       // the grader gives the same answer every time

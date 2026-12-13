@@ -212,6 +212,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     track: t.track,
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+    ...(t.spec.items ? { items: t.spec.items.map((i) => ({ id: i.id, title: i.title })) } : {}),
     sealed: isSealed(t),
   };
 }
@@ -219,7 +220,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
 /** No plain hidden test and no plain solution of the task lies readable on disk. */
 export function isSealed(t: LoadedTask): boolean {
   const s = t.solutions;
-  return t.hidden.kind !== 'plain' && s.reference === null && !s.alt.length && !s.wrong.length;
+  return t.hidden.kind !== 'plain' && s.reference === null && !s.alt.length && !s.wrong.length && !Object.keys(s.partial ?? {}).length;
 }
 
 export class FullTierRefused extends Error {
@@ -503,6 +504,7 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
           ...(grade.graderError ? { graderError: grade.graderError } : {}),
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
           ...(grade.touchedTests ? { touchedTests: grade.touchedTests } : {}),
+          ...(grade.items ? { items: grade.items } : {}),
         }
       : null,
     canaryHits: t.canaryHits,

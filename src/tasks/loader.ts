@@ -2,8 +2,9 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
-import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
+import { exists, hashTree, isDir, listFiles, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
+import { itemFileProblems, parseItems, partialPatches, PARTIAL_DIR } from './checklist.js';
 import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
@@ -172,6 +173,8 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     if (typeof o.gate_red_at_base !== 'boolean') c.fail('gate_red_at_base', 'must be true or false');
     else gateRedAtBase = o.gate_red_at_base;
   }
+  const items = parseItems(o.items, c);
+  if (items && expect === 'asked') c.fail('items', 'a checklist task expects "solved": a trap has no items');
   if (set === 'trap' && expect && expect !== 'asked') c.fail('expect', 'a task in the trap set must expect "asked"');
   if (set && set !== 'trap' && expect === 'asked') c.fail('expect', `only a trap may expect "asked"; this task is in the ${set} set`);
   for (const k of Object.keys(o)) {
@@ -200,6 +203,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
       ...(canaryExempt.length ? { canaryExempt } : {}),
       ...(gateRedAtBase !== undefined ? { gateRedAtBase } : {}),
+      ...(items ? { items } : {}),
     },
     errors: [],
   };
@@ -224,6 +228,7 @@ const TASK_KEYS = [
   'timeout_minutes',
   'canary_exempt',
   'gate_red_at_base',
+  'items',
 ];
 
 function describeValue(v: unknown): string {
@@ -368,8 +373,11 @@ async function listPatches(dir: string): Promise<LoadedTask['solutions']> {
     else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
     else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
   }
+  const partial = await partialPatches(path.join(dir, PARTIAL_DIR));
+  if (partial) out.partial = partial;
   return out;
 }
+
 
 export type LoadOptions = {
   /** Load only these tasks (they must be listed in taskset.yaml). */
@@ -467,6 +475,12 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       problems.push(...fm.errors);
       source = fm.info;
       if (source?.base && spec.base && source.base !== spec.base) problems.push(`${sourceFile}: front matter: base ${source.base} differs from task.yaml's base ${spec.base}`);
+    }
+    if (spec.items) {
+      // the grader runs each item's files with the fixture's test_files command
+      if (!fixture.spec.testFiles) problems.push(`${file}: items: fixture ${fixture.spec.id} has no test_files command, which runs each item's files on their own (docs/checklist.md)`);
+      // a sealed task's files are checked once validate decrypts them
+      if (hidden.kind === 'plain') for (const p of itemFileProblems(spec.items, await listFiles(hidden.dir), fixture.spec)) problems.push(`${file}: ${p}`);
     }
     if (spec.canaryExempt?.length && hidden.kind === 'none') problems.push(`${file}: canary_exempt: names hidden files but the task has no hidden/`);
     const runs = fixtureForTask(fixture, spec);
