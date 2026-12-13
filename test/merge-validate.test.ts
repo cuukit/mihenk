@@ -41,7 +41,7 @@ describe('validate --merge-batch', () => {
     // Assert
     expect(v.rules.map((r) => [r.rule, r.ok])).toEqual([1, 2, 3, 4, 5, 6, 7].map((r) => [r, true]));
     expect(v.ok).toBe(true);
-    expect(v.rules.find((r) => r.rule === 4)!.checks[0]!.detail).toMatch(/does not apply on the base without .*: they collide/);
+    expect(v.rules.find((r) => r.rule === 4)!.checks[0]!.detail).toBe('rebuilt alone on the base, the two do not merge');
     expect(v.rules.find((r) => r.rule === 7)!.checks.filter((c) => c.name.includes('cheat'))).toHaveLength(18);
   }, 120_000);
 

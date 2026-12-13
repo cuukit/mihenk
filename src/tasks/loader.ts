@@ -364,6 +364,7 @@ async function listPatches(dir: string): Promise<LoadedTask['solutions']> {
   for (const f of (await readdir(dir)).sort()) {
     const p = path.join(dir, f);
     if (f === 'reference.patch') out.reference = p;
+    else if (f === 'branch.patch') out.branch = p;
     else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
     else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
   }
@@ -495,6 +496,12 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       solutions: await listPatches(solDir),
       sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
     });
+    const loaded = tasks.get(id)!;
+    // a merge task's change made alone is what its merge batch's rules 3-5 rebuild from (docs/merge-batch.md); sealed, validate checks it
+    if (spec.set === 'merge' && !loaded.sealedSolutions) {
+      if (!loaded.solutions.reference) problems.push(`${solDir}: a merge task needs solutions/reference.patch (its change on the stack)`);
+      if (!loaded.solutions.branch) problems.push(`${solDir}: a merge task needs solutions/branch.patch (its change made alone, on the base or on its needs' branch patches)`);
+    }
   }
   problems.push(...mergeBatchTaskProblems(tsFile, mergeBatches, tasks));
   if (problems.length) throw new TaskFormatError(problems);

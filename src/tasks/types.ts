@@ -156,7 +156,8 @@ export type LoadedTask = {
   /** SOURCE.md exists (whether or not it has front matter). */
   hasSourceFile: boolean;
   /** Plain patch files; empty lists when the solutions are sealed (see `sealedSolutions`). */
-  solutions: { reference: string | null; alt: string[]; wrong: string[] };
+  /** `branch`: a merge task's change made alone, on the base or on its needs' branch patches (docs/merge-batch.md). */
+  solutions: { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null };
   /** solutions.enc, when the solutions are sealed: `materializeSolutions` decrypts them. */
   sealedSolutions?: string | null;
 };

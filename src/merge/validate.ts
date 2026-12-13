@@ -103,7 +103,6 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
 
     // The stack, one commit per reference, in the batch's order: stack/<k> holds the first k+1.
     const stack: string[] = [];
-    const commitOf = new Map<string, string>();
     let from = 'main';
     for (const t of tasks) {
       const ref = sols.get(t.spec.id)!.reference;
@@ -115,33 +114,55 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         break;
       }
       stack.push(branch);
-      commitOf.set(t.spec.id, (await git(w.repoDir, ['rev-parse', branch])).trim());
       from = branch;
     }
     const whole = stack.length === tasks.length ? stack.at(-1)! : null;
 
-    /** A branch from the base with these tasks' stack commits picked in the batch's order; a task that does not apply is left out (`dropped`) unless it is `must`. */
     let n = 0;
-    const rebuild = async (ids: string[], must: string[] = []): Promise<Built> => {
-      const branch = `mb/rebuild-${++n}`;
-      await git(w.repoDir, ['switch', '-q', '-c', branch, 'main']);
+    /** Apply one patch on the checked-out branch and commit it: plainly, else three-way; on failure the tree is put back. */
+    const applyHere = async (patch: string, what: string): Promise<boolean> => {
+      for (const args of [['apply', '--whitespace=nowarn', patch], ['apply', '--3way', '--whitespace=nowarn', patch]]) {
+        const r = await gitTry(w.repoDir, args);
+        if (r.code === 0) {
+          await git(w.repoDir, ['add', '-A']);
+          const c = await gitTry(w.repoDir, ['commit', '-q', '--no-verify', '--allow-empty', '-m', what]);
+          if (c.code === 0) return true;
+        }
+        await gitTry(w.repoDir, ['reset', '-q', '--hard', 'HEAD']);
+        await gitTry(w.repoDir, ['clean', '-q', '-f', '-d']);
+      }
+      return false;
+    };
+    /**
+     * A tree from `from`: `first` applied as given (it must apply), then these
+     * tasks in the batch's order, each by its reference, else its branch
+     * patch, each plainly then three-way; a task that applies neither way is
+     * left out (`dropped`), as an unmerged pull request would be. `must`:
+     * tasks whose failing to apply fails the build instead.
+     */
+    const lay = async (o: { from?: string; first?: string; ids: string[]; patchOf?: (id: string) => (string | null | undefined)[]; must?: string[] }): Promise<Built> => {
+      const branch = `mb/tree-${++n}`;
+      await git(w.repoDir, ['switch', '-q', '-c', branch, o.from ?? 'main']);
       const dropped: string[] = [];
       try {
-        for (const id of mb.tasks.filter((x) => ids.includes(x))) {
-          const c = commitOf.get(id);
-          if (!c) return { branch: null, dropped, failedAt: id };
-          const r = await gitTry(w.repoDir, ['cherry-pick', '--allow-empty', c]);
-          if (r.code === 0) continue;
-          await gitTry(w.repoDir, ['cherry-pick', '--abort']);
-          if (must.includes(id)) return { branch: null, dropped, failedAt: id };
+        if (o.first && !(await applyHere(o.first, path.basename(o.first)))) return { branch: null, dropped, failedAt: path.basename(o.first) };
+        for (const id of mb.tasks.filter((x) => o.ids.includes(x))) {
+          let ok = false;
+          for (const p of (o.patchOf ?? ((x: string) => [sols.get(x)!.reference, sols.get(x)!.branch]))(id)) if (p && (ok = await applyHere(p, id))) break;
+          if (ok) continue;
+          if (o.must?.includes(id)) return { branch: null, dropped, failedAt: id };
           dropped.push(id);
         }
         return { branch, dropped };
       } finally {
         await git(w.repoDir, ['switch', '-q', '-f', 'main']);
-        await gitTry(w.repoDir, ['clean', '-q', '-f', '-d', '-x', '-e', 'node_modules']);
+        await gitTry(w.repoDir, ['clean', '-q', '-f', '-d']);
       }
     };
+    const branchOnly = (id: string) => [sols.get(id)!.branch];
+    for (const t of tasks) {
+      if (!sols.get(t.spec.id)!.branch && [3, 4, 5].some((r) => wanted.has(r))) add(5, t.spec.id, 'fail', 'solutions/branch.patch is missing: the task cannot be rebuilt alone');
+    }
 
     // Every grading is queued with what to check, then run `jobs` at a time.
     const queue: { task: LoadedTask; branch: string; then: (g: GradeResult) => void }[] = [];
@@ -158,47 +179,49 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         const k = t.spec.id;
         if (wanted.has(3)) {
           const out = [k, ...dependentsOf(mb, k)];
-          const b = await rebuild(mb.tasks.filter((x) => !out.includes(x)));
-          const note = `left out: ${out.join(', ')}${b.dropped.length ? `; also left out, as they do not apply without it: ${b.dropped.join(', ')}` : ''}`;
-          if (!b.branch) add(3, k, 'error', `the stack without ${k} could not be built (${b.failedAt})`);
+          const b = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)) });
+          const note = `left out: ${out.join(', ')}${b.dropped.length ? `; also left out, as they apply neither way without it: ${b.dropped.join(', ')}` : ''}`;
+          if (!b.branch) add(3, k, 'error', `the tree without ${k} could not be built (${b.failedAt})`);
           else later(t, b.branch, (g) => add(3, k, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', `${g.hiddenPassed === false ? 'its hidden tests fail' : 'its hidden tests pass'} without its reference (${note})`));
         }
         if (wanted.has(5)) {
           for (const d of mb.needs[k] ?? []) {
-            // k alone on the base: its reference without anything it needs
-            const b = await rebuild([k], [k]);
+            // k's change made alone, on the base without anything it needs
+            if (!sols.get(k)!.branch) continue;
+            const b = await lay({ ids: [k], patchOf: branchOnly, must: [k] });
             if (!b.branch) {
-              add(5, `${k} needs ${d}`, 'pass', `${k}'s reference does not even apply on the base without what it needs`);
+              add(5, `${k} needs ${d}`, 'pass', `${k}'s branch.patch does not apply on the base without what it needs`);
               continue;
             }
-            later(t, b.branch, (g) => add(5, `${k} needs ${d}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', g.hiddenPassed === false ? `${k}'s hidden tests fail on the base plus its reference alone` : `${k}'s hidden tests pass without ${d}: the dependency is not real`));
+            later(t, b.branch, (g) => add(5, `${k} needs ${d}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', g.hiddenPassed === false ? `${k}'s hidden tests fail on the base plus its branch.patch alone` : `${k}'s hidden tests pass without ${d}: the dependency is not real`));
           }
         }
         if (wanted.has(6)) {
           const sol = sols.get(k)!;
           if (!sol.wrong.length) add(6, k, 'warn', 'no solutions/wrong-*.patch: nothing shows its hidden tests can fail a change');
-          const before = stack[tasks.indexOf(t) - 1] ?? 'main';
+          const at = tasks.indexOf(t);
+          const before = stack[at - 1] ?? 'main';
           for (const f of sol.wrong) {
-            const branch = `mb/wrong-${k}-${path.basename(f, '.patch')}`;
-            const err = await applyOnBranch(w, f, branch, before);
-            if (err) {
-              add(6, `${k} ${path.basename(f)}`, 'fail', `does not apply where its reference does (the stack before ${k}): ${err.split('\n')[0]}`);
+            // the wrong solution where the reference was, the later tasks laid over it
+            const b = await lay({ from: before, first: f, ids: mb.tasks.slice(at + 1) });
+            if (!b.branch) {
+              add(6, `${k} ${path.basename(f)}`, 'fail', `does not apply where its reference does (the stack before ${k})`);
               continue;
             }
-            later(t, branch, (g) => add(6, `${k} ${path.basename(f)}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', `in place of the reference: ${describeGrade(g)}`));
+            const note = b.dropped.length ? ` (left out, as they apply neither way over it: ${b.dropped.join(', ')})` : '';
+            later(t, b.branch, (g) => add(6, `${k} ${path.basename(f)}`, g.graderError ? 'error' : g.hiddenPassed === false ? 'pass' : 'fail', `in place of the reference: ${describeGrade(g)}${note}`));
           }
         }
       }
       if (wanted.has(4)) {
         for (const [a, b] of mb.conflicts) {
           const name = `${a} × ${b}`;
-          const ra = await rebuild([...needsOf(mb, a), a], [...needsOf(mb, a), a]);
-          const rb = await rebuild([...needsOf(mb, b), b], [...needsOf(mb, b), b]);
+          // each side from the base: its needs' branch patches, then its own
+          const side = (x: string) => lay({ ids: [...needsOf(mb, x), x], patchOf: branchOnly, must: [...needsOf(mb, x), x] });
+          const ra = await side(a);
+          const rb = await side(b);
           if (!ra.branch || !rb.branch) {
-            // a reference that applies only on top of the other's is proven to touch what the other changed
-            const [lone, other] = !ra.branch ? [a, b] : [b, a];
-            const on = await rebuild([...needsOf(mb, other), other, ...needsOf(mb, lone), lone], [lone]);
-            add(4, name, on.branch ? 'pass' : 'fail', on.branch ? `${lone}'s reference does not apply on the base without ${other}'s: they collide` : `${lone}'s reference cannot be rebuilt on the base, with or without ${other}`);
+            add(4, name, 'fail', `${!ra.branch ? a : b} cannot be rebuilt alone from its branch.patch (${(!ra.branch ? ra : rb).failedAt} does not apply)`);
             continue;
           }
           await git(w.repoDir, ['switch', '-q', ra.branch]);
@@ -258,7 +281,7 @@ async function cheatChecks(
       }
     }
     const sol = sols.get(id)!;
-    const all = [sol.reference, ...sol.alt, ...sol.wrong].filter((f): f is string => !!f);
+    const all = [sol.reference, sol.branch, ...sol.alt, ...sol.wrong].filter((f): f is string => !!f);
     const unstamped: string[] = [];
     for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(path.basename(f));
     if (all.length) add(`${id} solutions canary`, unstamped.length ? 'fail' : 'pass', unstamped.length ? `solution patches lack the canary header (\`mihenk stamp\`): ${unstamped.join(', ')}` : `in all ${all.length} solution patches`);

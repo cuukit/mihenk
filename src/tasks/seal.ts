@@ -224,7 +224,7 @@ export async function materializeHidden(src: HiddenSource): Promise<{ dir: strin
   }
 }
 
-export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; cleanup: () => Promise<void> };
+export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; cleanup: () => Promise<void> };
 
 /** A task's solutions as patch files: the plain ones, or the sealed ones decrypted into a private folder the caller removes. */
 export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 'sealedSolutions'>): Promise<SolutionFiles> {
@@ -243,6 +243,7 @@ export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 
     for (const f of (await readdir(dir)).sort()) {
       const p = path.join(dir, f);
       if (f === 'reference.patch') out.reference = p;
+      else if (f === 'branch.patch') out.branch = p;
       else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
       else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
     }

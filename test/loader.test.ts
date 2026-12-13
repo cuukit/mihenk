@@ -234,6 +234,11 @@ describe('loading a task repository', () => {
       expect((await problems()).join('\n')).toMatch(/"ex-merge-max-quantity" is a merge task in no merge batch/);
     });
 
+    it('a merge task without its branch.patch', async () => {
+      await rm(path.join(root, 'tasks', 'ex-merge-quantity-message', 'solutions', 'branch.patch'));
+      expect((await problems()).join('\n')).toMatch(/ex-merge-quantity-message\/solutions: a merge task needs solutions\/branch\.patch/);
+    });
+
     it('a base that is neither repo nor a full sha', async () => {
       await withMergeBatches(MB.replace('base: repo', 'base: main'));
       expect((await problems()).join('\n')).toMatch(/merge_batches\.tiny-merge\.base: must be 'repo' or a full 40-character/);
