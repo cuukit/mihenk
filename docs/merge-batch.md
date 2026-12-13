@@ -150,6 +150,19 @@ these hold:
 - **Lonca learns of a merge by polling the stand-in `gh`** (once a minute per
   waiting task in 12.5.7). That wait is Lonca's own and is inside its wall
   time.
+- **Lonca's hand-overs are rate-limited.** The connected-assistant channel
+  takes 10 writes a minute, so N > 10 stories reach Lonca over minutes; that
+  spread is inside Lonca's wall time.
+- **Lonca's settle times are quantised** by Mihenk's poll of its events and
+  task states (up to 20 seconds a look), so a Lonca time is late by up to
+  that much.
+- **A task whose change reached `main` only through another task's pull
+  request**, while its own pull request stays open (its head holds
+  something `main` does not), ends `unmerged` and is not graded, though its
+  change may be on `main`.
+- **The stand-in answers only the `gh` calls it knows**; any other exits
+  non-zero, and a tool that relies on one sees a failure a real GitHub would
+  not give.
 
 ## Implementation facts
 
@@ -167,12 +180,31 @@ which may read the remote, can run the world's `gh`. Every arm's stand-in
   --write-tree` of `main` and the pull request's head; when it reports no
   conflict, `git commit-tree` with `main` and the head as parents (a
   `--no-ff` merge, by the identity "Mihenk World") and `git update-ref` of
-  `main` from its old value to the merge. A head `main` already holds is
-  merged as it stands, with no new commit. Drafts merge like any pull
-  request: the world reads no flag but the base.
+  `main` from its old value to the merge. A pull request whose head `main`
+  already holds (another pull request carried its commits) is merged by
+  containment: it reads as merged, with no merge commit of its own, and the
+  state names the commit of `main` that held it (`containedIn`). Drafts
+  merge like any pull request: the world reads no flag but the base. The
+  world needs git 2.38 or later (`merge-tree --write-tree`); an older git
+  is refused as infra before any arm starts. A merge attempt git itself
+  fails is noted once per pair of head and `main`, and tried again.
 - **One lock** (a directory made atomically, the stand-in `gh`'s own) is
   held around every reading and writing of the state, so two pushes or two
-  calls at once never merge from the same `main`.
+  calls at once never merge from the same `main`. The lock holds its
+  owner's token and only the owner removes it. A lock whose holder is no
+  longer alive is taken after 2 seconds; any lock after 60.
+- **A world's state is never read leniently.** If `gh.json` cannot be read,
+  the stand-in exits 98 and changes nothing; the runner makes that arm and
+  repeat infra. (The per-task stand-in of an ordinary attempt keeps its
+  lenient reading.)
+- **The stand-in answers only the calls it knows:** `gh pr
+  create|view|list|edit|ready|checks`, `gh repo view`, `gh api user`, `gh
+  api graphql` (a pull request's conversation), `gh api --method POST
+  .../issues/<n>/comments`, `gh run view|rerun`, `gh auth status`; `gh pr
+  merge` is refused. Any other call exits non-zero with "no fake for".
+  Lonca's stacked-base status (`gh api --method POST .../statuses/<sha>`)
+  is among those; Lonca logs it and goes on, and a merge batch gives Lonca
+  no stack.
 - **Retrying** does not wait for a tool to call `gh`. The rule (merge every
   open pull request against `main` that merges cleanly, again until nothing
   changes) is applied: by the remote's `post-receive` hook after every push
@@ -196,16 +228,48 @@ changes only through pull requests"), and counts it: the record's
 base but `main` (`gh pr create --base`, `gh pr edit --base`), a pull request
 whose head is `main`, and one whose head is not on the remote.
 
-A tool's processes can still write the remote's files directly; that is
-detected, not prevented: every commit on `main`'s first-parent line that the
-world did not make is listed in the record (`foreignOnMain`), and its
-changes are scanned for the canary as every task's.
+A tool's processes can still write the remote's files and the world's state
+directly; that is detected, not prevented. The runner keeps its own ledger
+of what it saw at every look (`world-ledger.jsonl`, in the run's folder,
+which no arm is given) and audits the end from git's objects:
 
-**Which pull request is a task's:** for Claude Code, the pull requests whose
-head is the task's branch `mihenk/<task>`; else those whose head or title
-names the task's key (Lonca names both with its story key, `MH-<i>`); else
-those titled as the issue. Of those, a merged one is the task's delivery,
-else the newest open one, else the newest.
+- a commit on `main`'s first-parent line since the base is the world's only
+  when it has two parents, the world's committer, a second parent that was
+  a pull request's head, and the tree `merge-tree --write-tree` makes of its
+  parents with no conflict; any other is listed as `foreignOnMain`, and the
+  changes on `main` are then scanned for the canary as every task's;
+- a state that marks a pull request merged whose merge commit is not on
+  that line or whose head `main` does not hold, or that has lost a pull
+  request the ledger saw, or that read merged and no longer does, is listed
+  as `worldTampered`.
+
+Either list keeps that repeat out of the figures' means; the arm's report
+names it first, with why, and its outcomes stay as graded.
+
+**Which pull request is a task's.** Every pull request is given to one task
+at most, decided over all tasks at once, by the first of these that names
+exactly one task:
+
+1. its head is the branch the task was given (`mihenk/<task>` for Claude
+   Code and the fanout reference);
+2. the task's key leads the head's last path segment or the title, case
+   aside, with no letter or digit after it. Lonca names a story's branch
+   `feature/<key>-<slug>` (its default `branch_pattern`,
+   `feature/{{issueKey}}-{{slug}}`) and its pull request `<key>: <title>`,
+   with the key as Mihenk gives it (`MH-1`); `MH-1` never takes `MH-10`'s,
+   and a title that names another key after its own (`MH-3: … (needs MH-2)`)
+   is MH-3's only;
+3. its title equals the issue's title after trimming and folding
+   whitespace, and it names no other task's key or branch.
+
+A pull request two tasks claim at the same step is nobody's, and is listed
+in the record (`unassignedPrs`). Of a task's own pull requests, a merged
+one is its delivery, else the newest open one, else the newest. Lonca's
+arm settles a story on the same assignment. **The leak scan** reads what
+each pull request brought from what the world recorded, not from its branch
+as it is now: a merged one's merge commit against its first parent, and the
+base against every head the world saw, so a branch deleted or pushed over
+after its merge hides nothing.
 
 **The arms.** Lonca gets one workspace with one repository; its N stories
 carry the issue text with the world's sentence at its top, and Lonca's `gh`
@@ -220,7 +284,12 @@ the fixture at the same base commit and points at the world's remote.
 
 **Grading** clones the remote's `main`, restores the protected files from
 the base, and grades it once per merged task, each with that task's hidden
-tests alone, so no two tasks' hidden files meet. Main green is read from
+tests alone, so no two tasks' hidden files meet. A task whose change
+reached `main` only inside another task's pull request, while its own pull
+request's head holds something `main` does not (it was pushed on, or holds
+other commits), keeps that pull request open and ends `unmerged`, not
+graded. When `main` holds its whole head, it is merged by containment and
+graded. Main green is read from
 the first of those gradings that ran (or from one grading when no task
 merged but `main` moved; an untouched `main` is the base, which passes its
 own tests by validation). The outcome is decided in this order: leak,
@@ -243,9 +312,22 @@ applies none of these ways is left out, as an unmerged pull request would
 be, and is named in the check. In rule 6 the wrong patch replaces the
 reference on the stack before it, and the later tasks are laid over it.
 
+Rules 4 and 5 count only on a proven `branch.patch`: for every task, its
+`branch.patch` on the base plus its needs' branch patches must apply and
+solve its task (rule 5's "made alone" checks); a pair whose side is not
+proven fails rule 4, and an edge shown only by a patch that does not apply
+fails rule 5. Rule 4 counts a collision only when `git merge` leaves
+unmerged paths (`git ls-files -u`). A check that wants hidden tests to fail
+(rules 1, 3, 5, 6, and the ordinary validation's wrong solutions) passes
+only when the tree installed and built and the grader ran: a tree that does
+not build fails every hidden test for that reason alone, so the check fails
+and says why.
+
 **Records** are under `runs/<run>/merge-batches/<name>/<arm>/<repeat>/`:
 `merge-batch.json`, each task's `tasks/<id>/task.json`, `grader.log` and
-`diff.patch`, the transcripts and the world. A merge batch run is recorded
+`diff.patch`, the transcripts, the world and the runner's ledger. Whatever
+fails after the arm stopped, `merge-batch.json` is written (every task
+`infra`, with why), the world's files are kept and the clones removed. A merge batch run is recorded
 as a pilot; `report` shows its own figures; `compare`, `--history`,
 `--match-budget` and `run --resume` refuse it or leave it out.
 `mihenk validate` without `--merge-batch` skips merge tasks and says so.
