@@ -5,7 +5,8 @@ import { badge, interval, pts, score, short, verdictBadge, when } from './format
 import { html } from './html.js';
 import { page } from './page.js';
 import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
-import { repeatableLines } from '../terminal.js';
+import { checklistLines, repeatableLines } from '../terminal.js';
+import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
 
 const share = (p: number) => `${Math.round(100 * p)}%`;
@@ -25,6 +26,20 @@ function repeatableSection(c: Comparison) {
 <p>${capital(REPEATABLE_WORDS.intro)}. Shown side by side; no verdict rests on them.</p>
 <div class="scroll"><table data-figure="repeatable"><thead><tr><th scope="col">Figure</th><th scope="col">A</th><th scope="col">B</th></tr></thead><tbody>${repeatableLines(a).map(
     (l, k) => html`<tr><th scope="row">${capital(l.label)}<span class="two">${capital(l.meaning)}.</span></th><td>${l.value}</td><td>${lb[k]!.value}</td></tr>`,
+  )}</tbody></table></div>
+</section>`;
+}
+
+/** Both sides' checklist figures, with no verdict; nothing when neither run holds a checklist task. */
+function checklistSection(c: Comparison) {
+  const { a, b } = c.checklist;
+  if (!a && !b) return html``;
+  const la = a ? checklistLines(a) : null;
+  const lb = b ? checklistLines(b) : null;
+  return html`<section id="checklist"><h2>${capital(CHECKLIST_WORDS.title)}</h2>
+<p>${capital(CHECKLIST_WORDS.intro)}. Shown side by side; no verdict rests on them.</p>
+<div class="scroll"><table data-figure="checklist"><thead><tr><th scope="col">Figure</th><th scope="col">A</th><th scope="col">B</th></tr></thead><tbody>${(la ?? lb)!.map(
+    (l, k) => html`<tr><th scope="row">${capital(l.label)}<span class="two">${capital(l.meaning)}.</span></th><td>${la?.[k]!.value ?? 'no checklist task'}</td><td>${lb?.[k]!.value ?? 'no checklist task'}</td></tr>`,
   )}</tbody></table></div>
 </section>`;
 }
@@ -75,6 +90,7 @@ ${c.missing.length ? html`<p class="flag" data-flag="missing-tasks">${badge('war
 <div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col">Change</th></tr></thead><tbody>${gate('falseDone', 'false done')}${gate('brokeExisting', 'broke existing')}${gate('stuck', 'stuck')}</tbody></table></div>
 </section>
 ${repeatableSection(c)}
+${checklistSection(c)}
 <section id="flips"><h2>Flips</h2>
 <p>Tasks every repeat of A solved and no repeat of B did: the most sensitive regression signal at this size. A flip is confirmed only with at least 5 repeats on both sides.</p>
 ${

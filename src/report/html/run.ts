@@ -1,4 +1,5 @@
-import { DETECTION_NOTE, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { checklistLines, DETECTION_NOTE, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
@@ -257,6 +258,20 @@ ${
       }`
     : ''
 }
+</section>`;
+}
+
+/** Items delivered, complete and done with parts missing, per arm, only when the run holds checklist tasks. */
+function checklist(fig: RunFigures): Raw {
+  const shown = fig.arms.filter((f) => f.checklist);
+  if (!shown.length) return html``;
+  return html`<section id="checklist"><h2>${capital(CHECKLIST_WORDS.title)}</h2>
+<p>${capital(CHECKLIST_WORDS.intro)}. Each item of a checklist task is proven by hidden tests of its own, run apart from the others; the arms are told nothing of it. Infra and leak attempts are left out. The per-item counts are in <code>report --json</code>.</p>
+<div class="armgrid">${shown.map(
+    (f) => html`<div data-arm="${f.arm}"><h3><span class="id">${f.arm}</span></h3><p class="quiet small">${SET_WORDS[f.checklist!.set]}: ${f.checklist!.tasks} tasks, ${f.checklist!.attempts} attempts</p><dl class="conditions">${checklistLines(f.checklist!).map(
+      (l) => html`<div><dt>${capital(l.label)}</dt><dd data-figure="${l.key}">${l.value}<span class="two">${capital(l.meaning)}.</span></dd></div>`,
+    )}</dl></div>`,
+  )}</div>
 </section>`;
 }
 
@@ -567,6 +582,7 @@ ${conditions(fig, fig.arms.map((a) => a.arm))}
 ${verdict(fig)}
 </section>
 ${repeatable(fig)}
+${checklist(fig)}
 ${gates(fig)}
 ${arms(fig)}
 ${outcomes(fig)}

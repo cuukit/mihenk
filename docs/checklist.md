@@ -68,6 +68,14 @@ items:
   that item left out. They carry the canary header like every solution
   (`mihenk stamp` stamps them too).
 
+An example on the examples' fixture is `examples/checklist`, a task
+repository of its own (its `fixtures/tiny-shop` links to the examples'
+fixture), so the examples' runs stay as the README shows them:
+
+```bash
+node dist/cli.js validate --tasks examples/checklist
+```
+
 ## Grading
 
 The grade of a checklist task is the grade of any task, with one more step
@@ -96,6 +104,10 @@ item alone. The hidden files are laid again before each item. What the
 code under test writes elsewhere in the tree (the branch's source, a cache)
 persists between the item runs, as it does between any two test files of
 one run; the order of the items is fixed, the same for every arm.
+
+The decrypted hidden files are kept in the grader's private folder until
+the last item has run (for any other task they go as soon as they are laid
+over the branch); grading never runs while a tool does.
 
 When the hidden step is not reached (the branch does not install or build,
 the grader fails), no item is run and the record has no item results. When

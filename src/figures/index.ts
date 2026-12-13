@@ -11,6 +11,7 @@ import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, ty
 import { mean, median } from './stats.js';
 import { ceilingNote, donePrecision, evidenceFigure, reliablySolved, touchedFigure, type CeilingNote, type RepeatableFigures } from './repeatable.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
+import { checklistFigures, type ChecklistFigures } from './checklist.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet };
 
@@ -222,6 +223,8 @@ export type ArmFigures = {
   heldOut: { tasks: number; attempts: number; byOutcome: Record<Outcome, number> };
   /** Reliably solved, done precision, evidence, existing tests touched (figures/repeatable.ts); null in an integrity run. */
   repeatable: RepeatableFigures | null;
+  /** Items delivered, complete, done with parts missing (figures/checklist.ts); null when the run holds no checklist task, or is an integrity run. */
+  checklist: ChecklistFigures | null;
 };
 
 /**
@@ -636,7 +639,20 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     usage: tokenUsage(finished),
     heldOut: { tasks: new Set(heldOutRecs.map((r) => r.task)).size, attempts: heldOutRecs.length, byOutcome: heldOutByOutcome },
     repeatable: isIntegrity ? null : repeatableFigures(meta, scoringOutcomes, scoringCounted, withheld, boot),
+    checklist: armChecklist(meta, records, arm, boot),
   };
+}
+
+/** One arm's checklist figures, as armFigures computes them; null in an integrity run or a run without checklist tasks. */
+export function armChecklist(meta: RunMeta, records: AttemptRecord[], arm: string, boot: BootstrapOptions = {}): ChecklistFigures | null {
+  if (meta.tier === 'integrity') return null;
+  const unfinished = meta.status !== 'finished' ? `the run is ${meta.status}` : null;
+  return checklistFigures(meta, records, arm, {
+    headline: headlineSet(meta),
+    withheld: (pred) => unfinished ?? completeness(meta, records, arm, pred).label,
+    publicId: (id) => publicTaskId(meta, id),
+    boot,
+  });
 }
 
 /** The repeatable and verifiable figures on the headline's scoring attempts: the score's population, its withholding. */
@@ -1045,6 +1061,8 @@ export type Comparison = {
   gates: { a: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'>; b: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'> };
   /** Each side's repeatable and verifiable figures, side by side, with no verdict. */
   repeatable: { a: RepeatableFigures | null; b: RepeatableFigures | null };
+  /** Each side's checklist figures, side by side, with no verdict; both null when the runs hold no checklist task. */
+  checklist: { a: ChecklistFigures | null; b: ChecklistFigures | null };
   taskset: { version: string; fingerprint: string };
   models: string;
   /** The set and track the comparison reads: run B's headline. */
@@ -1125,6 +1143,7 @@ export function compareRuns(
     forced,
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
     repeatable: { a: ra, b: rb },
+    checklist: { a: armChecklist(a.meta, a.records, a.arm, bootOf(a.meta, boot)), b: armChecklist(b.meta, b.records, b.arm, bootOf(b.meta, boot)) },
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
     models: a.meta.models.name,
   };
