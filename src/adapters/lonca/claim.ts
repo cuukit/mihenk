@@ -66,9 +66,18 @@ const WORKING = new Set(['queued', 'active', 'consulting']);
  * and `done` are done. A question waiting for the person (`awaiting`, a loop
  * stop held for them in `looped`) or a pause is a stop. While the leads are
  * consulting, the task is still running: they settle what they can first.
+ *
+ * In a merge batch an open PR is not delivery (`openPrIsDone: false`): Lonca
+ * goes on working in `watch` (a rebase on a conflict), and can stop there on
+ * a question like in any other stage, so a `watch` task is read by its status.
  */
-export function verdictOf(view: TaskView): Verdict {
-  if (view.stage === 'watch' || view.stage === 'done') return { kind: 'done' };
+export function verdictOf(view: TaskView, opts: { openPrIsDone?: boolean } = {}): Verdict {
+  if (view.stage === 'done') return { kind: 'done' };
+  if (view.stage === 'watch') {
+    if (opts.openPrIsDone !== false) return { kind: 'done' };
+    // a watch that Lonca itself calls done is still the world's to merge
+    if (view.status === 'done') return { kind: 'running' };
+  }
   if (view.status === null || WORKING.has(view.status)) return { kind: 'running' };
   if (view.status === 'done') return { kind: 'stopped', claim: 'gave-up', error: `the task ended at ${view.stage} without a PR`, questionKind: null };
   if (view.status === 'paused') {

@@ -276,7 +276,11 @@ carry the issue text with the world's sentence at its top, and Lonca's `gh`
 is the world's. A Lonca task settles when the world has merged its pull
 request (seen every poll), when it stops on a question past the reply rule,
 or when it stops; a task Lonca only watches with its pull request open does
-not settle. Claude Code works in one clone with the prompt
+not settle. A stop in `watch` (a question held for the person while the pull
+request is open, for example a `loop` stop after a rebase that changed
+nothing) is read by its status like a stop in any other stage: it holds for
+the settle time, an `asked` one goes through the reply rule, and then it
+settles. Claude Code works in one clone with the prompt
 `prompts/claude-code/merge-batch.md`, each issue under its branch and title;
 the fanout reference gives each session its own clone of the same remote and
 the same words for its one issue. Every clone of a merge batch is made from

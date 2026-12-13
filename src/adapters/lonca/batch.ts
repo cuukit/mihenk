@@ -333,13 +333,9 @@ export class LoncaBatchAdapter implements BatchAdapter {
             input.onProgress(u.t.issue.key, { ...(view.stage ? { stage: view.stage } : {}), ...(view.round !== null ? { round: view.round } : {}), ...(view.status && view.status !== 'active' ? { note: view.status } : {}) });
           }
           u.lastView = view;
-          const verdict = verdictOf(view);
+          // in a merge batch a stop in watch goes through the same reply rule as a stop anywhere else
+          const verdict = verdictOf(view, { openPrIsDone: !world });
           if (verdict.kind === 'done') {
-            // an open pull request is not delivery in a merge batch: Lonca goes on watching it (rebase on a conflict)
-            if (world && view.stage !== 'done') {
-              u.stopSeen = null;
-              continue;
-            }
             Object.assign(u, { settled: true, settledMs: since(), claim: 'done', claimedDone: true });
             continue;
           }

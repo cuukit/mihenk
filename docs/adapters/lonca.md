@@ -134,6 +134,7 @@ first in the gate and is named in the tests guide.
 | Lonca | Claim |
 | --- | --- |
 | stage `watch` (PR open in the stand-in gh) or `done` | `done` |
+| in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
 | question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary) |
 | paused for a variable (`pause.by: variables`) | `asked` |
 | question `loop`, `retries`, `timeout`, `e2e-unverified` | `gave-up` |

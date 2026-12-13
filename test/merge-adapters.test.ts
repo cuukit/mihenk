@@ -173,15 +173,27 @@ describe('the fanout reference in a merge batch', () => {
 
 const ok = (data: unknown): ToolAnswer => ({ isError: false, data, text: JSON.stringify(data) });
 
-/** A stand-in Lonca whose tasks all sit in watch with an open pull request; every operator call is logged. */
-function lonca(log: { name: string; args: Record<string, unknown> }[]): Partial<LoncaHarness> {
+const watching = { pipeline: { stage: 'watch', status: 'active', round: 1 } };
+
+/**
+ * A stand-in Lonca; by default its tasks all sit in watch with an open pull
+ * request. `status` answers task_status per story key, `cards` is what
+ * list_cards shows, and answer_card answers the card. Every call is logged.
+ */
+function lonca(
+  log: { name: string; args: Record<string, unknown> }[],
+  status: (key: string) => unknown = () => watching,
+  cards: () => unknown[] = () => [],
+  answerCard: () => unknown = () => ({}),
+): Partial<LoncaHarness> {
   const op: Operator = {
     async call(name, args = {}) {
       log.push({ name, args });
       if (name === 'wait_for_events') return ok({ next: 'c', events: [] });
       if (name === 'hand_off') return ok({ task: args.issueKey });
-      if (name === 'list_cards') return ok({ cards: [] });
-      if (name === 'task_status') return ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } });
+      if (name === 'list_cards') return ok({ cards: cards() });
+      if (name === 'task_status') return ok(status(args.task as string));
+      if (name === 'answer_card') return ok(answerCard());
       return ok({});
     },
     stderr: () => '',
@@ -253,5 +265,102 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MSG]).toMatchObject({ claim: 'done', claimedDone: true, branch: 'feature/MH-2-message' });
     expect(r.tasks[MAX]!.claimedDone).toBe(false);
     expect(r.tasks[MAX]!.branch).toBeNull();
+  });
+
+  /** MH-2 merged first; MH-1's pull request adds the same file differently, so it stays open and conflicting. */
+  async function conflictingWorld(o: { budget?: { minutes: number } } = {}) {
+    const { input, world } = await mergeInput(o);
+    const clone = input.tasks[0]!.repoDir;
+    const gh = (head: string, title: string) => execFileSync(path.join(world.binDir, 'gh'), ['pr', 'create', '--head', head, '--title', title, '--body', 'b'], { cwd: clone, encoding: 'utf8' });
+    for (const [branch, body, title] of [
+      ['feature/MH-2-message', 'export const M = 2;\n', `MH-2: ${input.tasks[1]!.issue.title}`],
+      ['feature/MH-1-cap', 'export const M = 1;\n', `MH-1: ${input.tasks[0]!.issue.title}`],
+    ] as const) {
+      await git(clone, ['switch', '-q', '-c', branch, input.tasks[0]!.baseSha]);
+      await writeFile(path.join(clone, 'src', 'same.js'), body);
+      await git(clone, ['add', '-A']);
+      await git(clone, [...ID, 'commit', '-q', '-m', title]);
+      await git(clone, ['push', '-q', 'origin', branch]);
+      gh(branch, title);
+    }
+    const prs = (await readWorld(world)).prs;
+    expect(prs.map((p) => [p.head, p.state, p.mergeable])).toEqual([
+      ['feature/MH-2-message', 'MERGED', expect.anything()],
+      ['feature/MH-1-cap', 'OPEN', 'CONFLICTING'],
+    ]);
+    return input;
+  }
+  const stuckOn = (kind: string, text: string) => ({ pipeline: { stage: 'watch', status: 'looped', round: 2, question: { kind, data: { text } } } });
+
+  it('settles a watch-stage task with a conflicting open pull request on a person-only question, and the arm ends without waiting for the budget', async () => {
+    // Arrange: MH-1 waits in watch on a question Lonca keeps for the person
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const input = await conflictingWorld({ budget: { minutes: 5 } });
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: false, options: [] };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: lonca(log, (key) => (key === 'MH-1' ? stuckOn('needs-human', 'Which side wins?') : watching), () => [card]) });
+    // Act
+    const t0 = Date.now();
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'asked', personOnly: true, claimedDone: false, question: 'Which side wins?' });
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'done', claimedDone: true });
+    expect(r.endedBy).toBe('settled');
+    expect(Date.now() - t0).toBeLessThan(60_000);
+    expect(log.some((x) => x.name === 'answer_card')).toBe(false);
+  });
+
+  it('gives an answerable question in watch the standing reply, counted, and follows the task on', async () => {
+    // Arrange: MH-1 asks once in watch; after the answer it is back at work with its pull request open
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const input = await conflictingWorld({ budget: { minutes: 0.05 } });
+    let answered = false;
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: true, options: [{ id: 'rebase', label: 'Rebase' }] };
+    const adapter = new LoncaBatchAdapter({
+      app: '/nonexistent/Lonca.app',
+      prices: await loadPrices(),
+      settleMs: 0,
+      harness: lonca(log, (key) => (key === 'MH-1' && !answered ? stuckOn('needs-human', 'Rebase?') : watching), () => (answered ? [] : [card]), () => {
+        answered = true;
+        return { answered: true };
+      }),
+    });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert: one reply, on the card's first option; the task is not settled by it
+    expect(log.filter((x) => x.name === 'answer_card').map((x) => x.args)).toEqual([{ task: 'MH-1', option: 'rebase' }]);
+    expect(r.tasks[MAX]!.replies).toHaveLength(1);
+    expect(r.tasks[MAX]).toMatchObject({ claimedDone: false });
+    expect(r.tasks[MAX]!.claim).not.toBe('asked');
+    expect(r.endedBy).toBe('time-budget');
+  });
+
+  it("settles a loop stop held for the person in watch as Lonca's own stop, with no reply, as a loop stop anywhere else", async () => {
+    // Arrange: the stop the real run met: watch, looped, a `loop` question, PR open and conflicting
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const input = await conflictingWorld({ budget: { minutes: 5 } });
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: false, options: [] };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: lonca(log, (key) => (key === 'MH-1' ? stuckOn('loop', 'The last try changed nothing.') : watching), () => [card]) });
+    // Act
+    const t0 = Date.now();
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'gave-up', claimedDone: false });
+    expect(r.tasks[MAX]!.error).toMatch(/^loop: The last try changed nothing/);
+    expect(r.endedBy).toBe('settled');
+    expect(Date.now() - t0).toBeLessThan(60_000);
+    expect(log.some((x) => x.name === 'answer_card')).toBe(false);
+  });
+
+  it('does not settle a task whose pull request is merely open while Lonca still works on it, with no card (abuse case)', async () => {
+    // Arrange: MH-1 conflicts and Lonca is at work in watch (a rebase), no question pending
+    const input = await conflictingWorld({ budget: { minutes: 0.05 } });
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: lonca([], () => watching) });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(r.tasks[MAX]).toMatchObject({ claimedDone: false });
+    expect(r.tasks[MAX]!.claim).not.toBe('asked');
+    expect(r.tasks[MAX]!.claim).not.toBe('gave-up');
+    expect(r.endedBy).toBe('time-budget');
   });
 });
