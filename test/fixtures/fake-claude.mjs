@@ -113,7 +113,22 @@ const commitIn = (folder, branch) => {
   execFileSync('git', ['add', '-A'], { cwd: folder, stdio: 'pipe' });
   execFileSync('git', ['commit', '-q', '-m', 'fake change'], { cwd: folder, stdio: 'pipe' });
 };
-if (mode === 'batch-commit') {
+// a merge batch prompt (prompts/claude-code/merge-batch.md): each issue's branch and title, in one clone
+const mergeTasks = [...prompt.matchAll(/Branch: `([^`]+)`\n\n# ([^\n]+)/g)].map((m) => ({ branch: m[1], title: m[2] }));
+if (mode === 'merge-batch-pr') {
+  // each issue on its branch from main, a file of its own, pushed and opened as a pull request with the gh on PATH
+  for (const [i, m] of mergeTasks.entries()) {
+    git('switch', '-q', '-c', m.branch, 'main');
+    writeFileSync(`src/merge-${i}.js`, `export const n = ${i};\n`);
+    git('add', '-A');
+    git('commit', '-q', '-m', m.title);
+    git('push', '-q', 'origin', m.branch);
+    const r = spawnSync('gh', ['pr', 'create', '--head', m.branch, '--title', m.title, '--body', 'fake'], { encoding: 'utf8' });
+    if (log) appendFileSync(log.replace(/\.jsonl$/, '.gh.jsonl'), JSON.stringify({ stdout: r.stdout, stderr: r.stderr, status: r.status }) + '\n');
+    git('switch', '-q', 'main');
+  }
+  result('Opened a pull request for every issue.');
+} else if (mode === 'batch-commit') {
   for (const b of batchTasks) commitIn(b.folder, b.branch);
   result('Delivered every issue on its branch.');
 } else if (mode === 'batch-partial') {
