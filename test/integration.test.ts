@@ -89,7 +89,8 @@ async function run(arms: Adapter[], over: RunOver = {}) {
 
 describe('validate', () => {
   it('admits both example tasks', async () => {
-    for (const id of repo.taskIds) {
+    // merge tasks are admitted with their merge batch (test/merge-validate.test.ts)
+    for (const id of repo.taskIds.filter((x) => repo.tasks.get(x)!.spec.set !== 'merge')) {
       const v = await validateTask(repo, repo.tasks.get(id)!);
       expect(v.checks.filter((c) => c.status !== 'pass'), id).toEqual([]);
       expect(v.ok).toBe(true);

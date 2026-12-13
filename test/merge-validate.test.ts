@@ -1,6 +1,7 @@
 import { cp, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { main, UsageError } from '../src/cli.js';
 import { dependentsOf, needsOf, validateMergeBatch, type MergeValidation } from '../src/merge/validate.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
@@ -106,5 +107,18 @@ describe('validate --merge-batch', () => {
       await edit(file(root, MSG, 'hidden/hidden-tests/quantity-message.test.js'), (s) => s.replace(`${CANARY_LINE}\n`, ''));
     });
     expect(failed(v, 7).map((c) => c.name).sort()).toEqual([`${MSG} canary`, `${PICK} issue`]);
+  }, 120_000);
+
+  it('the CLI: per-rule JSON with --merge-batch, refuses task ids or --quick with it (abuse case)', async () => {
+    // Act
+    const out: string[] = [];
+    const code = await main(['validate', '--merge-batch', 'tiny-merge', '--tasks', EXAMPLES, '--json', '--no-color'], (x) => out.push(x));
+    // Assert
+    expect(code).toBe(0);
+    const v = JSON.parse(out.join('')) as MergeValidation;
+    expect(v.rules.map((r) => r.rule)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    await expect(main(['validate', '--merge-batch', 'tiny-merge', MAX, '--tasks', EXAMPLES])).rejects.toThrow(UsageError);
+    await expect(main(['validate', '--merge-batch', 'tiny-merge', '--quick', '--tasks', EXAMPLES])).rejects.toThrow(/admitted whole/);
+    await expect(main(['validate', '--merge-batch', 'nope', '--tasks', EXAMPLES])).rejects.toThrow(/nope/);
   }, 120_000);
 });
