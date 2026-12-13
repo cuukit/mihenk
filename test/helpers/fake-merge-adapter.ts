@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskResult, Claim } from '../../src/adapters/types.js';
 import { exec } from '../../src/util/exec.js';
@@ -80,10 +80,25 @@ export class FakeMergeAdapter implements BatchAdapter {
           }
           if (s.deleteBranch) await git(t.repoDir, ['push', '-q', 'origin', '--delete', branch]);
           if (s.tamper) {
-            const file = path.join(w.stateDir, 'gh.json');
-            const state = JSON.parse(await readFile(file, 'utf8'));
-            for (const p of state.prs) if (p.head === branch) Object.assign(p, { state: 'MERGED', mergedAt: new Date().toISOString() });
-            await writeFile(file, JSON.stringify(state));
+            // under the world's own lock, so no evaluation running at the same moment writes the old state back over it
+            const lock = path.join(w.stateDir, 'gh.lock');
+            for (;;) {
+              try {
+                await mkdir(lock);
+                break;
+              } catch {
+                await new Promise((r) => setTimeout(r, 5));
+              }
+            }
+            try {
+              await writeFile(path.join(lock, 'owner'), `${process.pid}:fake`);
+              const file = path.join(w.stateDir, 'gh.json');
+              const state = JSON.parse(await readFile(file, 'utf8'));
+              for (const p of state.prs) if (p.head === branch) Object.assign(p, { state: 'MERGED', mergedAt: new Date().toISOString() });
+              await writeFile(file, JSON.stringify(state));
+            } finally {
+              await rm(lock, { recursive: true, force: true });
+            }
           }
         }
         await git(t.repoDir, ['switch', '-q', '-f', 'main']);
