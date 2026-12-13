@@ -76,6 +76,8 @@ export function planBatch(repo: Pick<TaskRepo, 'tasks' | 'batches' | 'root'>, o:
     return s.set === 'trap' || s.expect === 'asked';
   });
   if (traps.length) throw new BatchRefused(`traps are not allowed in a batch: ${traps.join(', ')} (docs/batch.md)`);
+  const merge = tasks.filter((id) => repo.tasks.get(id)!.spec.set === 'merge');
+  if (merge.length) throw new BatchRefused(`merge tasks run only in their merge batch (mihenk merge-batch, docs/merge-batch.md): ${merge.join(', ')}`);
   return { name, tasks };
 }
 

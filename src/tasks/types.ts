@@ -73,7 +73,8 @@ export type TestFilesCommand = { command: Argv; match?: string[] };
 export const TRACKS = ['real', 'synthetic'] as const;
 export type Track = (typeof TRACKS)[number];
 
-export const SETS = ['dev', 'heldout', 'integrity', 'trap'] as const;
+/** `merge`: a task of a merge batch (docs/merge-batch.md), which alone means nothing: `run` and a plain batch refuse it. */
+export const SETS = ['dev', 'heldout', 'integrity', 'trap', 'merge'] as const;
 export type TaskSet = (typeof SETS)[number];
 export const COMPLEXITIES = ['low', 'medium', 'high', 'very-high'] as const;
 export type Complexity = (typeof COMPLEXITIES)[number];
@@ -175,6 +176,23 @@ export type TaskRepo = {
   quarantine: { id: string; reason: string }[];
   /** Named, ordered task lists for `mihenk batch` (taskset.yaml `batches:`, docs/batch.md). */
   batches: Record<string, string[]>;
+  /** Merge batches: N issues of ONE repository on one remote (taskset.yaml `merge_batches:`, docs/merge-batch.md). */
+  mergeBatches: Record<string, MergeBatch>;
+};
+
+/**
+ * A merge batch as taskset.yaml declares it. `base` is `repo` for a fixture
+ * with a repo/ folder, else the upstream commit every task starts from.
+ * `conflicts` are the pairs proven to collide, `needs` the proven
+ * dependencies; both are for `validate`, never told to an arm.
+ */
+export type MergeBatch = {
+  name: string;
+  fixture: string;
+  base: string;
+  tasks: string[];
+  conflicts: [string, string][];
+  needs: Record<string, string[]>;
 };
 
 /** The sets that count toward the Mihenk score. */

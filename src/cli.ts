@@ -294,7 +294,10 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const modelsName = need(v.models, '--models <name>');
       const sets = (v.set ?? []).flatMap((s) => s.split(',')) as TaskSet[];
       for (const s of sets) if (!SETS.includes(s)) throw new UsageError(`--set must be one of ${SETS.join(', ')}`);
+      if (sets.includes('merge')) throw new UsageError('--set merge: merge tasks run only in their merge batch (mihenk merge-batch, docs/merge-batch.md)');
       const repo = await loadTaskRepo(v.tasks, v.task?.length ? { only: v.task } : {});
+      const merge = (v.task ?? []).filter((id) => repo.tasks.get(id)?.spec.set === 'merge');
+      if (merge.length) throw new UsageError(`merge tasks run only in their merge batch (mihenk merge-batch, docs/merge-batch.md): ${merge.join(', ')}`);
       await prefetch(repo, !!v.offline, paint);
       const setting = await loadModelSetting(modelsName);
       let matchBudget: Parameters<typeof runBenchmark>[0]['matchBudget'];

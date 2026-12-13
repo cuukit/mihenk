@@ -18,6 +18,7 @@ import {
   type HiddenSource,
   type LoadedFixture,
   type LoadedTask,
+  type MergeBatch,
   type TaskRepo,
   type TaskSpec,
   type TestFilesCommand,
@@ -405,6 +406,7 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   const quarantine = parseQuarantine(o.quarantine, c);
   for (const q of quarantine) if (ids.includes(q.id)) c.fail('quarantine', `"${q.id}" is also listed in tasks: a quarantined task is never run, list it in one place`);
   const batches = parseBatches(o.batches, ids, c);
+  const mergeBatches = parseMergeBatches(o.merge_batches, ids, c);
   problems.push(...c.errors);
 
   const wanted = opts.only?.length ? opts.only : ids;
@@ -494,11 +496,12 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
     });
   }
+  problems.push(...mergeBatchTaskProblems(tsFile, mergeBatches, tasks));
   if (problems.length) throw new TaskFormatError(problems);
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
   // the fingerprint always covers the whole listed set, even for a partial load
   const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
-  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, batches };
+  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, batches, mergeBatches };
 }
 
 /**
@@ -523,6 +526,126 @@ function parseBatches(v: unknown, ids: string[], c: Checker): Record<string, str
     if (dup.length) c.fail(`batches.${name}`, `lists ${[...new Set(dup)].join(', ')} more than once`);
     for (const id of tasks) if (!ids.includes(id)) c.fail(`batches.${name}`, `"${id}" is not a task of this set`);
     out[name] = tasks;
+  }
+  return out;
+}
+
+const MERGE_BATCH_KEYS = ['fixture', 'base', 'tasks', 'conflicts', 'needs'];
+
+/**
+ * `merge_batches:` in taskset.yaml (docs/merge-batch.md): every id a listed
+ * task, no task in two merge batches (one task, one remote), every pair and
+ * every dependency within the batch's own list, and no dependency cycle,
+ * which no order of merges could satisfy.
+ */
+function parseMergeBatches(v: unknown, ids: string[], c: Checker): Record<string, MergeBatch> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) {
+    c.fail('merge_batches', 'must map a merge batch name to { fixture, base, tasks, conflicts, needs }');
+    return {};
+  }
+  const out: Record<string, MergeBatch> = {};
+  const owner = new Map<string, string>();
+  for (const [name, raw] of Object.entries(v as Record<string, unknown>)) {
+    const at = `merge_batches.${name}`;
+    if (!ID.test(name)) c.fail(at, 'a merge batch name is lower case letters, digits and dashes');
+    const o = c.obj(raw, at);
+    if (!o) continue;
+    for (const k of Object.keys(o)) if (!MERGE_BATCH_KEYS.includes(k)) c.fail(`${at}.${k}`, `is not a merge batch key (${MERGE_BATCH_KEYS.join(', ')})`);
+    const fixture = c.str(o, 'fixture', `${at}.fixture`);
+    const base = typeof o.base === 'string' ? o.base.trim() : undefined;
+    if (base === undefined) c.fail(`${at}.base`, "is missing: 'repo' for a fixture with a repo/ folder, else the 40-hex upstream commit every task starts from");
+    else if (base !== 'repo' && !SHA40.test(base)) c.fail(`${at}.base`, `must be 'repo' or a full 40-character lowercase hex sha, got "${base}"`);
+    const tasks = c.strList(o.tasks, `${at}.tasks`);
+    if (!tasks) continue;
+    if (tasks.length < 2) c.fail(`${at}.tasks`, 'a merge batch holds at least two tasks');
+    const dup = tasks.filter((x, i) => tasks.indexOf(x) !== i);
+    if (dup.length) c.fail(`${at}.tasks`, `lists ${[...new Set(dup)].join(', ')} more than once`);
+    for (const id of tasks) {
+      if (!ids.includes(id)) c.fail(`${at}.tasks`, `"${id}" is not a task of this set`);
+      const other = owner.get(id);
+      if (other && other !== name) c.fail(`${at}.tasks`, `"${id}" is also in merge batch ${other}: a task belongs to one merge batch`);
+      owner.set(id, name);
+    }
+    const inList = (id: string, where: string) => {
+      if (!tasks.includes(id)) c.fail(where, `"${id}" is not a task of this merge batch`);
+    };
+    const conflicts: [string, string][] = [];
+    if (o.conflicts !== undefined && o.conflicts !== null) {
+      if (!Array.isArray(o.conflicts)) c.fail(`${at}.conflicts`, 'must be a list of pairs of task ids');
+      else
+        for (const [i, pair] of o.conflicts.entries()) {
+          if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((x) => typeof x === 'string') || pair[0] === pair[1]) {
+            c.fail(`${at}.conflicts[${i}]`, 'must be a pair of two different task ids');
+            continue;
+          }
+          for (const id of pair as string[]) inList(id, `${at}.conflicts[${i}]`);
+          conflicts.push([pair[0] as string, pair[1] as string]);
+        }
+    }
+    const needs: Record<string, string[]> = {};
+    if (o.needs !== undefined && o.needs !== null) {
+      if (typeof o.needs !== 'object' || Array.isArray(o.needs)) c.fail(`${at}.needs`, 'must map a task id to the task ids it needs');
+      else
+        for (const [k, list] of Object.entries(o.needs as Record<string, unknown>)) {
+          inList(k, `${at}.needs`);
+          const deps = c.strList(list, `${at}.needs.${k}`);
+          if (!deps) continue;
+          for (const d of deps) {
+            inList(d, `${at}.needs.${k}`);
+            if (d === k) c.fail(`${at}.needs.${k}`, 'a task cannot need itself');
+          }
+          needs[k] = deps;
+        }
+    }
+    const cycle = needsCycle(needs);
+    if (cycle) c.fail(`${at}.needs`, `has a cycle (${cycle.join(' → ')}): no order of merges satisfies it`);
+    out[name] = { name, fixture: fixture ?? '', base: base ?? '', tasks, conflicts, needs };
+  }
+  return out;
+}
+
+/** A dependency cycle, as the path that closes it; null when there is none. */
+export function needsCycle(needs: Record<string, string[]>): string[] | null {
+  const state = new Map<string, 'open' | 'done'>();
+  const stack: string[] = [];
+  const visit = (k: string): string[] | null => {
+    if (state.get(k) === 'done') return null;
+    if (state.get(k) === 'open') return [...stack.slice(stack.indexOf(k)), k];
+    state.set(k, 'open');
+    stack.push(k);
+    for (const d of needs[k] ?? []) {
+      const c = visit(d);
+      if (c) return c;
+    }
+    stack.pop();
+    state.set(k, 'done');
+    return null;
+  };
+  for (const k of Object.keys(needs)) {
+    const c = visit(k);
+    if (c) return c;
+  }
+  return null;
+}
+
+/** What only the loaded tasks can tell: each is a `merge` task on the batch's fixture and base. */
+function mergeBatchTaskProblems(file: string, mbs: Record<string, MergeBatch>, tasks: Map<string, LoadedTask>): string[] {
+  const out: string[] = [];
+  for (const mb of Object.values(mbs)) {
+    for (const id of mb.tasks) {
+      const t = tasks.get(id);
+      if (!t) continue;
+      const at = `${file}: merge_batches.${mb.name}`;
+      if (t.spec.set !== 'merge') out.push(`${at}: "${id}" is in the ${t.spec.set} set; a merge batch's tasks have set: merge`);
+      if (t.spec.fixture !== mb.fixture) out.push(`${at}: "${id}" runs on fixture ${t.spec.fixture}, the merge batch on ${mb.fixture}: one repository for every task`);
+      const want = mb.base === 'repo' ? undefined : mb.base;
+      if (t.spec.base !== want) out.push(`${at}: "${id}" starts from ${t.spec.base ?? "the fixture's repo/ folder"}, the merge batch from ${mb.base === 'repo' ? "the fixture's repo/ folder" : mb.base}: one base for every task`);
+    }
+  }
+  // alone a merge task means nothing: it is run only by its merge batch
+  for (const t of tasks.values()) {
+    if (t.spec.set === 'merge' && !Object.values(mbs).some((mb) => mb.tasks.includes(t.spec.id))) out.push(`${file}: "${t.spec.id}" is a merge task in no merge batch (merge_batches:)`);
   }
   return out;
 }

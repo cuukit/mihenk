@@ -8,8 +8,12 @@ export const TIER_DEFAULTS: Record<Tier, { sets: TaskSet[]; repeats: number }> =
 };
 
 export function selectTasks(repo: TaskRepo, sets: TaskSet[], ids: string[] | null): string[] {
+  // a merge task alone means nothing: only its merge batch runs it (docs/merge-batch.md)
+  if (sets.includes('merge')) throw new Error('the merge set is run only by `mihenk merge-batch` (docs/merge-batch.md)');
   if (ids?.length) {
     for (const id of ids) if (!repo.tasks.has(id)) throw new Error(`No task "${id}" in ${repo.root}`);
+    const merge = ids.filter((id) => repo.tasks.get(id)!.spec.set === 'merge');
+    if (merge.length) throw new Error(`merge tasks run only in their merge batch (\`mihenk merge-batch\`, docs/merge-batch.md): ${merge.join(', ')}`);
     return ids;
   }
   return repo.taskIds.filter((id) => sets.includes(repo.tasks.get(id)!.spec.set));

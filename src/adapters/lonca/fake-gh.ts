@@ -8,8 +8,16 @@
  *
  * Standalone on purpose: it runs as built JavaScript, or as this TypeScript
  * file under `node --experimental-strip-types`, so it imports node only.
+ *
+ * With `world` in gh.json it is the world of a merge batch
+ * (docs/merge-batch.md): one bare remote whose open pull requests against
+ * `main` are merged at once when they merge cleanly (a `--no-ff` merge made
+ * with plumbing, so no work tree is needed) and are tried again whenever
+ * their head or `main` moves. Every call tries first, under the state lock,
+ * so what it answers is the truth; the remote's post-receive hook and the
+ * runner run `__mihenk-world evaluate` for the moves no call follows.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 
@@ -34,17 +42,20 @@ function sleepSync(ms: number): void {
 
 const EMPTY: Obj = { remote: null, repo: 'mihenk/fixture', nextNumber: 1, prs: [], runs: {}, faults: [] };
 
-/** Read, change and write gh.json under a lock: Lonca may run two gh calls at once. */
+/** How long a lock may be held before it is taken as left by a dead process: a world's merge runs git under it. */
+const LOCK_STALE_MS = 60_000;
+
+/** Read, change and write gh.json under a lock: Lonca may run two gh calls at once, and a merge batch's tools many. */
 function withState<T>(dir: string, work: (state: Obj) => T): T {
   const lock = join(dir, 'gh.lock');
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + LOCK_STALE_MS;
   for (;;) {
     try {
       mkdirSync(lock);
       break;
     } catch {
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { recursive: true, force: true });
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
       } catch {
         // gone meanwhile
       }
@@ -70,9 +81,38 @@ function withState<T>(dir: string, work: (state: Obj) => T): T {
   }
 }
 
-function flag(name: string): string | undefined {
-  const at = argv.indexOf(name);
-  return at >= 0 ? argv[at + 1] : undefined;
+/** Flags of gh that take a value: what follows them is never a positional argument. */
+const VALUE_FLAGS = new Set([
+  '--json', '--jq', '-q', '--template', '-R', '--repo', '--base', '-B', '--head', '-H', '--title', '-t', '--body', '-b', '--body-file', '-F',
+  '--state', '-s', '--limit', '-L', '--search', '-S', '--label', '-l', '--author', '-A', '--assignee', '-a', '--add-label', '--remove-label',
+  '--reviewer', '-r', '--milestone', '-m', '--match-head-commit', '--subject', '--body-text', '--method', '-X',
+]);
+
+/** A flag's value, as `--name value` or `--name=value` (Lonca writes the second), or by its short name. */
+function flag(name: string, short?: string): string | undefined {
+  for (const [i, a] of argv.entries()) {
+    if (a === name || (short !== undefined && a === short)) return argv[i + 1];
+    if (a.startsWith(`${name}=`)) return a.slice(name.length + 1);
+  }
+  return undefined;
+}
+
+function hasFlag(name: string, short?: string): boolean {
+  return argv.includes(name) || (short !== undefined && argv.includes(short));
+}
+
+/** The arguments after `gh <group> <verb>` that are neither a flag nor a flag's value: a PR's number, URL or branch. */
+function positionals(): string[] {
+  const out: string[] = [];
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a.startsWith('-')) {
+      if (!a.includes('=') && VALUE_FLAGS.has(a)) i++;
+      continue;
+    }
+    out.push(a);
+  }
+  return out;
 }
 
 function field(name: string): string | undefined {
@@ -88,34 +128,149 @@ function currentBranch(): string | null {
   }
 }
 
+/*
+ * Git on the world's bare remote. A hook runs with the pusher's GIT_*
+ * variables (GIT_DIR, a quarantine), and the person's or a tool's git config
+ * could change how a merge is made: neither reaches these calls.
+ */
+function worldEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
+  return {
+    ...env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Mihenk World',
+    GIT_AUTHOR_EMAIL: 'world@mihenk.invalid',
+    GIT_COMMITTER_NAME: 'Mihenk World',
+    GIT_COMMITTER_EMAIL: 'world@mihenk.invalid',
+  };
+}
+
+function remoteGit(state: Obj, args: string[]): { code: number; stdout: string } {
+  const r = spawnSync('git', ['--git-dir', state.remote, ...args], { encoding: 'utf8', env: state.world ? worldEnv() : process.env });
+  return { code: r.status ?? 1, stdout: r.stdout ?? '' };
+}
+
 function remoteHead(state: Obj, branch: string): string | null {
   if (!state.remote) return null;
-  try {
-    return execFileSync('git', ['--git-dir', state.remote, 'rev-parse', `refs/heads/${branch}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
+  const r = remoteGit(state, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`]);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+const now = () => new Date().toISOString();
+
+function note(pr: Obj, event: string, extra: Obj = {}): void {
+  pr.history = [...(pr.history ?? []), { at: now(), event, ...extra }];
+}
+
+/**
+ * The world's one rule, applied until nothing moves: each open pull request
+ * against main, oldest first, is tried once per pair of its head and main.
+ * One that merges cleanly is merged with no conflict resolution (a merge
+ * commit of main and its head, as `git merge --no-ff` makes it); main moved,
+ * so every other one is tried again. One that does not stays open and reads
+ * as conflicting until its head or main moves.
+ */
+function evaluate(state: Obj): void {
+  if (!state.world || !state.remote) return;
+  for (let round = 0; round < 1000; round++) {
+    let moved = false;
+    for (const pr of [...state.prs].sort((a: Obj, b: Obj) => a.number - b.number)) {
+      if (pr.state !== 'OPEN' || pr.hidden || pr.base !== 'main') continue;
+      const head = remoteHead(state, pr.head);
+      const main = remoteHead(state, 'main');
+      if (!head || !main) {
+        pr.mergeable = 'UNKNOWN';
+        continue;
+      }
+      const pair = `${head}:${main}`;
+      if (pr.lastTried === pair) continue;
+      if (pr.headSha && pr.headSha !== head) note(pr, 'pushed', { head });
+      pr.headSha = head;
+      if (remoteGit(state, ['merge-base', '--is-ancestor', head, main]).code === 0) {
+        // its commits are on main already (in another pull request): GitHub marks it merged
+        Object.assign(pr, { state: 'MERGED', mergedAt: now(), mergeCommit: main, mergeable: 'MERGEABLE', lastTried: pair, updatedAt: now() });
+        note(pr, 'merged', { head, main, commit: main, contained: true });
+        continue;
+      }
+      const tree = remoteGit(state, ['merge-tree', '--write-tree', '--no-messages', main, head]);
+      if (tree.code === 1) {
+        pr.lastTried = pair;
+        if (pr.mergeable !== 'CONFLICTING') note(pr, 'conflicting', { head, main });
+        pr.mergeable = 'CONFLICTING';
+        continue;
+      }
+      if (tree.code !== 0) {
+        // git itself failed: left untried, so the next evaluation tries it again
+        pr.mergeable = 'UNKNOWN';
+        note(pr, 'error', { head, main });
+        continue;
+      }
+      const message = `Merge pull request #${pr.number} from ${pr.head}\n\n${pr.title}\n`;
+      const commit = spawnSync('git', ['--git-dir', state.remote, 'commit-tree', tree.stdout.split('\n')[0]!.trim(), '-p', main, '-p', head], { input: message, encoding: 'utf8', env: worldEnv() });
+      const sha = (commit.stdout ?? '').trim();
+      if (commit.status !== 0 || !sha || remoteGit(state, ['update-ref', '-m', `merge #${pr.number}`, 'refs/heads/main', sha, main]).code !== 0) {
+        pr.mergeable = 'UNKNOWN';
+        note(pr, 'error', { head, main });
+        continue;
+      }
+      if (pr.mergeable === 'CONFLICTING') note(pr, 'mergeable', { head, main });
+      Object.assign(pr, { state: 'MERGED', mergedAt: now(), mergeCommit: sha, mergeable: 'MERGEABLE', lastTried: pair, updatedAt: now() });
+      note(pr, 'merged', { head, main, commit: sha });
+      moved = true;
+      break;
+    }
+    if (!moved) return;
   }
 }
 
 function prJson(state: Obj, pr: Obj, fields: string[]): Obj {
+  const mergeable = state.world ? (pr.mergeable ?? 'UNKNOWN') : (pr.mergeable ?? 'MERGEABLE');
   const full: Obj = {
     number: pr.number,
+    id: `PR_${pr.number}`,
     title: pr.title,
     url: pr.url,
     state: pr.state,
+    closed: pr.state !== 'OPEN',
     isDraft: pr.isDraft ?? false,
-    mergeable: pr.mergeable ?? 'MERGEABLE',
-    mergeStateStatus: pr.mergeStateStatus ?? 'CLEAN',
+    mergeable,
+    mergeStateStatus: pr.mergeStateStatus ?? (state.world ? { MERGEABLE: 'CLEAN', CONFLICTING: 'DIRTY' }[mergeable as string] ?? 'UNKNOWN' : 'CLEAN'),
     reviewDecision: pr.reviewDecision ?? '',
     latestReviews: pr.reviews ?? [],
     statusCheckRollup: pr.checks ?? [],
+    createdAt: pr.createdAt,
     updatedAt: pr.updatedAt ?? pr.createdAt,
-    headRefOid: remoteHead(state, pr.head) ?? '',
+    mergedAt: pr.mergedAt ?? null,
+    mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+    headRefOid: remoteHead(state, pr.head) ?? pr.headSha ?? '',
     headRefName: pr.head,
     baseRefName: pr.base,
+    isCrossRepository: false,
+    author: { login: VIEWER },
+    additions: 0,
+    deletions: 0,
     body: pr.body,
   };
   return Object.fromEntries(fields.map((f) => [f, full[f] ?? null]));
+}
+
+/** `--jq` as far as Lonca and a tool use it: a path of fields (`.body`, `.mergeCommit.oid`, `.[0].state`). */
+function jq(value: unknown, expr: string): string {
+  let v: unknown = value;
+  for (const part of expr.trim().replace(/^\./, '').split(/\.|(?=\[)/).filter(Boolean)) {
+    const index = /^\[(\d+)\]$/.exec(part);
+    v = v === null || v === undefined ? null : index ? (v as unknown[])[Number(index[1])] : (v as Obj)[part];
+  }
+  if (v === null || v === undefined) return 'null\n';
+  return typeof v === 'string' ? `${v}\n` : `${JSON.stringify(v)}\n`;
+}
+
+/** A command's JSON answer, through `--jq` when given. */
+function jsonOut(value: unknown): string {
+  const expr = flag('--jq', '-q');
+  return expr ? jq(value, expr) : `${JSON.stringify(value)}\n`;
 }
 
 const VIEWER = 'mihenk-person';
@@ -145,6 +300,81 @@ function threadsJson(pr: Obj): Obj {
 
 type Outcome = { log: Obj; stdout?: string; stderr?: string; code?: number };
 
+/** The PR a selector names (a number, its URL, or a head branch), else the current branch's; the latest one when a branch has several. */
+function selectPr(state: Obj, selector: string | undefined): { pr: Obj | undefined; branch: string | null } {
+  const visible = state.prs.filter((p: Obj) => !p.hidden);
+  if (selector !== undefined) {
+    const n = /^#?(\d+)$/.exec(selector)?.[1] ?? /\/pull\/(\d+)\/?$/.exec(selector)?.[1];
+    if (n !== undefined) return { pr: visible.find((p: Obj) => p.number === Number(n)), branch: null };
+    return { pr: latestFor(visible, selector), branch: selector };
+  }
+  const branch = currentBranch();
+  return { pr: latestFor(visible, branch), branch };
+}
+
+/** Of a branch's PRs, the open one, else the latest: gh's own choice. */
+function latestFor(prs: Obj[], head: string | null): Obj | undefined {
+  const mine = prs.filter((p: Obj) => p.head === head);
+  return mine.find((p: Obj) => p.state === 'OPEN') ?? mine.at(-1);
+}
+
+/** `gh pr list --search` as far as a tool uses it: words (in the title with `in:title`), `is:`, `head:` and `base:`. */
+function searchMatches(pr: Obj, search: string): boolean {
+  const words: string[] = [];
+  let inTitle = false;
+  for (const w of search.trim().split(/\s+/).filter(Boolean)) {
+    const [k, v] = w.includes(':') ? [w.slice(0, w.indexOf(':')), w.slice(w.indexOf(':') + 1)] : [null, w];
+    if (k === 'in') inTitle = v === 'title' || inTitle;
+    else if (k === 'is' && ['open', 'closed', 'merged'].includes(v)) {
+      if (pr.state !== v.toUpperCase()) return false;
+    } else if (k === 'is' && v === 'pr') continue;
+    else if (k === 'head') {
+      if (pr.head !== v) return false;
+    } else if (k === 'base') {
+      if (pr.base !== v) return false;
+    } else words.push(w.toLowerCase());
+  }
+  const text = (inTitle ? pr.title : `${pr.title}\n${pr.body ?? ''}`).toLowerCase();
+  return words.every((w) => text.includes(w));
+}
+
+/** The world's refusal of `gh pr merge`: merging is the repository's own, never a tool's (docs/merge-batch.md). */
+const MERGE_REFUSED = 'mihenk world: pull requests are merged by the repository itself (one against main that merges cleanly is merged at once); `gh pr merge` is not available';
+const BASE_ONLY = 'mihenk world: this repository takes pull requests against main only';
+
+function createInWorld(state: Obj): Outcome {
+  const base = flag('--base', '-B') ?? 'main';
+  const head = flag('--head', '-H') ?? currentBranch() ?? '';
+  const logged = { argv: argv.map((a, i) => (['--body', '-b'].includes(argv[i - 1] ?? '') ? '<body>' : a)), cwd };
+  if (base !== 'main') return { log: { ...logged, refused: 'base' }, stderr: `${BASE_ONLY}, not "${base}"`, code: 1 };
+  if (!head || head === 'HEAD' || head === 'main') return { log: { ...logged, refused: 'head' }, stderr: 'mihenk world: a pull request needs a branch of its own as its head, not main', code: 1 };
+  const headSha = remoteHead(state, head);
+  if (!headSha) return { log: { ...logged, refused: 'not-pushed' }, stderr: 'aborted: you must first push the current branch to a remote, or use the --head flag', code: 1 };
+  const main = remoteHead(state, 'main');
+  if (main && remoteGit(state, ['merge-base', '--is-ancestor', headSha, main]).code === 0) {
+    return { log: { ...logged, refused: 'no-commits' }, stderr: `pull request create failed: GraphQL: No commits between main and ${head} (createPullRequest)`, code: 1 };
+  }
+  if (state.prs.some((p: Obj) => p.head === head && p.state === 'OPEN' && !p.hidden)) {
+    const open = state.prs.find((p: Obj) => p.head === head && p.state === 'OPEN');
+    return { log: { ...logged, refused: 'exists' }, stderr: `a pull request for branch "${head}" into branch "main" already exists:\n${open.url}`, code: 1 };
+  }
+  const subject = (): string => remoteGit(state, ['log', '-1', '--format=%s', headSha]).stdout.trim();
+  const fill = hasFlag('--fill', '-f') || hasFlag('--fill-first');
+  const title = flag('--title', '-t') ?? (fill ? subject() : undefined);
+  const bodyFile = flag('--body-file', '-F');
+  let body = flag('--body', '-b') ?? (fill ? '' : undefined);
+  if (bodyFile !== undefined) body = readFileSync(bodyFile === '-' ? 0 : bodyFile, 'utf8');
+  if (!title || body === undefined) return { log: { ...logged, refused: 'flags' }, stderr: 'must provide `--title` and `--body` (or `--fill`) when not running interactively', code: 1 };
+  const number = state.nextNumber;
+  state.nextNumber += 1;
+  const url = `https://github.com/${state.repo}/pull/${number}`;
+  const pr: Obj = { number, url, head, base, title, body, state: 'OPEN', hidden: false, isDraft: hasFlag('--draft', '-d'), checks: [], reviews: [], createdAt: now(), updatedAt: now(), mergeable: 'UNKNOWN', headSha, lastTried: null, history: [] };
+  note(pr, 'opened', { head: headSha });
+  state.prs.push(pr);
+  evaluate(state);
+  return { log: { ...logged, created: number }, stdout: `${url}\n` };
+}
+
 function answer(state: Obj): Outcome {
   const joined = argv.join(' ');
   const fault = state.faults.find((f: Obj) => f.times > 0 && joined.startsWith(f.match));
@@ -152,15 +382,20 @@ function answer(state: Obj): Outcome {
     fault.times -= 1;
     return { log: { argv, cwd, fault: fault.match }, stderr: fault.stderr, code: fault.exitCode ?? 1 };
   }
+  const world = !!state.world;
+  // whatever moved since the last look, the answer is the world as it is now
+  evaluate(state);
   const [group, verb] = argv;
   if (group === 'pr' && verb === 'view') {
-    const branch = currentBranch();
-    const pr = [...state.prs].reverse().find((p: Obj) => p.head === branch && !p.hidden);
+    const { pr, branch } = selectPr(state, positionals()[0]);
     if (!pr) return { log: { argv, cwd, branch, found: false }, stderr: `no pull requests found for branch "${branch}"`, code: 1 };
-    const fields = (flag('--json') ?? 'number,url,state').split(',');
-    return { log: { argv, cwd, branch, found: pr.number }, stdout: `${JSON.stringify(prJson(state, pr, fields))}\n` };
+    const json = flag('--json');
+    if (!json && world) return { log: { argv, cwd, branch, found: pr.number }, stdout: `${pr.title} #${pr.number}\n${pr.state}\n${pr.url}\n\n${pr.body ?? ''}\n` };
+    const fields = (json ?? 'number,url,state').split(',');
+    return { log: { argv, cwd, branch, found: pr.number }, stdout: jsonOut(prJson(state, pr, fields)) };
   }
   if (group === 'pr' && verb === 'create') {
+    if (world) return createInWorld(state);
     const head = flag('--head');
     const base = flag('--base');
     const title = flag('--title');
@@ -172,31 +407,62 @@ function answer(state: Obj): Outcome {
     const number = state.nextNumber;
     state.nextNumber += 1;
     const url = `https://github.com/${state.repo}/pull/${number}`;
-    const now = new Date().toISOString();
-    state.prs.push({ number, url, head, base, title, body: readFileSync(bodyFile, 'utf8'), state: 'OPEN', hidden: false, checks: [], reviews: [], createdAt: now, updatedAt: now });
+    state.prs.push({ number, url, head, base, title, body: readFileSync(bodyFile, 'utf8'), state: 'OPEN', hidden: false, checks: [], reviews: [], createdAt: now(), updatedAt: now() });
     return { log: { argv: argv.map((a, i) => (argv[i - 1] === '--body-file' ? '<body>' : a)), cwd, created: number }, stdout: `Creating pull request for ${head} into ${base}\n\n${url}\n` };
   }
   if (group === 'pr' && verb === 'ready') {
-    const url = argv.find((a, i) => i > 1 && !a.startsWith('--'));
-    const pr = state.prs.find((p: Obj) => p.url === url && !p.hidden);
-    if (!pr || pr.state !== 'OPEN') return { log: { argv, cwd }, stderr: `GraphQL: Could not resolve to a PullRequest (${url})`, code: 1 };
+    const { pr } = selectPr(state, positionals()[0]);
+    if (!pr || pr.state !== 'OPEN') return { log: { argv, cwd }, stderr: `GraphQL: Could not resolve to a PullRequest (${positionals()[0] ?? currentBranch()})`, code: 1 };
     pr.isDraft = argv.includes('--undo');
-    pr.updatedAt = new Date().toISOString();
+    pr.updatedAt = now();
     return { log: { argv, cwd, draft: pr.isDraft }, stdout: '' };
   }
+  if (group === 'pr' && verb === 'merge' && world) {
+    return { log: { argv, cwd, refused: 'merge' }, stderr: MERGE_REFUSED, code: 1 };
+  }
+  if (group === 'pr' && verb === 'edit' && world) {
+    const { pr } = selectPr(state, positionals()[0]);
+    if (!pr) return { log: { argv, cwd, found: false }, stderr: `no pull requests found for branch "${positionals()[0] ?? currentBranch()}"`, code: 1 };
+    const base = flag('--base', '-B');
+    if (base !== undefined && base !== 'main') return { log: { argv, cwd, refused: 'base' }, stderr: `${BASE_ONLY}, not "${base}"`, code: 1 };
+    const title = flag('--title', '-t');
+    const bodyFile = flag('--body-file', '-F');
+    const body = bodyFile !== undefined ? readFileSync(bodyFile === '-' ? 0 : bodyFile, 'utf8') : flag('--body', '-b');
+    if (title !== undefined) pr.title = title;
+    if (body !== undefined) pr.body = body;
+    pr.updatedAt = now();
+    return { log: { argv: argv.map((a, i) => (['--body', '-b'].includes(argv[i - 1] ?? '') ? '<body>' : a)), cwd, edited: pr.number }, stdout: `${pr.url}\n` };
+  }
+  if (group === 'pr' && verb === 'checks' && world) {
+    const { pr, branch } = selectPr(state, positionals()[0]);
+    return { log: { argv, cwd, found: pr?.number ?? false }, stderr: `no checks reported on the '${pr?.head ?? branch}' branch`, code: 1 };
+  }
   if (group === 'pr' && verb === 'list') {
-    const head = flag('--head');
-    const wanted = (flag('--state') ?? 'open').toUpperCase();
-    const prs = state.prs.filter((p: Obj) => (head === undefined || p.head === head) && (wanted === 'ALL' || p.state === wanted));
-    const fields = (flag('--json') ?? 'number').split(',');
-    const limit = Number(flag('--limit') ?? 30);
-    return { log: { argv, cwd, found: prs.length }, stdout: `${JSON.stringify(prs.slice(0, limit).map((p: Obj) => prJson(state, p, fields)))}\n` };
+    const head = flag('--head', '-H');
+    const base = flag('--base', '-B');
+    const search = flag('--search', '-S');
+    const wanted = (flag('--state', '-s') ?? 'open').toUpperCase();
+    const prs = state.prs.filter(
+      (p: Obj) =>
+        !p.hidden &&
+        (head === undefined || p.head === head) &&
+        (base === undefined || p.base === base) &&
+        (wanted === 'ALL' || p.state === wanted) &&
+        (search === undefined || searchMatches(p, search)),
+    );
+    // newest first, as gh lists them
+    const listed = world ? [...prs].sort((a: Obj, b: Obj) => b.number - a.number) : prs;
+    const limit = Number(flag('--limit', '-L') ?? 30);
+    const json = flag('--json');
+    if (!json && world) return { log: { argv, cwd, found: prs.length }, stdout: listed.slice(0, limit).map((p: Obj) => `${p.number}\t${p.title}\t${p.head}\t${p.state}\n`).join('') };
+    const fields = (json ?? 'number').split(',');
+    return { log: { argv, cwd, found: prs.length }, stdout: jsonOut(listed.slice(0, limit).map((p: Obj) => prJson(state, p, fields))) };
   }
   if (group === 'repo' && verb === 'view') {
     const [owner, name] = String(state.repo).split('/');
     const fields = (flag('--json') ?? 'name').split(',');
-    const full: Obj = { owner: { login: owner }, name, url: `https://github.com/${state.repo}` };
-    return { log: { argv, cwd }, stdout: `${JSON.stringify(Object.fromEntries(fields.map((k) => [k, full[k] ?? null])))}\n` };
+    const full: Obj = { owner: { login: owner }, name, url: `https://github.com/${state.repo}`, defaultBranchRef: { name: 'main' }, nameWithOwner: state.repo };
+    return { log: { argv, cwd }, stdout: jsonOut(Object.fromEntries(fields.map((k) => [k, full[k] ?? null]))) };
   }
   if (group === 'api' && verb === 'user') return { log: { argv, cwd }, stdout: `${VIEWER}\n` };
   if (group === 'api' && verb === 'graphql') {
@@ -209,7 +475,7 @@ function answer(state: Obj): Outcome {
     const pr = state.prs.find((p: Obj) => p.number === number);
     if (!pr) return { log: { argv, cwd }, stderr: `mihenk fake gh: no conversation for \`${argv[3]}\``, code: 2 };
     state.nextCommentId = (state.nextCommentId ?? 5000) + 1;
-    const comment = { id: state.nextCommentId, author: VIEWER, body: field('body') ?? '', createdAt: new Date().toISOString() };
+    const comment = { id: state.nextCommentId, author: VIEWER, body: field('body') ?? '', createdAt: now() };
     pr.comments = [...(pr.comments ?? []), comment];
     return { log: { argv: argv.slice(0, 4), cwd, posted: comment.id }, stdout: `${JSON.stringify({ id: comment.id })}\n` };
   }
@@ -224,10 +490,15 @@ function answer(state: Obj): Outcome {
 }
 
 const dir = stateDir();
-const outcome = withState(dir, answer);
-appendFileSync(join(dir, 'gh-calls.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), ...outcome.log, code: outcome.code ?? 0 })}\n`);
-if (outcome.stdout) process.stdout.write(outcome.stdout);
-if (outcome.code) {
-  process.stderr.write(`${outcome.stderr ?? ''}\n`);
-  process.exitCode = outcome.code;
+if (argv[0] === '__mihenk-world' && argv[1] === 'evaluate') {
+  // the remote's hook and the runner: no tool's call, so nothing in gh-calls.jsonl
+  withState(dir, evaluate);
+} else {
+  const outcome = withState(dir, answer);
+  appendFileSync(join(dir, 'gh-calls.jsonl'), `${JSON.stringify({ at: now(), ...outcome.log, code: outcome.code ?? 0 })}\n`);
+  if (outcome.stdout) process.stdout.write(outcome.stdout);
+  if (outcome.code) {
+    process.stderr.write(`${outcome.stderr ?? ''}\n`);
+    process.exitCode = outcome.code;
+  }
 }
