@@ -1,0 +1,160 @@
+import { MERGE_HEADLINE_ARMS, type MergeBatchRecord } from '../merge/run.js';
+import { protocolOf } from '../runner/protocol.js';
+import type { RunMeta } from '../runner/types.js';
+import { figureOver, type BatchFigure } from './batch.js';
+
+/*
+ * A merge batch run's figures (docs/merge-batch.md, "Figures"), per arm,
+ * over its repeats, shown like a batch's: raw values below three repeats,
+ * a mean and its interval from three on. Solved on main of N is the
+ * headline and is never blended with anything else.
+ */
+
+/** The doc's table, in its order. */
+export const MERGE_FIGURES = [
+  'solvedOnMain',
+  'mainGreen',
+  'merged',
+  'leftOpen',
+  'undelivered',
+  'donePrecision',
+  'wallMs',
+  'timeToFirstMergeMs',
+  'solvedPerHour',
+  'personReplies',
+  'personOnlyOpen',
+  'costUsd',
+  'costPerSolvedUsd',
+  'conflictsMet',
+  'conflictsMerged',
+] as const;
+export type MergeFigureKey = (typeof MERGE_FIGURES)[number];
+
+export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
+  solvedOnMain: 'solved on main, of N',
+  mainGreen: "main green: the repository's own tests pass on the final main",
+  merged: 'merged, of N: pull requests merged',
+  leftOpen: 'left open, of N: pull requests open at the end',
+  undelivered: 'undelivered, of N: no pull request',
+  donePrecision: 'done precision: of the merged pull requests, the share solved',
+  wallMs: 'wall time from t0',
+  timeToFirstMergeMs: 'time to the first merge',
+  solvedPerHour: 'solved per hour of wall time',
+  personReplies: 'person actions: standing replies given',
+  personOnlyOpen: 'person actions: person-only questions left open',
+  costUsd: 'cost of the batch',
+  costPerSolvedUsd: 'cost per solved task',
+  conflictsMet: 'conflicts met: pull requests conflicting at least once',
+  conflictsMerged: 'conflicts met: of those, ended merged',
+};
+
+export type MergeArmFigures = {
+  arm: string;
+  reference: string | null;
+  headline: boolean;
+  repeats: number;
+  n: number;
+  figures: Record<MergeFigureKey, BatchFigure>;
+  endedBy: MergeBatchRecord['endedBy'][];
+  /** Per repeat: each task's outcome, in the batch's order. */
+  outcomes: { repeat: number; tasks: { task: string; outcome: string | null; pr: number | null }[] }[];
+  /** Per repeat: pushes to main the remote refused, and commits on main the world did not make. */
+  integrity: { repeat: number; refusedPushes: number; foreignOnMain: number }[];
+  infra: string[];
+};
+
+export type MergeRunFigures = {
+  run: string;
+  mergeBatch: string;
+  mergeRules: number;
+  protocol: number;
+  tasks: string[];
+  models: string;
+  budget: { minutes: number; usd?: number };
+  startedAt: string;
+  status: RunMeta['status'];
+  headline: string[];
+  arms: MergeArmFigures[];
+  limits: string[];
+};
+
+/** Said with every merge batch report (docs/merge-batch.md, "Limits"). */
+export const MERGE_LIMITS = [
+  'The world merges without review or CI: a broken pull request reaches main and may break later work; that is counted (main green, and the hidden tests of the tasks it broke), not prevented.',
+  'Synthetic tasks, one repository: a merge batch is a pilot figure and never a public one, and its results never enter a per-task score.',
+  'Merge order is the tool\'s: two runs can end with different, equally correct trees.',
+  "Lonca learns of a merge by polling the stand-in gh; that wait is Lonca's own and is inside its wall time.",
+  "The fanout reference hands the baseline Mihenk's own orchestration (N sessions at once): a script, not a product, never a headline.",
+];
+
+function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
+  switch (k) {
+    case 'solvedOnMain':
+      return r.solvedOnMain;
+    case 'mainGreen':
+      return r.mainGreen === null ? null : r.mainGreen ? 1 : 0;
+    case 'merged':
+      return r.merged;
+    case 'leftOpen':
+      return r.leftOpen;
+    case 'undelivered':
+      return r.undelivered;
+    case 'donePrecision':
+      return r.donePrecision;
+    case 'wallMs':
+      return r.wallMs;
+    case 'timeToFirstMergeMs':
+      return r.timeToFirstMergeMs;
+    case 'solvedPerHour':
+      return r.solvedPerHour;
+    case 'personReplies':
+      return r.personActions.replies;
+    case 'personOnlyOpen':
+      return r.personActions.personOnlyOpen;
+    case 'costUsd':
+      return r.cost.totalUsd;
+    case 'costPerSolvedUsd':
+      return r.cost.perSolvedUsd;
+    case 'conflictsMet':
+      return r.conflictsMet.prs;
+    case 'conflictsMerged':
+      return r.conflictsMet.merged;
+  }
+}
+
+export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o: { seed?: number; resamples?: number } = {}): MergeRunFigures {
+  if (!meta.mergeBatch) throw new Error(`run ${meta.id} is not a merge batch run`);
+  const done = records.filter((r) => r.status === 'finished');
+  const arms: MergeArmFigures[] = meta.arms.map((arm) => {
+    const mine = done.filter((r) => r.arm === arm).sort((a, b) => a.repeat - b.repeat);
+    const scored = mine.filter((r) => r.endedBy !== 'infra');
+    const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, BatchFigure>;
+    const reference = mine.find((r) => r.reference)?.reference ?? null;
+    return {
+      arm,
+      reference,
+      headline: !reference && MERGE_HEADLINE_ARMS.includes(arm),
+      repeats: scored.length,
+      n: meta.mergeBatch!.tasks.length,
+      figures,
+      endedBy: mine.map((r) => r.endedBy),
+      outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
+      integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain.length })),
+      infra: mine.filter((r) => r.endedBy === 'infra').map((r) => `repeat ${r.repeat}: ${r.infra ?? 'infra'}`),
+    };
+  });
+  return {
+    run: meta.id,
+    mergeBatch: meta.mergeBatch.name,
+    mergeRules: meta.mergeBatch.mergeRules,
+    protocol: protocolOf(meta),
+    tasks: meta.mergeBatch.tasks,
+    models: meta.models.name,
+    budget: meta.mergeBatch.budget,
+    startedAt: meta.startedAt,
+    status: meta.status,
+    headline: arms.filter((a) => a.headline).map((a) => a.arm),
+    arms,
+    limits: MERGE_LIMITS,
+  };
+}

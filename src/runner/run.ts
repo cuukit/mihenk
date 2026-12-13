@@ -643,6 +643,8 @@ export class ResumeRefused extends Error {
 
 /** A run made under an earlier protocol is refused for `--resume`, whatever `--force-resume` says. */
 export function assertResumable(meta: RunMeta): void {
+  // a merge batch is handed over whole at t0: there is no attempt to pick up again
+  if (meta.mergeBatch) throw new ResumeRefused(`refused to resume ${meta.id}: it is a merge batch run (docs/merge-batch.md); start a new one instead`);
   const p = protocolOf(meta);
   if (p !== PROTOCOL) {
     throw new ResumeRefused(`refused to resume ${meta.id}: it was made under protocol ${p} and Mihenk now runs protocol ${PROTOCOL} (docs/protocol.md); start a new run instead`);

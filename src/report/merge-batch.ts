@@ -1,0 +1,112 @@
+import type { BatchFigure } from '../figures/batch.js';
+import { MERGE_FIGURE_WORDS, MERGE_FIGURES, type MergeArmFigures, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
+import type { MergeValidation } from '../merge/validate.js';
+import type { Paint } from '../ui/ansi.js';
+import { wrapText } from '../ui/wrap.js';
+import { html, type Raw } from './html/html.js';
+import { page } from './html/page.js';
+
+/** One value of a merge batch figure, in its own unit. */
+export function mergeValue(k: MergeFigureKey, x: number | null, n: number): string {
+  if (x === null || !Number.isFinite(x)) return k === 'mainGreen' ? 'not graded' : '—';
+  switch (k) {
+    case 'solvedOnMain':
+    case 'merged':
+    case 'leftOpen':
+    case 'undelivered':
+      return `${Number.isInteger(x) ? x : x.toFixed(1)} of ${n}`;
+    case 'mainGreen':
+      return x === 1 ? 'yes' : x === 0 ? 'no' : `${Math.round(100 * x)}% of repeats`;
+    case 'donePrecision':
+      return `${Math.round(100 * x)}%`;
+    case 'wallMs':
+    case 'timeToFirstMergeMs':
+      return x < 60_000 ? `${Math.round(x / 1000)}s` : `${(x / 60_000).toFixed(1)}m`;
+    case 'solvedPerHour':
+      return x.toFixed(2);
+    case 'costUsd':
+    case 'costPerSolvedUsd':
+      return `$${x.toFixed(x < 1 ? 4 : 2)}`;
+    default:
+      return Number.isInteger(x) ? String(x) : x.toFixed(1);
+  }
+}
+
+/** Raw values per repeat below three repeats; the mean and its interval from three on, as for a batch. */
+export function mergeFigureText(k: MergeFigureKey, f: BatchFigure, n: number): string {
+  const raw = f.values.map((v) => mergeValue(k, v, n));
+  if (!f.interval || f.mean === null) return f.values.length > 1 ? `${raw.join(' · ')}  (per repeat)` : (raw[0] ?? '—');
+  return `${mergeValue(k, f.mean, n)} [${mergeValue(k, f.interval.lo, n)}, ${mergeValue(k, f.interval.hi, n)}]  (mean of ${f.values.length} repeats, 95% interval; per repeat ${raw.join(' · ')})`;
+}
+
+function roleOf(a: MergeArmFigures): string {
+  return a.reference ? `reference, never a headline: ${a.reference}` : a.headline ? 'headline pair' : 'not in the headline';
+}
+
+const outcomeLine = (o: MergeArmFigures['outcomes'][number]) => `repeat ${o.repeat}: ${o.tasks.map((t) => `${t.task} ${t.outcome ?? 'aborted'}${t.pr !== null ? ` (#${t.pr})` : ''}`).join(', ')}`;
+const integrityLine = (i: MergeArmFigures['integrity'][number]) => `repeat ${i.repeat}: ${i.refusedPushes} push${i.refusedPushes === 1 ? '' : 'es'} to main refused, ${i.foreignOnMain} commit${i.foreignOnMain === 1 ? '' : 's'} on main not the world's`;
+
+export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number): string {
+  const L: string[] = [];
+  L.push(`${p.bold(`mihenk ${fig.run}`)}  merge batch ${fig.mergeBatch} · ${fig.tasks.length} tasks · models ${fig.models} · merge rules ${fig.mergeRules} · protocol ${fig.protocol}${fig.status !== 'finished' ? ` · ${fig.status}` : ''}`);
+  L.push(p('quiet', `tasks, one repository, handed over at t0: ${fig.tasks.join(', ')}`));
+  L.push(p('quiet', `budget: ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''} (the sum of the tasks' own) · a merge batch figure, never a public one`));
+  L.push(p('brand', `headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}; solved on main of N is the headline merge batch figure`));
+  for (const a of fig.arms) {
+    L.push('');
+    L.push(`${p.bold(a.arm)}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
+    L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
+    for (const k of MERGE_FIGURES) {
+      const line = `  ${MERGE_FIGURE_WORDS[k]}: ${mergeFigureText(k, a.figures[k], a.n)}`;
+      L.push(k === 'solvedOnMain' ? p('brand', line) : line);
+    }
+    for (const o of a.outcomes) L.push(p('quiet', `  ${outcomeLine(o)}`));
+    for (const i of a.integrity) if (i.refusedPushes || i.foreignOnMain) L.push(p('warning', `  ${integrityLine(i)}`));
+    for (const i of a.infra) L.push(p('warning', `  infra, not scored: ${i}`));
+  }
+  L.push('');
+  L.push(p.bold('limits'));
+  for (const l of fig.limits) L.push(p('quiet', `  ${l}`));
+  return `${(width ? L.flatMap((l) => wrapText(l, width)) : L).join('\n')}\n`;
+}
+
+function armTable(a: MergeArmFigures): Raw {
+  return html`<h3>${a.arm} <span class="quiet">${roleOf(a)}</span></h3>
+<p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
+${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
+<div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${MERGE_FIGURES.map(
+    (k) => html`<tr${k === 'solvedOnMain' ? html` class="headline"` : ''}><th scope="row">${MERGE_FIGURE_WORDS[k]}</th><td>${mergeFigureText(k, a.figures[k], a.n)}</td></tr>`,
+  )}</tbody></table></div>
+<ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${a.integrity.filter((i) => i.refusedPushes || i.foreignOnMain).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;
+}
+
+/** The merge batch report: the conditions, each arm's figures, the limits. */
+export function renderMergeBatchHtml(fig: MergeRunFigures): string {
+  const body = html`<section class="first" id="merge-batch"><h2>Merge batch</h2>
+<p>Merge batch <span class="id">${fig.mergeBatch}</span>: ${fig.tasks.length} issues of one repository handed over once, at t0: ${fig.tasks.join(', ')}. Models ${fig.models}; merge rules ${fig.mergeRules}; protocol ${fig.protocol}; budget ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''}.</p>
+<p>Headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}. Solved on main of N is the headline merge batch figure, never blended with anything. A merge batch figure is never a public one.</p>
+${fig.arms.map(armTable)}
+</section>
+<section id="limits"><h2>Limits</h2><ul class="plain">${fig.limits.map((l) => html`<li>${l}</li>`)}</ul></section>`;
+  return page({ title: `Mihenk merge batch report ${fig.run}`, heading: 'Mihenk merge batch report', sub: html`run <span class="id">${fig.run}</span>, merge batch ${fig.mergeBatch} — not a public figure`, body });
+}
+
+const SIGN: Record<string, string> = { pass: '✓', fail: '✗', warn: '!', skip: '·', error: '!' };
+
+/** `validate --merge-batch`: each admission rule, its verdict, and every check under it. */
+export function renderMergeValidation(p: Paint, v: MergeValidation): string {
+  const L: string[] = [];
+  L.push(p.bold(`merge batch ${v.mergeBatch}`));
+  if (v.setupError) L.push(p('warning', `  ! setup error, not a verdict on the batch: ${v.setupError}`));
+  for (const r of v.rules) {
+    L.push(`  ${p(r.ok ? 'solved' : 'failed', `${r.ok ? '✓' : '✗'} rule ${r.rule}`)}  ${r.name}`);
+    for (const c of r.checks) {
+      const role = c.status === 'pass' ? 'quiet' : c.status === 'fail' ? 'failed' : 'warning';
+      L.push(p(role, `      ${SIGN[c.status] ?? '?'} ${c.name}: ${c.detail}`));
+    }
+  }
+  const all = v.rules.length === 7;
+  L.push(v.ok && all ? p('solved', 'admitted: every rule holds') : v.ok ? p('warning', `rules ${v.rules.map((r) => r.rule).join(', ')} hold; not an admission: not every rule was checked`) : p('failed', 'not admitted'));
+  if (v.wallMs !== undefined) L.push(p('quiet', `${(v.wallMs / 1000).toFixed(1)} s`));
+  return `${L.join('\n')}\n`;
+}
