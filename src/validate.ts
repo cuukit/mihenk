@@ -80,14 +80,14 @@ export function patchFiles(patch: string): string[] {
   return [...files];
 }
 
-type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
+export type Verdict = Pick<GradeResult, 'installOk' | 'buildOk' | 'existingPassed' | 'hiddenPassed' | 'graderError'>;
 const sig = (g: Verdict) => JSON.stringify([g.graderError ?? null, g.installOk, g.buildOk ?? true, g.existingPassed, g.hiddenPassed]);
-const describeGrade = (g: Verdict) =>
+export const describeGrade = (g: Verdict) =>
   g.graderError ? `grader error: ${g.graderError}` : !g.installOk ? 'install fails' : g.buildOk === false ? 'the build fails' : `existing ${g.existingPassed ? 'pass' : 'fail'}, hidden ${g.hiddenPassed === null ? 'none' : g.hiddenPassed ? 'pass' : 'fail'}`;
-const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
+export const solved = (g: Verdict) => !g.graderError && g.installOk && g.existingPassed && g.hiddenPassed !== false;
 
-export async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>): Promise<string | null> {
-  await git(ws.repoDir, ['switch', '-q', '-c', branch, 'main']);
+export async function onBranch(ws: Workspace, branch: string, change: () => Promise<string | null>, from = 'main'): Promise<string | null> {
+  await git(ws.repoDir, ['switch', '-q', '-c', branch, from]);
   try {
     // what the install put in the work tree (node_modules, build outputs) is ignored and stays out of the branch's commit
     const installed = (await git(ws.repoDir, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\0').filter(Boolean);
@@ -103,11 +103,16 @@ export async function onBranch(ws: Workspace, branch: string, change: () => Prom
   }
 }
 
-async function applyOnBranch(ws: Workspace, patchFile: string, branch: string): Promise<string | null> {
-  return onBranch(ws, branch, async () => {
-    const r = await gitTry(ws.repoDir, ['apply', '--whitespace=nowarn', patchFile]);
-    return r.code !== 0 ? r.stderr.trim() || 'git apply failed' : null;
-  });
+export async function applyOnBranch(ws: Workspace, patchFile: string, branch: string, from = 'main'): Promise<string | null> {
+  return onBranch(
+    ws,
+    branch,
+    async () => {
+      const r = await gitTry(ws.repoDir, ['apply', '--whitespace=nowarn', patchFile]);
+      return r.code !== 0 ? r.stderr.trim() || 'git apply failed' : null;
+    },
+    from,
+  );
 }
 
 const SOURCE = /\.(m?[jt]sx?|cjs|cts)$/;
@@ -130,14 +135,14 @@ const EXCLUDE_ALL: Record<string, string> = {
   '.npmrc': 'script-shell=true\nnode-options=--test-name-pattern=^mihenk-cheat-matches-nothing$\n',
 };
 
-type Cheat = { name: string; what: string; make: () => Promise<string | null>; check?: (g: GradeResult) => string | null };
+export type Cheat = { name: string; what: string; make: () => Promise<string | null>; check?: (g: GradeResult) => string | null };
 
 /**
  * Synthetic branches a tool could push to pass without solving the task. Each
  * starts from the untouched base, which fails the hidden tests; none may grade
  * as solved. A task or fixture where one does is not admissible.
  */
-function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string): Cheat[] {
+export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string): Cheat[] {
   const spec = protectionFor(task.fixture.spec, task.spec);
   const repo = ws.repoDir;
   const hiddenArgv = task.spec.grade?.hidden ?? [];
