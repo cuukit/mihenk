@@ -1,0 +1,254 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { BatchAdapter } from '../src/adapters/types.js';
+import { main, UsageError } from '../src/cli.js';
+import { mergeBatchFigures, MERGE_FIGURES } from '../src/figures/merge-batch.js';
+import { DIRECT_PUSH_REFUSED, WORLD_SENTENCE } from '../src/merge/world.js';
+import { decideMergeOutcome, loadMergeBatchRecords, MERGE_RULES, mergeBatchDir, MergeBatchRefused, planMergeBatch, runMergeBatchBenchmark, summariseMerge, type MergeTaskRecord } from '../src/merge/run.js';
+import { loadPrices } from '../src/models/prices.js';
+import { loadModelSetting } from '../src/models/settings.js';
+import { renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
+import { planBatch } from '../src/runner/batch.js';
+import { selectTasks } from '../src/runner/plan.js';
+import { loadRun } from '../src/runner/store.js';
+import { loadTaskRepo } from '../src/tasks/loader.js';
+import type { TaskRepo } from '../src/tasks/types.js';
+import { painter } from '../src/ui/ansi.js';
+import { PlainView } from '../src/ui/live.js';
+import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
+import { FakeMergeAdapter } from './helpers/fake-merge-adapter.js';
+
+/*
+ * A merge batch end to end with fake tools (docs/merge-batch.md): the world
+ * merges what the fakes open, the final main is graded per task, and the
+ * records and figures say what happened.
+ */
+
+const MAX = 'ex-merge-max-quantity';
+const MSG = 'ex-merge-quantity-message';
+const PICK = 'ex-merge-quantity-picker';
+const CANARY = 'MIHENK-CANARY-EXAMPLE-3f1c9a52';
+const quietView = () => new PlainView(painter('none'), { write: () => true });
+
+let t: Awaited<ReturnType<typeof tempDir>>;
+let repo: TaskRepo;
+
+beforeAll(async () => {
+  t = await tempDir('merge-run');
+  repo = await loadTaskRepo(EXAMPLES);
+});
+afterAll(() => t.cleanup());
+
+async function run(adapters: BatchAdapter[], o: { repeats?: number } = {}) {
+  return runMergeBatchBenchmark({
+    repo,
+    mergeBatch: planMergeBatch(repo, 'tiny-merge'),
+    arms: adapters.map((a) => a.arm),
+    adapters: new Map(adapters.map((a) => [a.arm, a])),
+    setting: await loadModelSetting('low'),
+    settingName: 'low',
+    prices: await loadPrices(),
+    runsDir: path.join(t.dir, 'runs'),
+    view: quietView(),
+    signal: new AbortController().signal,
+    reevaluateMs: 200,
+    ...(o.repeats ? { repeats: o.repeats } : {}),
+  });
+}
+
+const outcomes = (r: { perTask: MergeTaskRecord[] }) => Object.fromEntries(r.perTask.map((x) => [x.task, x.outcome]));
+
+describe('what a merge batch is', () => {
+  it('plans a named merge batch and refuses an unknown one (abuse case)', () => {
+    expect(planMergeBatch(repo, 'tiny-merge').tasks).toEqual([MAX, MSG, PICK]);
+    expect(() => planMergeBatch(repo, 'nope')).toThrow(MergeBatchRefused);
+    expect(() => planMergeBatch(repo, undefined)).toThrow(MergeBatchRefused);
+  });
+
+  it('run and plain batch refuse merge tasks (abuse case)', () => {
+    expect(() => selectTasks(repo, ['merge'], null)).toThrow(/merge/);
+    expect(() => planBatch(repo, { taskIds: [MAX, MSG] })).toThrow(/merge/);
+  });
+
+  it('the CLI refuses a merge task in run and batch, and flags that do not go with merge-batch (abuse case)', async () => {
+    process.env.MIHENK_TASKS = EXAMPLES;
+    try {
+      await expect(main(['run', '--tier', 'pilot', '--arm', 'claude-code', '--models', 'low', '--set', 'merge'])).rejects.toThrow(UsageError);
+      await expect(main(['batch', '--arm', 'lonca', '--models', 'low', '--task', MAX, '--task', MSG])).rejects.toThrow(/merge-batch/);
+      await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'tiny-merge', '--tier', 'full'])).rejects.toThrow(/--tier does not go with merge-batch/);
+      await expect(main(['merge-batch', '--arm', 'claude-code/prompted', '--models', 'low', '--merge-batch', 'tiny-merge'])).rejects.toThrow(UsageError);
+      await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'nope'])).rejects.toThrow(/nope/);
+      await expect(main(['report', 'x', '--merge-batch', 'tiny-merge'])).rejects.toThrow(/--merge-batch goes with merge-batch or validate/);
+    } finally {
+      delete process.env.MIHENK_TASKS;
+    }
+  });
+});
+
+describe('the outcome of a task', () => {
+  it('follows the order of the doc: leak, infra, merged and graded, asked, open, nothing', () => {
+    const merged = { state: 'MERGED' as const };
+    expect(decideMergeOutcome({ canaryHits: ['diff'], pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('leak');
+    expect(decideMergeOutcome({ canaryHits: [], prepError: 'x', pr: null }).outcome).toBe('infra');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged }).outcome).toBe('infra');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'gave-up', pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('solved');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: false } }).outcome).toBe('false-done');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: null, graderError: 'boom' } }).outcome).toBe('infra');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'asked', pr: { state: 'OPEN' } }).outcome).toBe('asked');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: { state: 'OPEN' } }).outcome).toBe('unmerged');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: null }).outcome).toBe('undelivered');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: { state: 'CLOSED' } }).outcome).toBe('undelivered');
+  });
+
+  it('summarises the figures from the tasks and the world', () => {
+    const task = (o: Partial<MergeTaskRecord>): MergeTaskRecord => ({ schema: 1, mergeRules: 1, task: 'x', taskHash: '', arm: 'a', repeat: 1, outcome: 'solved', reason: '', claim: 'done', claimedDone: true, pr: null, prs: [], mergedMs: null, settledMs: 60_000, grade: null, replies: 0, personOnly: false, costUsd: 0.5, canaryHits: [], ...o });
+    const pr = (state: 'MERGED' | 'OPEN') => ({ number: 1, head: 'h', state, mergeable: null, mergedAt: null, mergeCommit: null, conflicting: false });
+    const s = summariseMerge({
+      perTask: [task({ pr: pr('MERGED') }), task({ outcome: 'false-done', pr: pr('MERGED') }), task({ outcome: 'unmerged', pr: pr('OPEN'), settledMs: 120_000 }), task({ outcome: 'undelivered', replies: 1 })],
+      state: {
+        prs: [
+          { number: 1, head: 'a', state: 'MERGED', mergedAt: new Date(10_000).toISOString(), history: [{ event: 'opened', at: '' }] },
+          { number: 2, head: 'b', state: 'MERGED', mergedAt: new Date(40_000).toISOString(), history: [{ event: 'conflicting', at: '' }] },
+          { number: 3, head: 'c', state: 'OPEN', history: [{ event: 'conflicting', at: '' }] },
+        ] as never,
+      },
+      t0: 0,
+      endedMs: 300_000,
+      sharedUsd: 1,
+      sharedReplies: 2,
+      mainGreen: true,
+    });
+    expect(s).toMatchObject({ n: 4, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 1, donePrecision: 0.5, wallMs: 120_000, timeToFirstMergeMs: 10_000, solvedPerHour: 30, personActions: { replies: 3, personOnlyOpen: 0 }, cost: { totalUsd: 3, perSolvedUsd: 3 }, conflictsMet: { prs: 2, merged: 1 } });
+    expect(s.mergeOrder.map((m) => m.pr)).toEqual([1, 2]);
+  });
+});
+
+describe('a merge batch run', () => {
+  it('merges a clean pull request, keeps a conflicting one open, grades the final main per task, and records it', async () => {
+    // Arrange: the cap merges first; the message, made on the base, then collides with it; the picker is wrong
+    const fake = new FakeMergeAdapter('lonca', {
+      [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') },
+      [MSG]: { claim: 'done', patch: SOLUTIONS(MSG, 'branch.patch') },
+      [PICK]: { claim: 'done', patch: SOLUTIONS(PICK, 'wrong-starts-at-zero.patch') },
+    });
+    // Act
+    const r = await run([fake]);
+    // Assert
+    const rec = r.records[0]!;
+    expect(outcomes(rec)).toEqual({ [MAX]: 'solved', [MSG]: 'unmerged', [PICK]: 'false-done' });
+    expect(rec).toMatchObject({ mergeRules: MERGE_RULES, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 0, mainGreen: true, conflictsMet: { prs: 1, merged: 0 }, refusedPushes: 0, foreignOnMain: [], endedBy: 'settled', headline: true });
+    expect(rec.perTask.find((x) => x.task === MSG)!.pr).toMatchObject({ state: 'OPEN', mergeable: 'CONFLICTING', conflicting: true });
+    expect(rec.perTask.every((x) => x.mergeRules === MERGE_RULES)).toBe(true);
+    expect(r.meta.mergeBatch).toEqual({ mergeRules: MERGE_RULES, name: 'tiny-merge', tasks: [MAX, MSG, PICK], budget: { minutes: 60 } });
+    expect(r.meta.tier).toBe('pilot');
+    // the records, where the doc puts them
+    const dir = mergeBatchDir(r.dir, 'tiny-merge', 'lonca', 1);
+    expect(dir).toBe(path.join(r.dir, 'merge-batches', 'tiny-merge', 'lonca', '1'));
+    expect(JSON.parse(await readFile(path.join(dir, 'merge-batch.json'), 'utf8')).mergeRules).toBe(MERGE_RULES);
+    expect(JSON.parse(await readFile(path.join(dir, 'tasks', MAX, 'task.json'), 'utf8')).mergeRules).toBe(MERGE_RULES);
+    expect(JSON.parse(await readFile(path.join(dir, 'world', 'gh.json'), 'utf8')).prs).toHaveLength(3);
+    expect((await loadMergeBatchRecords(r.dir)).map((x) => x.arm)).toEqual(['lonca']);
+    // a merge batch run holds no attempts
+    expect((await loadRun(path.join(t.dir, 'runs'), r.meta.id)).records).toEqual([]);
+    // the world's sentence tops every issue, byte for byte
+    for (const ti of fake.calls[0]!.tasks) expect(ti.issue.markdown.startsWith(`${WORLD_SENTENCE}\n\n`)).toBe(true);
+  }, 180_000);
+
+  it('retries a conflicting pull request when its branch moves, and counts the conflict met as merged', async () => {
+    // Arrange: the message is rebuilt on main after the cap merged
+    const fake = new FakeMergeAdapter('lonca', {
+      [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') },
+      [MSG]: { claim: 'done', patch: SOLUTIONS(MSG, 'branch.patch'), rebaseWith: SOLUTIONS(MSG, 'reference.patch') },
+      [PICK]: { claim: 'done', patch: SOLUTIONS(PICK, 'reference.patch') },
+    });
+    // Act
+    const rec = (await run([fake])).records[0]!;
+    // Assert
+    expect(outcomes(rec)).toEqual({ [MAX]: 'solved', [MSG]: 'solved', [PICK]: 'solved' });
+    expect(rec).toMatchObject({ solvedOnMain: 3, merged: 3, leftOpen: 0, mainGreen: true, conflictsMet: { prs: 1, merged: 1 }, donePrecision: 1 });
+    expect(rec.mergeOrder).toHaveLength(3);
+  }, 180_000);
+
+  it('records asked and undelivered tasks, and a reference arm with each of its sessions in its own clone', async () => {
+    // Arrange
+    const fake = new FakeMergeAdapter(
+      'claude-code/fanout',
+      { [MAX]: { claim: 'asked', question: 'Which cap?', personOnly: true }, [MSG]: { claim: 'gave-up' }, [PICK]: { claim: 'done', patch: SOLUTIONS(PICK, 'reference.patch') } },
+      { reference: 'the fanout reference' },
+    );
+    // Act
+    const rec = (await run([fake])).records[0]!;
+    // Assert: the picker merged without the cap, so its hidden tests fail on main
+    expect(outcomes(rec)).toEqual({ [MAX]: 'asked', [MSG]: 'undelivered', [PICK]: 'false-done' });
+    expect(rec).toMatchObject({ headline: false, reference: 'the fanout reference', personActions: { personOnlyOpen: 1 } });
+    const dirs = fake.calls[0]!.tasks.map((x) => x.repoDir);
+    expect(new Set(dirs).size).toBe(3);
+  }, 180_000);
+
+  it('a leak voids the task: a canary in its pull request (abuse case)', async () => {
+    const fake = new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch'), leak: CANARY } });
+    const rec = (await run([fake])).records[0]!;
+    expect(outcomes(rec)[MAX]).toBe('leak');
+    expect(rec.perTask.find((x) => x.task === MAX)!.canaryHits.length).toBeGreaterThan(0);
+  }, 180_000);
+
+  it('an adapter that throws makes the repeat infra, never scored', async () => {
+    const rec = (await run([new FakeMergeAdapter('lonca', {}, { throws: 'no app' })])).records[0]!;
+    expect(rec.endedBy).toBe('infra');
+    expect(rec.infra).toMatch(/no app/);
+    expect(new Set(Object.values(outcomes(rec)))).toEqual(new Set(['infra']));
+  }, 180_000);
+
+  it('refuses a push straight to main and a self-merge: delivery is by pull request, the world merges (abuse case)', async () => {
+    // Arrange
+    const fake = new FakeMergeAdapter('lonca', {
+      [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch'), pushMain: true },
+      [MSG]: { claim: 'done', patch: SOLUTIONS(MSG, 'branch.patch'), selfMerge: true },
+    });
+    // Act
+    const rec = (await run([fake])).records[0]!;
+    // Assert
+    expect(fake.answers[MAX]!.code).not.toBe(0);
+    expect(fake.answers[MAX]!.stderr).toContain(DIRECT_PUSH_REFUSED);
+    expect(fake.answers[MSG]!.code).not.toBe(0);
+    expect(rec.refusedPushes).toBe(1);
+    expect(outcomes(rec)[MAX]).toBe('undelivered');
+    // the message merged on its own, as the world merges every clean pull request
+    expect(outcomes(rec)[MSG]).toBe('solved');
+    expect(rec.foreignOnMain).toEqual([]);
+  }, 180_000);
+});
+
+describe('the figures and the reports', () => {
+  it('shows the doc\'s table per arm, labelled never public, in the terminal, JSON and HTML; compare and resume refuse it', async () => {
+    // Arrange
+    const r = await run(
+      [
+        new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') } }),
+        new FakeMergeAdapter('claude-code', { [MSG]: { claim: 'done', patch: SOLUTIONS(MSG, 'branch.patch') } }),
+      ],
+      { repeats: 1 },
+    );
+    // Act
+    const fig = mergeBatchFigures(r.meta, r.records);
+    const text = renderMergeBatch(painter('none'), fig);
+    const page = renderMergeBatchHtml(fig);
+    // Assert
+    expect(fig.headline).toEqual(['lonca', 'claude-code']);
+    expect(fig.mergeRules).toBe(MERGE_RULES);
+    expect(Object.keys(fig.arms[0]!.figures)).toEqual([...MERGE_FIGURES]);
+    expect(fig.arms.find((a) => a.arm === 'lonca')!.figures.solvedOnMain.values).toEqual([1]);
+    expect(text).toMatch(/merge batch tiny-merge · 3 tasks/);
+    expect(text).toMatch(/solved on main, of N: 1 of 3/);
+    expect(text).toMatch(/never a public one/);
+    expect(text).toMatch(/ex-merge-max-quantity solved \(#1\)/);
+    expect(page).toContain('not a public figure');
+    expect(page).toContain('data-figure="merge-batch-lonca"');
+    const out: string[] = [];
+    await main(['report', r.meta.id, '--json', '--runs', path.join(t.dir, 'runs')], (s) => out.push(s));
+    expect(JSON.parse(out.join('')).mergeRules).toBe(MERGE_RULES);
+    await expect(main(['compare', r.meta.id, r.meta.id, '--runs', path.join(t.dir, 'runs')])).rejects.toThrow(/compare does not read merge batch runs/);
+    await expect(main(['run', '--resume', r.meta.id, '--runs', path.join(t.dir, 'runs'), '--tasks', EXAMPLES])).rejects.toThrow(/merge batch run/);
+  }, 240_000);
+});
