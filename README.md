@@ -22,8 +22,7 @@ on to see how pure it is.
 
 The screenshots on this page are the output of one real run of the example
 tasks, made with the commands under [Quick start](#quick-start) under
-protocol 2 (docs/protocol.md); protocol 3 changed what a tool can reach
-(the stand-in `gh`), not what a report shows.
+[protocol 3](docs/protocol.md).
 
 ## Contents
 
@@ -316,6 +315,28 @@ fast, and with how many person actions. The arms are:
 - Lonca, on one app instance;
 - stock Claude Code in one session (the headline baseline);
 - a fanout reference, which Mihenk starts as N stock sessions at once.
+
+```bash
+MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js batch --arm claude-code,claude-code/fanout --models low --task fe-real-01 --task fe-real-02 --task fe-real-03
+```
+
+`report <run-id>` then shows, per arm and per repeat:
+
+| Figure | Meaning |
+| --- | --- |
+| solved, of N | the tasks whose branch passes the hidden tests and the repository's own; the headline batch figure |
+| delivered / undelivered | the tasks that came back with a branch and a done claim, and those that did not |
+| done precision | of the done claims, the share that were solved |
+| wall time | from t0 to the last task settled |
+| time to the first solved task | how long a person waits for the first finished piece of work |
+| person actions | the standing replies given, and the questions only a person could answer |
+| interference | a task's branch found in another task's repository |
+| cost | of the batch, and per solved task |
+| peak parallelism | the tasks in progress at once, where the tool lets Mihenk see it |
+
+Mihenk does not set a tool's concurrency and never hands the tasks over in
+waves. A batch holds an installed copy of every task's repository at once,
+so a batch of large repositories needs the disk for all of them.
 
 A batch's per-task results never enter a per-task score. See
 [docs/batch.md](docs/batch.md) for the rules, the figures and their limits.

@@ -194,6 +194,11 @@ protocols differ, and it refuses to compare a batch run with a per-task run.
   not say.
 - **Per-task cost in the one-session arm** cannot be split. The session's
   cost is the batch's, and each task's record shows none.
+- **Disk.** A batch holds an installed copy of every task's repository at
+  once. Lonca installs each task's dependencies in that task's own worktree
+  as soon as the task is handed over, whatever its concurrency. A batch
+  that runs out of disk ends without a record; nothing in Mihenk checks the
+  free space before a batch starts.
 - **Batch figures are never public figures.**
 
 ## Deviations and readings
