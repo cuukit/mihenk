@@ -105,9 +105,12 @@ in the hidden clone:
    each item: the decrypted hidden files are checked against the hash taken
    when they were decrypted (a mismatch fails the grading as a grader
    error: something changed them, and nothing graded from them counts),
-   the protected paths are put back as the base has them, and the hidden
-   files are cleared and laid over the tree again, so nothing an earlier
-   run changed in them reaches the next. Then the fixture's `test_files`
+   the protected paths are put back as the whole suite met them (the
+   base's protected files, as the install and the build left them), and
+   the hidden files are cleared and laid over the tree again, so nothing
+   an earlier run changed in them reaches the next. The installed
+   dependencies (`node_modules`) are left as they are: they are not
+   reinstalled or reset between items. Then the fixture's `test_files`
    command runs with that item's test files only (their paths in the
    repository: `hidden/items/i1.test.js` runs as `items/i1.test.js`; for
    node's own runner a `--` goes before them). Each item is its own
@@ -137,7 +140,7 @@ process: a test file of one item that throws at import, calls
 `process.exit`, hangs until its limit or crashes the runner fails that item
 alone. The protected paths and the hidden files are put back before each
 item. What the code under test writes elsewhere in the tree (the branch's
-source, a cache) persists between the item runs, as it does between any
+source, a cache, the installed dependencies) persists between the item runs, as it does between any
 two test files of one run; the order of the items is fixed, the same for
 every arm.
 
