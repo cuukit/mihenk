@@ -1,4 +1,5 @@
-import { chmod, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { checklistFigures, itemsPassed, meanShare, shareInterval } from '../src/figures/checklist.js';
@@ -21,6 +22,7 @@ import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { finishTry, gradeJob, type RunContext, type ToolTry } from '../src/runner/run.js';
 import { materializeSolutions, patchHasCanary, sealTask } from '../src/tasks/seal.js';
 import { exists } from '../src/util/fs.js';
+import { restoreProtected, snapshotProtected } from '../src/grader/protect.js';
 import { EXAMPLES, fakeMeta, fakeRecord, tempDir } from './helpers/env.js';
 
 const CHECKLIST = path.join(EXAMPLES, 'checklist');
@@ -363,6 +365,27 @@ describe('grading the items', () => {
     expect(passed(g)).toEqual(IDS);
   });
 
+  it("keeps the installed dependencies between items: putting the protected paths back leaves node_modules alone (abuse case)", async () => {
+    // Arrange: an install that puts a package (with its own package.json, a protected name) in node_modules, and items that import it
+    const root = await copy('installed-deps', async (r) => {
+      const fx = path.join(path.dirname(r), 'fixtures', 'tiny-shop', 'fixture.yaml');
+      const make = "const f=require('fs');f.mkdirSync('node_modules/receipt-helper',{recursive:true});f.writeFileSync('node_modules/receipt-helper/package.json','{\\\"name\\\":\\\"receipt-helper\\\",\\\"type\\\":\\\"module\\\",\\\"main\\\":\\\"index.js\\\"}');f.writeFileSync('node_modules/receipt-helper/index.js','export const ok = true;')";
+      await writeFile(fx, (await readFile(fx, 'utf8')).replace(/^install: \[\]$/m, `install: [[node, -e, ${JSON.stringify(make)}]]`));
+      for (const id of IDS) {
+        const f = path.join(r, 'tasks', TASK, 'hidden', 'items', `${id}.test.js`);
+        await writeFile(f, `${await readFile(f, 'utf8')}\nimport { ok as helperLoads } from 'receipt-helper';\nif (!helperLoads) throw new Error('no helper');\n`);
+      }
+    });
+    const task = (await loadTaskRepo(root)).tasks.get(TASK)!;
+    // Act
+    const g = await grade(task, apply(SOL('reference.patch')));
+    // Assert: the suite and every item find the installed package
+    expect(g.installOk).toBe(true);
+    expect(g.suitePassed).toBe(true);
+    expect(passed(g)).toEqual(IDS);
+    expect(outcome(g)).toBe('solved');
+  });
+
   it('runs no item on a branch that does not build, and gives no item results', async () => {
     // Arrange: a build that fails on a branch carrying src/broken
     const task = repo.tasks.get(TASK)!;
@@ -666,6 +689,35 @@ describe('checklist in the reports', () => {
     const page = renderComparisonHtml(c);
     expect(page).toContain('data-flag="checklist-sets"');
     expect(page).not.toContain('<table data-figure="checklist">');
+  });
+});
+
+describe('putting the protected paths back between items', () => {
+  it('restores protected files, removes protected or escaping entries added since, and never enters node_modules (abuse case)', async () => {
+    // Arrange
+    const work = path.join(t.dir, 'snap-tree');
+    await mkdir(path.join(work, 'test'), { recursive: true });
+    await mkdir(path.join(work, 'node_modules', 'dep'), { recursive: true });
+    await writeFile(path.join(work, 'test', 'a.test.js'), 'base\n');
+    await writeFile(path.join(work, 'package.json'), '{}\n');
+    await writeFile(path.join(work, 'node_modules', 'dep', 'package.json'), '{"name":"dep"}\n');
+    const spec = { protect: ['**/package.json', '**/node_modules', 'test/**', '**/vitest.config.*'], release: [] };
+    const snap = await snapshotProtected(work, spec);
+    // Act: what code under test might leave behind
+    await writeFile(path.join(work, 'test', 'a.test.js'), 'changed\n');
+    await rm(path.join(work, 'package.json'));
+    await writeFile(path.join(work, 'vitest.config.js'), 'export default {}\n');
+    await writeFile(path.join(work, 'node_modules', 'dep', 'extra.js'), '\n');
+    await symlink(os.tmpdir(), path.join(work, 'out'));
+    const r = await restoreProtected(work, snap, spec);
+    // Assert
+    expect(await readFile(path.join(work, 'test', 'a.test.js'), 'utf8')).toBe('base\n');
+    expect(await readFile(path.join(work, 'package.json'), 'utf8')).toBe('{}\n');
+    expect(exists(path.join(work, 'vitest.config.js'))).toBe(false);
+    expect(exists(path.join(work, 'out'))).toBe(false);
+    expect(await readFile(path.join(work, 'node_modules', 'dep', 'package.json'), 'utf8')).toBe('{"name":"dep"}\n');
+    expect(r.restored.sort()).toEqual(['package.json', 'test/a.test.js']);
+    expect(r.removed.sort()).toEqual(['out', 'vitest.config.js']);
   });
 });
 

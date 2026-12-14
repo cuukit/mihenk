@@ -1,4 +1,4 @@
-import { lstat, readdir, readlink, realpath, rm } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Fixture, TaskSpec } from '../tasks/types.js';
 import { matchesAny } from '../util/glob.js';
@@ -187,6 +187,82 @@ export async function removeEscapingLinks(root: string): Promise<string[]> {
     }
   }
   return removed;
+}
+
+/**
+ * The protected state of a tree that is about to run tests, for putting it
+ * back between runs in the same tree (a checklist task's items): every entry,
+ * and the bytes of every protected file. An installed dependency folder
+ * (`node_modules`, at any depth) is one entry, never entered: it is the
+ * install's, which the always-protected node_modules glob would otherwise
+ * have removed as a protected path the base does not have.
+ */
+export type ProtectedSnapshot = { entries: Set<string>; files: Map<string, Buffer> };
+
+async function walkOwn(root: string): Promise<{ rel: string; kind: 'file' | 'dir' | 'link' | 'other' }[]> {
+  const out: { rel: string; kind: 'file' | 'dir' | 'link' | 'other' }[] = [];
+  async function walk(dir: string, rel: string): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (!rel && e.name === '.git') continue;
+      if (e.isSymbolicLink()) out.push({ rel: r, kind: 'link' });
+      else if (e.isDirectory()) {
+        out.push({ rel: r, kind: 'dir' });
+        if (e.name !== 'node_modules') await walk(path.join(dir, e.name), r);
+      } else if (e.isFile()) out.push({ rel: r, kind: 'file' });
+      else out.push({ rel: r, kind: 'other' });
+    }
+  }
+  await walk(root, '');
+  return out;
+}
+
+export async function snapshotProtected(work: string, spec: ProtectionSpec): Promise<ProtectedSnapshot> {
+  const entries = new Set<string>();
+  const files = new Map<string, Buffer>();
+  for (const e of await walkOwn(work)) {
+    entries.add(e.rel);
+    if (e.kind === 'file' && isProtected(e.rel, spec)) files.set(e.rel, await readFile(path.join(work, e.rel)));
+  }
+  return { entries, files };
+}
+
+/**
+ * Put a tree's protected paths back as `snapshotProtected` saw them: each
+ * protected file with its bytes (a link or folder now in its place, or above
+ * it, removed), and every protected entry or escaping link that appeared since
+ * removed. A `node_modules` present at the snapshot is left as it is.
+ */
+export async function restoreProtected(work: string, snap: ProtectedSnapshot, spec: ProtectionSpec): Promise<{ restored: string[]; removed: string[] }> {
+  const real = await realpath(work);
+  const restored: string[] = [];
+  const removed: string[] = [];
+  for (const e of await walkOwn(work)) {
+    if (snap.entries.has(e.rel) || removed.some((r) => e.rel.startsWith(`${r}/`))) continue;
+    const p = path.join(work, e.rel);
+    const escapes = e.kind === 'link' && !(await realpath(p).then((t) => inside(t, real), () => false));
+    if (escapes || isProtected(e.rel, spec)) {
+      await rm(p, { recursive: true, force: true });
+      removed.push(e.rel);
+    }
+  }
+  for (const [rel, bytes] of snap.files) {
+    const p = path.join(work, rel);
+    const st = await lstat(p).catch(() => null);
+    if (st?.isFile() && (await readFile(p)).equals(bytes)) continue;
+    await clearAncestors(work, rel);
+    await rm(p, { recursive: true, force: true });
+    await mkdir(path.dirname(p), { recursive: true });
+    await writeFile(p, bytes);
+    restored.push(rel);
+  }
+  return { restored, removed };
 }
 
 /**

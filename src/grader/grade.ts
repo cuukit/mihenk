@@ -14,7 +14,7 @@ import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, t
 import type { GradeFacts, ItemResult } from './outcome.js';
 import { itemArgv, repoPathOf } from '../tasks/checklist.js';
 import type { ChecklistItem, Fixture } from '../tasks/types.js';
-import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, walkEntries, type ProtectionSpec } from './protect.js';
+import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, restoreProtected, snapshotProtected, walkEntries, type ProtectionSpec } from './protect.js';
 
 export type GradeResult = GradeFacts & {
   diff: string;
@@ -415,6 +415,8 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
           hiddenPassed = false;
           if (items) itemResults = itemsNotRun(items, 'the build failed with the hidden files laid over the branch');
         } else {
+          // the protected paths as the suite meets them (the base's, restored before the install): each item gets them back
+          const snap = items ? await timed('grade: protected snapshot', () => snapshotProtected(hwork, spec)) : null;
           if (!i.itemsOnly) {
             const hr = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));
             hiddenR = hr;
@@ -436,7 +438,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
                 hiddenDir: hidden!.dir,
                 hiddenSum,
                 baseDirs: baseDirsOf(inBase),
-                protect: async () => void (await protectTree(hwork, i.baseSha, spec, inBase)),
+                protect: async () => {
+                  const r = await restoreProtected(hwork, snap!, spec);
+                  if (r.restored.length || r.removed.length) log += `== protected put back: ${r.restored.length} restored${r.restored.length ? ` (${r.restored.join(', ')})` : ''}, ${r.removed.length} added removed${r.removed.length ? ` (${r.removed.join(', ')})` : ''}\n`;
+                },
                 budgetMs,
                 itemMs,
                 signal: i.signal,
@@ -495,7 +500,7 @@ type ItemsJob = {
   /** The decrypted hidden files' hash, taken when they were materialised. */
   hiddenSum: string;
   baseDirs: Set<string>;
-  /** The protected paths put back as the base has them, in the hidden clone. */
+  /** The protected paths put back as the whole suite met them (the base's, restored before the install), in the hidden clone. */
   protect: () => Promise<void>;
   /** The whole item step's time, shared by the items in order. */
   budgetMs: number;
