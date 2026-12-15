@@ -14,7 +14,7 @@ import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, t
 import type { GradeFacts, ItemResult } from './outcome.js';
 import { itemArgv, repoPathOf } from '../tasks/checklist.js';
 import type { ChecklistItem, Fixture } from '../tasks/types.js';
-import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, restoreProtected, snapshotProtected, walkEntries, type ProtectionSpec } from './protect.js';
+import { clearAncestors, copyBaseProtected, isProtected, protectionFor, removeEscapingLinks, restoreProtected, snapshotProtected, walkEntries, type BaseProtected, type ProtectionSpec } from './protect.js';
 
 export type GradeResult = GradeFacts & {
   diff: string;
@@ -368,6 +368,15 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
         const msg = e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`;
         return { ...base, graderError: msg, ...(e instanceof GraderError ? {} : { setupError: msg }), log, cleaned };
       }
+      // the base's protected files, out of git before the branch's install or build can run here: what each checklist item gets back
+      let baseProtected: BaseProtected | null = null;
+      if (items) {
+        try {
+          baseProtected = await timed('grade: protected base copy', () => copyBaseProtected(hwork, i.baseSha, spec, inBase, path.join(root, 'protected-base')));
+        } catch (e) {
+          return { ...base, graderError: `the base's protected files could not be copied: ${(e as Error).message.split('\n')[0]}`, log, cleaned };
+        }
+      }
       const hinst = await prep(hwork);
       if (!hinst.ok) return { ...base, installOk: false, baseInstallOk: await baseInstallsCleanly(fixture), log, cleaned };
       let hidden;
@@ -415,8 +424,8 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
           hiddenPassed = false;
           if (items) itemResults = itemsNotRun(items, 'the build failed with the hidden files laid over the branch');
         } else {
-          // the protected paths as the suite meets them (the base's, restored before the install): each item gets them back
-          const snap = items ? await timed('grade: protected snapshot', () => snapshotProtected(hwork, spec)) : null;
+          // the tree's entries as the suite meets them: what appears or changes kind after this is the code under test's
+          const snap = baseProtected ? await timed('grade: protected snapshot', () => snapshotProtected(hwork, baseProtected!, inBase)) : null;
           if (!i.itemsOnly) {
             const hr = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));
             hiddenR = hr;
@@ -500,7 +509,7 @@ type ItemsJob = {
   /** The decrypted hidden files' hash, taken when they were materialised. */
   hiddenSum: string;
   baseDirs: Set<string>;
-  /** The protected paths put back as the whole suite met them (the base's, restored before the install), in the hidden clone. */
+  /** The base's protected files put back, and protected or escaping entries that appeared since the suite started removed, in the hidden clone. */
   protect: () => Promise<void>;
   /** The whole item step's time, shared by the items in order. */
   budgetMs: number;
@@ -541,18 +550,20 @@ async function runItems(j: ItemsJob): Promise<{ results: ItemResult[]; ms: numbe
     } catch (e) {
       return { error: `the decrypted hidden files could not be read before ${item.id}: ${(e as Error).message.split('\n')[0]}` };
     }
+    let step = 'the protected paths could not be put back';
     try {
       await j.protect();
+      step = 'the hidden files could not be laid again';
       await clearHiddenPaths(j.work, j.hiddenDir, j.baseDirs);
       await layHidden(j.work, j.hiddenDir);
     } catch (e) {
       const msg = (e as Error).message.split('\n')[0]!;
       const code = (e as NodeJS.ErrnoException).code;
-      j.log(`== item ${item.id}: the hidden files could not be laid again (${code ?? 'no code'}: ${msg})\n`);
+      j.log(`== item ${item.id}: ${step} (${code ?? 'no code'}: ${msg})\n`);
       // a full disk or an error that is not about a path is the machine's, never the item's
-      if (isNoSpace(msg) || code === 'ENOSPC' || !code || !PATH_ERRORS.has(code)) return { error: `the hidden files could not be laid again for ${item.id}: ${msg}` };
-      // what the previous item's run left at a hidden path is the branch's code at work
-      results.push({ id: item.id, passed: false, exit: `not run: the hidden files could not be laid again (${msg})` });
+      if (isNoSpace(msg) || code === 'ENOSPC' || !code || !PATH_ERRORS.has(code)) return { error: `${step} for ${item.id}: ${msg}` };
+      // what the previous item's run left at a protected or hidden path is the branch's code at work
+      results.push({ id: item.id, passed: false, exit: `not run: ${step} (${msg})` });
       continue;
     }
     const argv = itemArgv(tf, item.tests.map(repoPathOf));

@@ -18,9 +18,10 @@ checklist figures tell them apart, beside the score and never in it: the
 items a branch delivered are counted whatever the tool claimed, and a done
 claim with parts missing is counted on its own.
 
-Code: `src/tasks/loader.ts` (the contract), `src/grader/grade.ts` (the item
-runs), `src/figures/checklist.ts` (the figures), `src/validate.ts`
-(admission).
+Code: `src/tasks/loader.ts` and `src/tasks/checklist.ts` (the contract),
+`src/grader/grade.ts` (the item runs), `src/grader/protect.ts` (the
+protected paths put back between items), `src/figures/checklist.ts` (the
+figures), `src/validate.ts` (admission).
 
 ## Nothing an arm is told changes
 
@@ -105,12 +106,31 @@ in the hidden clone:
    each item: the decrypted hidden files are checked against the hash taken
    when they were decrypted (a mismatch fails the grading as a grader
    error: something changed them, and nothing graded from them counts),
-   the protected paths are put back as the whole suite met them (the
-   base's protected files, as the install and the build left them), and
-   the hidden files are cleared and laid over the tree again, so nothing
-   an earlier run changed in them reaches the next. The installed
-   dependencies (`node_modules`) are left as they are: they are not
-   reinstalled or reset between items. Then the fixture's `test_files`
+   the protected paths are put back, and the hidden files are cleared and
+   laid over the tree again, so nothing an earlier run changed in them
+   reaches the next. Putting the protected paths back means:
+   - every protected file of the base comes back as the base has it (its
+     bytes, its mode, a link as a link), from a copy taken out of git in
+     the grader's private folder, outside the clone, before the branch's
+     install or build ran there; whatever stands in its place or above it
+     (a file, a folder, a link, something too large or unreadable, which
+     is never read) is removed first;
+   - every entry that appeared since the whole suite started, or changed
+     kind, is removed when it is protected, when it is a folder of the base
+     (a folder turned into a link or a file), or when it is a link leaving
+     the tree;
+   - the installed dependencies (a `node_modules` folder the base does not
+     have) are left as they are: not entered, not reinstalled, not reset
+     between items. A `node_modules` the base commits is treated like any
+     other folder.
+
+   So each item meets the base's protected files, even where the
+   fixture's install or build rewrote one for the whole suite. When the
+   protected paths cannot be put back because of what the branch's code
+   left there, the item is `not run` and the log says "the protected
+   paths could not be put back"; a full disk or an error that is not
+   about a path is a grader error, as for the hidden files below.
+   Then the fixture's `test_files`
    command runs with that item's test files only (their paths in the
    repository: `hidden/items/i1.test.js` runs as `items/i1.test.js`; for
    node's own runner a `--` goes before them). Each item is its own
@@ -208,6 +228,17 @@ were not run (its branch did not install or build) delivered no item.
    many passed it. A held-out task is shown by its opaque id, with no item
    titles.
 
+Beside them, a **consistency note**, never a score: of the attempts graded
+in full (a done claim whose suite and items both ran), how many the whole
+suite and the items disagree on: the suite fails (or times out) while
+every item passes, or the reverse. Validate admits a task only when they
+agree on the reference and every partial, so on a tool's branch a
+disagreement means the branch behaves differently run whole and run in
+parts (the items get more time, and run after the suite in a tree the
+suite's run may have changed). The outcome already reads both: such an
+attempt is not solved. The note is shown with the figures in the terminal,
+the HTML report and the JSON (`disagree`).
+
 `compare` reads checklist tasks consistently: they enter the paired score
 like any scoring task (solved means every item passed), and both sides'
 checklist figures are shown side by side, with no verdict, each side with
@@ -264,7 +295,12 @@ an ordinary task:
 - **Order.** The items run in their listed order in one clone; code under
   test that changes the tree on one item's run can change a later one's.
   The protected paths and the hidden files are put back each time; the rest
-  is not reset.
+  is not reset: the branch's own files, build outputs, caches, and the
+  installed dependencies, writes into `node_modules` included.
+- **What the restore does not see.** A protected file the install or the
+  build creates (not in the base) is the suite's and stays; the items get
+  the base's protected files, not what the install or build rewrote in
+  them. Paths released with `unprotected:` are not touched.
 - **Time.** A branch slow enough to spend the shared budget leaves its last
   items `not run`, which counts as not delivered.
 - **A constant share.** When every attempt delivered the same share of its

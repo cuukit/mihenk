@@ -23,6 +23,8 @@ const hook = vi.hoisted(() => ({
   cleaned: [] as string[],
   /** Fails a copy out of the hidden copy (a lay) when it returns an error. */
   fail: null as null | ((dest: string, nth: number) => Error | null),
+  /** Fails a copy out of the base's protected copy (putting a protected file back) when it returns an error. */
+  failRestore: null as null | ((dest: string) => Error | null),
   lays: new Map<string, number>(),
   /** The branches graded, in order. */
   graded: [] as string[],
@@ -43,6 +45,10 @@ vi.mock('node:fs/promises', async (orig) => {
   const m = await orig<typeof import('node:fs/promises')>();
   const copyFile: typeof m.copyFile = async (src, dest, mode) => {
     const from = String(src);
+    if (hook.failRestore && from.includes('/protected-base/')) {
+      const e = hook.failRestore(String(dest));
+      if (e) throw e;
+    }
     if (hook.fail && hook.dirs.some((d) => from.startsWith(`${d}/`))) {
       const n = (hook.lays.get(String(dest)) ?? 0) + 1;
       hook.lays.set(String(dest), n);
@@ -90,6 +96,7 @@ beforeEach(() => {
   hook.dirs.length = 0;
   hook.cleaned.length = 0;
   hook.fail = null;
+  hook.failRestore = null;
   hook.lays.clear();
   hook.graded.length = 0;
 });
@@ -105,11 +112,12 @@ async function copy(name: string, change: (root: string) => Promise<void> = asyn
   return root;
 }
 
-async function grade(task: LoadedTask, patch: string | null): Promise<GradeResult> {
+async function grade(task: LoadedTask, patch: string | null, change: (repoDir: string) => Promise<void> = async () => {}): Promise<GradeResult> {
   ws = await prepareWorkspace(task.fixture);
   const run = (args: string[]) => gitTry(ws!.repoDir, args);
   await run(['switch', '-q', '-c', 'mihenk/try']);
   if (patch) expect((await run(['apply', patch])).code).toBe(0);
+  await change(ws.repoDir);
   await run(['add', '-A', '-f']);
   await run(['commit', '-q', '--no-verify', '-m', 'try', '--allow-empty']);
   return gradeBranch({ task, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true, noEvidence: true });
@@ -242,4 +250,35 @@ describe('validate', () => {
     expect(v.checks.find((c) => c.name === 'stable')).toMatchObject({ status: 'pass', detail: 'same answer 2 times' });
     expect(v.ok).toBe(true);
   }, 120_000);
+});
+
+describe('putting the protected paths back for the items', () => {
+  const errno = (code: string | undefined, message: string) => Object.assign(new Error(message), code ? { code } : {});
+  /** itemCount, run by the suite and by i1, appends to a protected test, so each item's restore has a file to put back. */
+  const rewrites = async (d: string) => {
+    const cart = path.join(d, 'src/cart.js');
+    const text = await readFile(cart, 'utf8');
+    await writeFile(cart, `import { appendFileSync } from 'node:fs';\n${text.replace('export function itemCount(items) {', "export function itemCount(items) {\n  appendFileSync('test/cart.test.js', '// changed\\n');")}`);
+  };
+
+  it("names a failed restore as such, and makes the item not run when the branch's code blocks it (abuse case)", async () => {
+    // Arrange
+    hook.failRestore = (dest) => (dest.endsWith('/test/cart.test.js') ? errno('EACCES', "EACCES: permission denied, copyfile 'test/cart.test.js'") : null);
+    const task = (await loadTaskRepo(path.join(EXAMPLES, 'checklist'))).tasks.get(TASK)!;
+    // Act
+    const g = await grade(task, SOL('reference.patch'), rewrites);
+    // Assert: i1's restore meets the suite's change; the later ones meet i1's
+    expect(g.graderError).toBeUndefined();
+    expect(g.items![0]!.exit).toMatch(/^not run: the protected paths could not be put back \(EACCES/);
+    expect(g.log).toContain('== item i1: the protected paths could not be put back (EACCES');
+    expect(g.log).not.toContain('the hidden files could not be laid again');
+  });
+
+  it('fails the grading on a full disk while putting the protected paths back (abuse case)', async () => {
+    hook.failRestore = (dest) => (dest.endsWith('/test/cart.test.js') ? errno('ENOSPC', 'ENOSPC: no space left on device, copyfile') : null);
+    const task = (await loadTaskRepo(path.join(EXAMPLES, 'checklist'))).tasks.get(TASK)!;
+    const g = await grade(task, SOL('reference.patch'), rewrites);
+    expect(g.graderError).toMatch(/^the protected paths could not be put back for i1: ENOSPC/);
+    expect(g.items).toBeUndefined();
+  });
 });

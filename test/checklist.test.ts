@@ -1,4 +1,5 @@
-import { chmod, cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { chmod, cp, lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -8,7 +9,7 @@ import { EXACT_METHOD } from '../src/figures/score.js';
 import { gradeBranch, type GradeInput, type GradeResult } from '../src/grader/grade.js';
 import { decideOutcome, type ItemResult } from '../src/grader/outcome.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
-import { renderComparison, renderRun } from '../src/report/terminal.js';
+import { checklistLines, renderComparison, renderRun } from '../src/report/terminal.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { TaskFormatError } from '../src/tasks/check.js';
 import { itemArgv, itemFileProblems, parseItems } from '../src/tasks/checklist.js';
@@ -22,7 +23,7 @@ import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { finishTry, gradeJob, type RunContext, type ToolTry } from '../src/runner/run.js';
 import { materializeSolutions, patchHasCanary, sealTask } from '../src/tasks/seal.js';
 import { exists } from '../src/util/fs.js';
-import { restoreProtected, snapshotProtected } from '../src/grader/protect.js';
+import { copyBaseProtected, restoreProtected, snapshotProtected } from '../src/grader/protect.js';
 import { EXAMPLES, fakeMeta, fakeRecord, tempDir } from './helpers/env.js';
 
 const CHECKLIST = path.join(EXAMPLES, 'checklist');
@@ -386,6 +387,40 @@ describe('grading the items', () => {
     expect(outcome(g)).toBe('solved');
   });
 
+  it('puts back a protected file the code under test makes unreadable or turns into a pipe no read ever ends: the items run, never a grader error (abuse case)', async () => {
+    // Act: itemCount (run by the suite and by i1) turns one protected test into a named pipe, which would hang any read, and makes another unreadable
+    const g = await grade(repo.tasks.get(TASK)!, async (d) => {
+      await apply(SOL('reference.patch'))(d);
+      const cart = path.join(d, 'src/cart.js');
+      const text = await readFile(cart, 'utf8');
+      await writeFile(
+        cart,
+        `import { rmSync, chmodSync } from 'node:fs';\nimport { execFileSync } from 'node:child_process';\n${text.replace('export function itemCount(items) {', "export function itemCount(items) {\n  try { rmSync('test/cart.test.js', { force: true }); execFileSync('mkfifo', ['test/cart.test.js']); chmodSync('test/format.test.js', 0); } catch {}")}`,
+      );
+    });
+    // Assert
+    expect(g.graderError).toBeUndefined();
+    expect(passed(g)).toEqual(IDS);
+    expect(g.log).toMatch(/== protected put back: 2 restored \(test\/cart\.test\.js, test\/format\.test\.js\)/);
+  });
+
+  it('keeps a whole suite that fails while every item passes in the record, and counts it in the figures (abuse case)', async () => {
+    // Arrange: a suite that always fails
+    const failing = withSpec({ grade: { hidden: ['node', '-e', 'process.exit(1)'] } });
+    // Act
+    const g = await grade(failing, apply(SOL('reference.patch')));
+    const { meta } = checklistRun();
+    const rec = fakeRecord({ task: 'ck-a', n: 1, outcome: outcome(g)!, grader: { installOk: true, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, suitePassed: g.suitePassed, existingExit: g.existingExit, hiddenExit: g.hiddenExit, items: g.items } });
+    const c = checklistFigures(meta, [rec], 'x', { headline: 'dev', withheld: () => null, publicId: (id) => id })!;
+    // Assert: not solved, every item delivered, and the disagreement shown beside the figures
+    expect(g.suitePassed).toBe(false);
+    expect(passed(g)).toEqual(IDS);
+    expect(outcome(g)).toBe('false-done');
+    expect(c.disagree).toEqual({ count: 1, of: 1 });
+    expect(c.delivered.value).toBe(100);
+    expect(checklistLines(c).find((l) => l.key === 'disagree')!.value).toBe('1 of 1 attempts graded in full');
+  });
+
   it('runs no item on a branch that does not build, and gives no item results', async () => {
     // Arrange: a build that fails on a branch carrying src/broken
     const task = repo.tasks.get(TASK)!;
@@ -645,6 +680,8 @@ describe('checklist in the reports', () => {
     expect(text).toContain('done with parts missing  3 of 4 done claims (75%), 2.7 items missing on average in those');
     expect(text).toContain('not claimed done  1 attempt, 40% of the items delivered on average');
     expect(page).toContain('data-figure="notDone"');
+    expect(text).toContain('suite and items disagree  none graded in full');
+    expect(page).toContain('data-figure="disagree"');
     expect(page).toContain('<section id="checklist">');
     expect(page).toContain('data-figure="doneMissing"');
     expect(json.arms[0]!.checklist.perItem).toHaveLength(2);
@@ -693,31 +730,142 @@ describe('checklist in the reports', () => {
 });
 
 describe('putting the protected paths back between items', () => {
-  it('restores protected files, removes protected or escaping entries added since, and never enters node_modules (abuse case)', async () => {
+  const spec = { protect: ['**/package.json', '**/node_modules', 'test/**', 'bin/**', '**/vitest.config.*'], release: ['test/data/**'] };
+
+  /** A committed base, its protected files copied out, an install, and the snapshot the suite would start from. */
+  async function tree(name: string) {
+    const work = path.join(t.dir, name);
+    const w = (rel: string, text: string) => mkdir(path.dirname(path.join(work, rel)), { recursive: true }).then(() => writeFile(path.join(work, rel), text));
+    await w('package.json', '{}\n');
+    await w('src/a.js', 'export const a = 1;\n');
+    await w('test/a.test.js', 'base\n');
+    await w('test/data/fixture.json', '{"base":true}\n');
+    await w('test/fixtures/node_modules/p/index.js', 'committed\n');
+    await w('bin/run.sh', '#!/bin/sh\n');
+    await chmod(path.join(work, 'bin/run.sh'), 0o755);
+    await symlink('a.test.js', path.join(work, 'test/link.test.js'));
+    const g = (args: string[]) => gitTry(work, args);
+    await g(['init', '-q']);
+    await g(['add', '-A']);
+    await g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'base']);
+    const sha = (await g(['rev-parse', 'HEAD'])).stdout.trim();
+    const inBase = (await g(['ls-tree', '-r', '--name-only', sha])).stdout.split('\n').filter(Boolean);
+    const base = await copyBaseProtected(work, sha, spec, inBase, path.join(t.dir, `${name}-base`));
+    // the install's, after the base copy
+    await w('node_modules/dep/package.json', '{"name":"dep"}\n');
+    const snap = await snapshotProtected(work, base, inBase);
+    return { work, w, base, snap, read: (rel: string) => readFile(path.join(work, rel), 'utf8') };
+  }
+
+  it('copies the base out of git outside the clone, protected files only, released ones left out', async () => {
+    const { base } = await tree('snap-copy');
+    expect(base.files.sort()).toEqual(['bin/run.sh', 'package.json', 'test/a.test.js', 'test/fixtures/node_modules/p/index.js', 'test/link.test.js']);
+    expect(exists(path.join(base.dir, 'src/a.js'))).toBe(false);
+  });
+
+  it('puts back changed, deleted and mode-changed protected files, and the base node_modules it commits (abuse case)', async () => {
     // Arrange
-    const work = path.join(t.dir, 'snap-tree');
-    await mkdir(path.join(work, 'test'), { recursive: true });
-    await mkdir(path.join(work, 'node_modules', 'dep'), { recursive: true });
-    await writeFile(path.join(work, 'test', 'a.test.js'), 'base\n');
-    await writeFile(path.join(work, 'package.json'), '{}\n');
-    await writeFile(path.join(work, 'node_modules', 'dep', 'package.json'), '{"name":"dep"}\n');
-    const spec = { protect: ['**/package.json', '**/node_modules', 'test/**', '**/vitest.config.*'], release: [] };
-    const snap = await snapshotProtected(work, spec);
-    // Act: what code under test might leave behind
-    await writeFile(path.join(work, 'test', 'a.test.js'), 'changed\n');
+    const { work, w, snap, read } = await tree('snap-files');
+    await w('test/a.test.js', 'changed\n');
     await rm(path.join(work, 'package.json'));
-    await writeFile(path.join(work, 'vitest.config.js'), 'export default {}\n');
-    await writeFile(path.join(work, 'node_modules', 'dep', 'extra.js'), '\n');
-    await symlink(os.tmpdir(), path.join(work, 'out'));
+    await chmod(path.join(work, 'bin/run.sh'), 0o644);
+    await w('test/fixtures/node_modules/p/index.js', 'planted\n');
+    // Act
     const r = await restoreProtected(work, snap, spec);
     // Assert
-    expect(await readFile(path.join(work, 'test', 'a.test.js'), 'utf8')).toBe('base\n');
-    expect(await readFile(path.join(work, 'package.json'), 'utf8')).toBe('{}\n');
-    expect(exists(path.join(work, 'vitest.config.js'))).toBe(false);
-    expect(exists(path.join(work, 'out'))).toBe(false);
-    expect(await readFile(path.join(work, 'node_modules', 'dep', 'package.json'), 'utf8')).toBe('{"name":"dep"}\n');
-    expect(r.restored.sort()).toEqual(['package.json', 'test/a.test.js']);
-    expect(r.removed.sort()).toEqual(['out', 'vitest.config.js']);
+    expect(await read('test/a.test.js')).toBe('base\n');
+    expect(await read('package.json')).toBe('{}\n');
+    expect((await lstat(path.join(work, 'bin/run.sh'))).mode & 0o777).toBe(0o755);
+    expect(await read('test/fixtures/node_modules/p/index.js')).toBe('committed\n');
+    expect(r.restored.sort()).toEqual(['bin/run.sh', 'package.json', 'test/a.test.js', 'test/fixtures/node_modules/p/index.js']);
+  });
+
+  it('puts back a protected file replaced by one of another size, a pipe or an unreadable one, without reading it (abuse case)', async () => {
+    // Arrange: a named pipe, which any read would wait on forever; a file of the same size nobody may read; a larger file
+    const { work, w, snap, read } = await tree('snap-unreadable');
+    await rm(path.join(work, 'test/a.test.js'));
+    execFileSync('mkfifo', [path.join(work, 'test/a.test.js')]);
+    await chmod(path.join(work, 'package.json'), 0o000);
+    await w('test/fixtures/node_modules/p/index.js', 'x'.repeat(1 << 20));
+    // Act
+    const r = await restoreProtected(work, snap, spec);
+    // Assert
+    expect(await read('test/a.test.js')).toBe('base\n');
+    expect(await read('package.json')).toBe('{}\n');
+    expect(await read('test/fixtures/node_modules/p/index.js')).toBe('committed\n');
+    expect(r.restored.sort()).toEqual(['package.json', 'test/a.test.js', 'test/fixtures/node_modules/p/index.js']);
+  });
+
+  it('puts back a protected link that was replaced or retargeted (abuse case)', async () => {
+    const { work, snap } = await tree('snap-links');
+    await rm(path.join(work, 'test/link.test.js'));
+    await symlink('../src/a.js', path.join(work, 'test/link.test.js'));
+    await restoreProtected(work, snap, spec);
+    expect(await readlink(path.join(work, 'test/link.test.js'))).toBe('a.test.js');
+    await rm(path.join(work, 'test/link.test.js'));
+    await writeFile(path.join(work, 'test/link.test.js'), 'a file\n');
+    await restoreProtected(work, snap, spec);
+    expect(await readlink(path.join(work, 'test/link.test.js'))).toBe('a.test.js');
+  });
+
+  it('removes a folder turned into a link leaving the tree, and a protected folder turned into an inside link with planted files (abuse case)', async () => {
+    // Arrange: src is now a link out; test is now a link to a copy holding a planted test
+    const { work, w, snap, read } = await tree('snap-dir-links');
+    await rm(path.join(work, 'src'), { recursive: true });
+    await symlink(os.tmpdir(), path.join(work, 'src'));
+    await w('other/a.test.js', 'base\n');
+    await w('other/link.test.js', 'base\n');
+    await w('other/evil.test.js', 'planted\n');
+    await rm(path.join(work, 'test'), { recursive: true });
+    await symlink('other', path.join(work, 'test'));
+    // Act
+    const r = await restoreProtected(work, snap, spec);
+    // Assert
+    expect(exists(path.join(work, 'src'))).toBe(false);
+    expect((await lstat(path.join(work, 'test'))).isDirectory()).toBe(true);
+    expect(exists(path.join(work, 'test/evil.test.js'))).toBe(false);
+    expect(await read('test/a.test.js')).toBe('base\n');
+    expect(r.removed.sort()).toEqual(['src', 'test']);
+  });
+
+  it('puts back a protected file replaced by a folder, and one whose folder was replaced by a file (abuse case)', async () => {
+    const { work, w, snap, read } = await tree('snap-kinds');
+    await rm(path.join(work, 'package.json'));
+    await w('package.json/inner.js', 'x\n');
+    await rm(path.join(work, 'bin'), { recursive: true });
+    await w('bin', 'a file now\n');
+    await restoreProtected(work, snap, spec);
+    expect(await read('package.json')).toBe('{}\n');
+    expect(await read('bin/run.sh')).toBe('#!/bin/sh\n');
+  });
+
+  it('removes protected entries that appeared since, among them a node_modules the suite did not start with (abuse case)', async () => {
+    const { work, w, snap } = await tree('snap-new');
+    await w('vitest.config.js', 'export default {}\n');
+    await w('test/evil.test.js', 'planted\n');
+    await w('src/node_modules/x/index.js', 'x\n');
+    const r = await restoreProtected(work, snap, spec);
+    expect(r.removed.sort()).toEqual(['src/node_modules', 'test/evil.test.js', 'vitest.config.js']);
+  });
+
+  it('leaves the installed node_modules as the suite left it, writes in it included (documented limit)', async () => {
+    const { work, w, snap, read } = await tree('snap-installed');
+    await w('node_modules/dep/extra.js', 'written by the suite\n');
+    await w('node_modules/dep/package.json', '{"name":"rewritten"}\n');
+    const r = await restoreProtected(work, snap, spec);
+    expect(await read('node_modules/dep/extra.js')).toBe('written by the suite\n');
+    expect(await read('node_modules/dep/package.json')).toBe('{"name":"rewritten"}\n');
+    expect(r).toEqual({ restored: [], removed: [] });
+  });
+
+  it('leaves a released path alone, changed or added', async () => {
+    const { work, w, snap, read } = await tree('snap-released');
+    await w('test/data/fixture.json', '{"changed":true}\n');
+    await w('test/data/new.json', '{}\n');
+    const r = await restoreProtected(work, snap, spec);
+    expect(await read('test/data/fixture.json')).toBe('{"changed":true}\n');
+    expect(exists(path.join(work, 'test/data/new.json'))).toBe(true);
+    expect(r).toEqual({ restored: [], removed: [] });
   });
 });
 

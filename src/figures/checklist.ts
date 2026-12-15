@@ -19,6 +19,7 @@ export const CHECKLIST_WORDS = {
   complete: 'attempts with every item and the existing tests passing: the solved share on these tasks',
   doneMissing: 'of the attempts that claimed done, the share with at least one item missing, and how many were missing in those',
   notDone: 'of the attempts that did not claim done, the mean share of the items their branch delivered: stopping short and saying so',
+  disagree: 'of the attempts graded in full, those where the whole hidden suite and the items disagree: a consistency note, not a score',
 } as const;
 
 export type ItemCount = { id: string; title: string | null; attempts: number; passed: number };
@@ -37,6 +38,12 @@ export type ChecklistFigures = {
   doneMissing: Share & { meanMissing: number | null };
   /** Attempts that did not claim done, and the mean share of their items that pass: a tool that stops short and says so. */
   notDone: { attempts: number; meanShare: number | null };
+  /**
+   * A consistency note, never a score: of the attempts graded in full, those
+   * where the whole hidden suite and the items disagree (the suite fails and
+   * every item passes, or the reverse). The outcome already reads both.
+   */
+  disagree: { count: number; of: number };
   /** Per task and item: the attempts and how many passed it. A held-out task by its opaque id, without titles. */
   perItem: { task: string; items: ItemCount[] }[];
 };
@@ -83,6 +90,8 @@ export function checklistFigures(
   let doneShort = 0;
   let missingSum = 0;
   const notDone: number[] = [];
+  let disagree = 0;
+  let bothRan = 0;
   for (const id of ids) {
     const t = meta.taskset.tasks[id]!;
     const itemIds = t.items!.map((x) => x.id);
@@ -90,6 +99,11 @@ export function checklistFigures(
     const counts = new Map(itemIds.map((x) => [x, 0]));
     const list: number[] = [];
     for (const r of mine) {
+      const g = r.grader;
+      if (r.outcome !== 'leak' && g && typeof g.suitePassed === 'boolean' && g.items?.length) {
+        bothRan++;
+        if (g.suitePassed !== g.items.every((x) => x.passed)) disagree++;
+      }
       // an items-only grade the machine failed says nothing of what was delivered: out of the item shares, still in complete
       if (r.itemsError) continue;
       const passed = itemsPassed(r, itemIds);
@@ -119,6 +133,7 @@ export function checklistFigures(
     complete: share(solved, recs.length),
     doneMissing: { ...share(doneShort, done), meanMissing: doneShort ? missingSum / doneShort : null },
     notDone: { attempts: notDone.length, meanShare: notDone.length ? mean(notDone) : null },
+    disagree: { count: disagree, of: bothRan },
     perItem: perItem.sort((a, b) => a.task.localeCompare(b.task)),
   };
 }

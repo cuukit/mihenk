@@ -156,7 +156,7 @@ export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEA
 }
 
 /** The checklist figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
-export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'complete' | 'doneMissing' | 'notDone'; label: string; value: string; meaning: string }[] {
+export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'complete' | 'doneMissing' | 'notDone' | 'disagree'; label: string; value: string; meaning: string }[] {
   const d = c.delivered;
   const delivered = c.withheld
     ? `withheld: ${c.withheld}`
@@ -172,6 +172,7 @@ export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'compl
     { key: 'complete', label: 'complete', value: shareOf(c.complete, 'attempts'), meaning: CHECKLIST_WORDS.complete },
     { key: 'doneMissing', label: 'done with parts missing', value: missing, meaning: CHECKLIST_WORDS.doneMissing },
     { key: 'notDone', label: 'not claimed done', value: notDone, meaning: CHECKLIST_WORDS.notDone },
+    { key: 'disagree', label: 'suite and items disagree', value: c.disagree.of ? `${c.disagree.count} of ${c.disagree.of} attempts graded in full` : 'none graded in full', meaning: CHECKLIST_WORDS.disagree },
   ];
 }
 
