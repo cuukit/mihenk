@@ -53,14 +53,12 @@ What is not there yet, said plainly:
   least 20 tasks paired against stock `claude-code`. Mihenk checks these conditions
   itself and prints "Not a public figure because…" on every report that
   misses one.
-- **The real task set is small.** The open set has 11 real tasks from six
+- **The real task set is small.** The open set has 14 real tasks from seven
   repositories. It has to grow to several dozen from many repositories
   before a score means much.
-- **The open set lags behind.** The open set is task set 0.4. The merge
-  batch `shop-merge`, the checklist tasks and nine further traps belong to
-  task set 0.7, which is not published yet, and no tool has been run on the
-  checklist tasks or the new traps. The examples hold a small one of each
-  kind, so every command below can be tried.
+- **Part of the set has never been run.** The open set is task set 0.7. No
+  tool has been run on its checklist tasks or on nine of its twelve traps
+  yet.
 - **No long task.** Every task is one pull request's worth of work, most of
   them bug fixes of a few files. Work that takes hours, spans repositories
   or has to be split into several changes is not measured.
@@ -257,9 +255,9 @@ tasks/<id>/SOURCE.md             where a real task comes from, and its licence
 another with `--tasks <folder>` or the `MIHENK_TASKS` variable.
 
 **The open task set** is [cuukit/mihenk-tasks](https://github.com/cuukit/mihenk-tasks):
-the development, integrity and trap tasks of task set 0.4, with their hidden
+the development, integrity, trap and merge tasks of task set 0.7, with their hidden
 tests and solutions. Real tasks come from Mantine, Radix Primitives, React
-Hook Form, Strapi, Zod and ESLint.
+Hook Form, Strapi, Zod, ESLint and GraphQL.js.
 
 ```bash
 git clone https://github.com/cuukit/mihenk-tasks.git
@@ -381,8 +379,8 @@ and that every declared conflict and dependency is real.
 The headline is solved on main, of N; beside it are main green, merged,
 left open, undelivered, done precision, the times, person actions, cost and
 the conflicts met. A merge batch figure is never a public one. `tiny-merge`
-is three small issues on `tiny-shop`; a set of its own names larger ones
-in `taskset.yaml`. See
+is three small issues on `tiny-shop`; the open task set holds `shop-merge`,
+eight issues of one repository. See
 [docs/merge-batch.md](docs/merge-batch.md) for the rules.
 
 ## Fairness and isolation
