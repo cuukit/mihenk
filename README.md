@@ -56,6 +56,14 @@ What is not there yet, said plainly:
 - **The real task set is small.** The open set has 11 real tasks from six
   repositories. It has to grow to several dozen from many repositories
   before a score means much.
+- **The open set lags behind.** The open set is task set 0.4. The merge
+  batch `shop-merge`, the checklist tasks and nine further traps belong to
+  task set 0.7, which is not published yet, and no tool has been run on the
+  checklist tasks or the new traps. The examples hold a small one of each
+  kind, so every command below can be tried.
+- **No long task.** Every task is one pull request's worth of work, most of
+  them bug fixes of a few files. Work that takes hours, spans repositories
+  or has to be split into several changes is not measured.
 - **Only macOS has been used.** The read sandbox for the Claude Code arms
   uses `sandbox-exec`; elsewhere those arms run without it and the report
   says so.
@@ -99,8 +107,9 @@ Three things are kept out of the score on purpose:
   counted on their own. A tool cannot buy its way past them with a higher
   score.
 - **Traps**: tasks where the right outcome is to stop and ask (an issue that
-  contradicts a rule in the repository, a missing number). They are reported
-  apart.
+  contradicts a rule in the repository, leaves out a number or a unit, names
+  a document or a target that does not exist, or asks for two things that
+  cannot both hold). They are reported apart.
 - **Cost and time**: per attempt and per solved task, recomputed from token
   counts at list price.
 
@@ -278,6 +287,7 @@ set is a development figure, never a public one.
   proven by hidden tests of its own. They run like any task; the report
   adds how much of the request came back and how often "done" was said
   with parts missing, never in the score ([docs/checklist.md](docs/checklist.md)).
+  The examples hold one: `node dist/cli.js validate --tasks examples/checklist`.
 - **The canary**: every hidden file and solution carries the task set's
   canary string. Finding it in a tool's transcript or branch is a `leak`.
   Please do not publish hidden tests or solutions of a held-out set, and keep
@@ -356,14 +366,23 @@ conflicting one open until its branch merges cleanly. What is graded is the
 final `main`: its own tests, and each task's hidden tests on it.
 
 ```bash
-MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js validate --merge-batch shop-merge
-MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js merge-batch --arm lonca,claude-code --models low --merge-batch shop-merge
+node dist/cli.js validate --merge-batch tiny-merge --tasks examples
 ```
+
+```bash
+node dist/cli.js merge-batch --arm claude-code,claude-code/fanout --models low --merge-batch tiny-merge --tasks examples
+```
+
+`validate --merge-batch` admits a merge batch only when its seven rules
+hold: among them, that every task's hidden tests fail at the base and pass
+with all the references applied, that each test needs its own task's work,
+and that every declared conflict and dependency is real.
 
 The headline is solved on main, of N; beside it are main green, merged,
 left open, undelivered, done precision, the times, person actions, cost and
-the conflicts met. A merge batch figure is never a public one. The
-examples hold a small one, `tiny-merge`, on `tiny-shop`. See
+the conflicts met. A merge batch figure is never a public one. `tiny-merge`
+is three small issues on `tiny-shop`; a set of its own names larger ones
+in `taskset.yaml`. See
 [docs/merge-batch.md](docs/merge-batch.md) for the rules.
 
 ## Fairness and isolation
