@@ -12,6 +12,7 @@ import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
 import { privateDir, removalsDone } from './util/private.js';
 import { graderEnv } from './adapters/env.js';
+import { withGradingTmp } from './util/tmp.js';
 import { describeExit, exec } from './util/exec.js';
 import { collectTimings, stepList, timed } from './util/timings.js';
 import { diskPlan } from './util/disk.js';
@@ -775,8 +776,15 @@ async function licenceChecks(task: LoadedTask, touched: { file: string; paths: s
   }
 }
 
-/** Run each gate command on the untouched base in the workspace (on main, its dependencies in place). */
-async function gatesAtBase(task: LoadedTask, ws: Workspace): Promise<{ red: string[]; ms: number[] }> {
+/**
+ * Run each gate command on the untouched base in the workspace (on main, its
+ * dependencies in place), in a temp dir of its own: it runs beside gradings.
+ */
+function gatesAtBase(task: LoadedTask, ws: Workspace): Promise<{ red: string[]; ms: number[] }> {
+  return withGradingTmp(() => gatesAtBaseHere(task, ws));
+}
+
+async function gatesAtBaseHere(task: LoadedTask, ws: Workspace): Promise<{ red: string[]; ms: number[] }> {
   await git(ws.repoDir, ['switch', '-q', '-f', 'main']);
   await provideDeps(task.fixture, ws.repoDir);
   const red: string[] = [];

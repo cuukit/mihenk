@@ -8,6 +8,7 @@ import { exec, describeExit } from '../util/exec.js';
 import { cloneDir, cloneDirsAtOnce, isDir, sha256 } from '../util/fs.js';
 import { privateDir } from '../util/private.js';
 import { timed } from '../util/timings.js';
+import { withGradingTmp } from '../util/tmp.js';
 import { cacheRoot } from './cache.js';
 import { materializeBase, readBlob, treeEntries } from './source.js';
 
@@ -218,7 +219,8 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
   }
   let p = populating.get(slot);
   if (!p) {
-    p = (async () => {
+    // shared by every grading that waits for it: a temp dir of its own, not the first waiter's
+    p = withGradingTmp(async () => {
       const work = await privateDir('deps');
       try {
         const repo = path.join(work, 'repo');
@@ -253,7 +255,7 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
       } finally {
         await rm(work, { recursive: true, force: true });
       }
-    })();
+    });
     populating.set(slot, p);
     p.finally(() => populating.delete(slot)).catch(() => undefined);
   }
@@ -393,7 +395,8 @@ export function baseBuilds(fixture: LoadedFixture, signal?: AbortSignal): Promis
   if (!fixture.spec.build?.length) return Promise.resolve(true);
   let p = baseBuild.get(fixture.hash);
   if (!p) {
-    p = (async () => {
+    // shared by every grading of the fixture: a temp dir of its own
+    p = withGradingTmp(async () => {
       const work = await privateDir('basebuild');
       try {
         const repo = path.join(work, 'repo');
@@ -403,7 +406,7 @@ export function baseBuilds(fixture: LoadedFixture, signal?: AbortSignal): Promis
       } finally {
         await rm(work, { recursive: true, force: true });
       }
-    })().catch(() => false);
+    }).catch(() => false);
     baseBuild.set(fixture.hash, p);
   }
   return p;
@@ -414,12 +417,14 @@ export async function baseInstalls(fixture: LoadedFixture, signal?: AbortSignal)
   if (!fixture.spec.install.length) return true;
   const base = await baseDeps(fixture, signal);
   if (base.key) return base.slot !== null;
-  const work = await privateDir('basecheck');
-  try {
-    const repo = path.join(work, 'repo');
-    await materializeBase(fixture, repo);
-    return (await runInstall(fixture.spec, repo, signal)).ok;
-  } finally {
-    await rm(work, { recursive: true, force: true });
-  }
+  return withGradingTmp(async () => {
+    const work = await privateDir('basecheck');
+    try {
+      const repo = path.join(work, 'repo');
+      await materializeBase(fixture, repo);
+      return (await runInstall(fixture.spec, repo, signal)).ok;
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
 }
