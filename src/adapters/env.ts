@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { gradingTmp } from '../util/tmp.js';
 
 /**
  * Values a tool under test must never see in its environment: the task
@@ -104,10 +105,20 @@ export function cleanEnv(cwd: string, o: CleanEnvOptions = {}): NodeJS.ProcessEn
 
 /**
  * The grader's environment: the allow-list without any credential. Tests the
- * tool wrote run here, so they never see a Claude token.
+ * tool wrote run here, so they never see a Claude token. Inside a grading
+ * step (`withGradingTmp`) the temp dir is the step's own: no two gradings,
+ * and no two steps of one, share a path under it. Outside one (the Lonca
+ * arm's install environment) it is the person's, as for any tool.
  */
 export function graderEnv(cwd: string): NodeJS.ProcessEnv {
+  const tmp = gradingTmp();
   return cleanEnv(cwd, {
-    extra: { npm_config_update_notifier: 'false', npm_config_fund: 'false', npm_config_audit: 'false', NO_UPDATE_NOTIFIER: '1' },
+    extra: {
+      npm_config_update_notifier: 'false',
+      npm_config_fund: 'false',
+      npm_config_audit: 'false',
+      NO_UPDATE_NOTIFIER: '1',
+      ...(tmp ? { TMPDIR: tmp, TMP: tmp, TEMP: tmp } : {}),
+    },
   });
 }
