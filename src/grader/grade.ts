@@ -251,7 +251,8 @@ function firstAndLast(message: string): string {
 }
 
 export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
-  // a temp dir of the grading's own; the hidden step, each checklist item and each evidence side get a fresh one inside it
+  if (!i.whileToolsRun) await whenNoTools();
+  // a temp dir of the grading's own, made once no tool runs; the hidden step, each checklist item and each evidence side get a fresh one inside it
   const r = await withGradingTmp(() => gradeOnce(i));
   if (r.setupError) return r;
   // a failed step whose output names a full disk failed for the machine, not for the branch
@@ -261,7 +262,6 @@ export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
 }
 
 async function gradeOnce(i: GradeInput): Promise<GradeResult> {
-  if (!i.whileToolsRun) await whenNoTools();
   const fixture = i.task.fixture;
   const spec = protectionFor(fixture.spec, i.task.spec);
   const timeoutMs = commandTimeoutMs(fixture.spec);
