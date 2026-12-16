@@ -129,7 +129,10 @@ Every grading command has a time limit: the fixture's `timeout_minutes`
 (default 10). A command that hangs is killed with its whole process tree and
 counts as a failure of that command: a hang in the tool's code is the tool's
 doing. The grader's environment is an allow-list (`graderEnv`): no Claude or
-Anthropic credentials, no `NODE_OPTIONS`, `TZ=UTC`, a fixed locale.
+Anthropic credentials, no `NODE_OPTIONS`, `TZ=UTC`, a fixed locale, and a
+temp dir (`TMPDIR`, `TMP`, `TEMP`) of the grading's own, fresh for each step
+and removed after it (docs/isolation.md), so gradings that run at once never
+share a path under it.
 
 ## Retry
 

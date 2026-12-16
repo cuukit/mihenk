@@ -258,7 +258,8 @@ Hidden tests and solutions are stored encrypted in the task repository
 (`mihenk seal`) and decrypted only into a private folder of the grader or of
 `validate`. Attempts run in batches of up to `--concurrency`; a batch is
 graded only after every tool of it has exited, so no grader folder exists
-while a tool works (docs/isolation.md).
+while a tool works (docs/isolation.md). Each grading's commands get a temp
+dir of their own, so gradings that run at once never share a path under it.
 
 ### Traps
 

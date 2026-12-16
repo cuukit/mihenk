@@ -59,6 +59,26 @@ and every report says so in its footer.
 - **Stray processes.** Every command a tool or the grader starts runs in its
   own process group; Mihenk walks `ps` for descendants while it runs and
   before it kills, and kills those that left the group too.
+- **The grader's temp dir.** Each grading has a temporary directory of its
+  own, and every command the grader runs sees it as `TMPDIR`, `TMP` and
+  `TEMP` (`withGradingTmp` in `src/util/tmp.ts`, read by `graderEnv`). A
+  repository's tests may write to a fixed path under the temp dir: ESLint's
+  own tests copy their fixtures to `<tmpdir>/eslint/fixtures` and remove
+  them when they end, so two gradings of an ESLint task that shared one
+  `TMPDIR` (`validate --jobs 2`, two Mihenk processes at once) removed each
+  other's fixtures and a correct branch was graded as failing. Within a
+  grading, the hidden tests, each checklist item and each side of the
+  evidence step get a fresh one again, so nothing the branch's code left
+  there in one step reaches the next. The directory lies under the system
+  temp dir, never in the clone being graded (it is no change to the tree),
+  by its real path (`/private/var/…` on macOS) and with a short name (socket
+  paths are limited to about 104 bytes); it is removed when the step ends,
+  also when a command fails or the grader throws, without following links.
+  It is no secret and no forbidden place: no tool runs while it exists, and
+  the trespass scan does not name it. The work Mihenk shares between
+  gradings (populating a dependency slot, checking that the base installs or
+  builds, the gates at base in `validate`) gets one of its own too. A tool
+  under test keeps the person's `TMPDIR`, as before.
 - **The grade.** The grader restores manifests, lockfiles and tooling configs
   from the base (on a real repository's fixture also `__mocks__/`, the test
   runners' setup files and the configs its commands name), removes links
