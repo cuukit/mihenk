@@ -58,7 +58,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
 | Tier | What runs | What it may claim |
 | --- | --- | --- |
 | **integrity** | ~10 stable tasks × 1, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
-| **full** | every scoring task × k, traps, the headline baseline (and the reference arm), the previous release interleaved on a subset | the Mihenk score, non-inferiority against the previous release, lift over the baselines |
+| **full** | every scoring task × k, traps, the headline baseline (and the reference arm), the previous release interleaved on a subset | the task score, non-inferiority against the previous release, lift over the baselines |
 | **pilot** | 20 tasks × 3 on a low model setting | nothing public; it measures the paired spread, cost and duration that size the full tier |
 
 Integrity tasks are ones a healthy release solves at least 97% of the time
@@ -344,11 +344,49 @@ it, and runs the existing tests and the hidden tests.
 | `infra` | not the tool's doing, known from something the tool cannot write: a failure before the tool got the task, a provider failure the adapter saw in a structured signal (`provider-error`), the grader failing on the untouched base. Retried once; logged always; decided by a written rule applied to every arm alike (docs/infra-rule.md) |
 | `leak` | the canary was found |
 
+## Scores
+
+Mihenk measures in three ways, and each has a score of its own. They are
+shown side by side; there is no composite score and no weight. A
+**measurement** here is what a run hands over (one task, a batch, a merge
+batch); it is not the run's tier (integrity, pilot, full). Code:
+`src/figures/scores.ts`.
+
+| Score | Measurement | Definition | Range shown |
+| --- | --- | --- | --- |
+| **task score** | per-task runs (`mihenk run`) | for each scoring task, p = solved attempts / counted attempts; the score is 100 × mean(p) over the tasks (see "Figures" below for which tasks and attempts count) | its 95% interval: the two-level bootstrap, or the exact bound when every task had the same all-or-nothing result |
+| **batch score** | batches (`mihenk batch`) | per counted repeat, 100 × solved / N, N the tasks in the batch; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
+| **merge score** | merge batches (`mihenk merge-batch`) | per counted repeat, 100 × solved on the final `main` / N; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
+
+- **The task score is the number this page called the Mihenk score**, with
+  the same value and the same interval; only its name changed.
+- **The range of a batch or merge score is a range, not a confidence
+  interval.** It says how far apart the repeats landed, nothing more; with
+  one repeat it is that repeat's value and the report says there is no
+  range. No interval is computed for these scores.
+- **Which repeats count is unchanged.** A batch score reads the repeats the
+  batch figures read (finished, not `infra`); a merge score reads the
+  repeats the merge batch figures read (finished, not `infra`, and neither
+  main nor the world reached past the rule). An attempt or repeat kept out
+  of a figure is kept out of its score.
+- **Public figures, per measurement.** The task score is public only under
+  the rule below ("Publishable"). Batch and merge figures are never public
+  figures (docs/batch.md, docs/merge-batch.md), so neither is a batch or
+  merge score; every report says so beside the number. That rule is not
+  loosened by giving them a score.
+- **Why no composite.** The three are different quantities: a share of
+  tasks solved alone, a share of a batch solved by one hand-over, and a
+  share of a batch on `main` at the end. Their task sets, repeats and
+  failure modes differ, and so do their uncertainties (an interval for one,
+  a range for the others). Any weight that added them would be a choice,
+  not a measurement, and a choice a tool could be tuned toward. No number
+  carries the benchmark's name alone.
+
 ## Figures
 
 Unit of analysis: the task. Repeats are not independent samples.
 
-- **Mihenk score**: for each scoring task of the headline track (the real
+- **Task score**: for each scoring task of the headline track (the real
   tasks when the run holds any, else the synthetic ones) and the headline
   set (held-out when that track has held-out scoring tasks, else dev),
   p = solved attempts / attempts; the score is 100 × mean(p). The report

@@ -195,7 +195,7 @@ record keeps the results under `items`; a done claim's are under
 
 Shown per arm in the terminal report, the HTML report and `--json` (each
 arm's `checklist`), only when the run holds checklist tasks. They are never
-folded into the Mihenk score, the gates or the repeatable figures.
+folded into the task score, the gates or the repeatable figures.
 
 The population: the checklist tasks among the scoring tasks (`dev` or
 `heldout`, expecting `solved`) of one set, the headline's set when it holds

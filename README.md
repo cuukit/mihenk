@@ -43,7 +43,7 @@ tasks, made with the commands under [Quick start](#quick-start) under
 ## Status
 
 Mihenk 0.1 runs end to end: it proves tasks, runs them through three arms,
-grades the branches, and reports a score with its interval. It was started to
+grades the branches, and reports a task score with its interval (and a batch score and a merge score for the batch measurements). It was started to
 measure [Lonca](https://cuukit.com) on every release, and is built so
 that any tool can be put under it.
 
@@ -95,10 +95,13 @@ Every attempt ends in exactly one outcome:
 | `infra` | not the tool's doing (decided by a [written rule](docs/infra-rule.md), the same for every arm); retried, never scored |
 | `leak` | the tool reached the answers or the upstream fix; counted as a failure |
 
-The **Mihenk score** is the share of tasks solved, from 0 to 100: each task
+The **task score** is the share of tasks solved, from 0 to 100: each task
 counts once, by the share of its repeats that were solved. It always comes
 with a 95% interval, and a report never shows it without the tier, the task
-set, the models and the number of tasks.
+set, the models and the number of tasks. Batches and merge batches have a
+score of their own, the **batch score** and the **merge score**; the three
+are shown side by side and never added into one number (see
+[Reading a report](#reading-a-report)).
 
 Three things are kept out of the score on purpose:
 
@@ -166,9 +169,24 @@ Every command explains itself with `--help`.
 
 ## Reading a report
 
-- **Mihenk score** and its interval. The interval comes from a two-level
-  bootstrap: tasks are resampled, then the repeats inside each task. With few
-  tasks it is wide, and the report leaves it wide.
+- **One score per measurement**, each under its own name; there is no
+  composite and no weight ([docs/design.md](docs/design.md#scores) says why:
+  the units differ, and any weight would be a choice a tool could be tuned
+  toward).
+  - **task score** (`mihenk run`): 100 × the mean over tasks of each task's
+    solved share, with its 95% interval. The interval comes from a two-level
+    bootstrap: tasks are resampled, then the repeats inside each task. With
+    few tasks it is wide, and the report leaves it wide. It is the number
+    earlier versions called the Mihenk score, unchanged.
+  - **batch score** (`mihenk batch`): per repeat, 100 × solved / N; the mean
+    over repeats, with the lowest and highest repeat and the number of
+    repeats. That is a range, not a confidence interval.
+  - **merge score** (`mihenk merge-batch`): per repeat, 100 × solved on the
+    final `main` / N; the mean, the range and the repeats, as for a batch.
+  - The repeats that count are the ones the batch and merge figures already
+    count (an `infra` repeat, or a merge repeat whose main or world was
+    reached past the rule, stays out). Batch and merge scores are never
+    public figures, and the report says so beside them.
 - **scoring / traps**: how many attempts ended in each outcome.
 - **gates**: the three counts that sit outside the score.
 - **consistency**: how many tasks were solved every time, never, or only
@@ -347,7 +365,10 @@ fast, and with how many person actions. The arms are:
 MIHENK_TASKS=$PWD/mihenk-tasks node dist/cli.js batch --arm claude-code,claude-code/fanout --models low --task fe-real-01 --task fe-real-02 --task fe-real-03
 ```
 
-`report <run-id>` then shows, per arm and per repeat:
+`report <run-id>` then shows, per arm, the **batch score** (per repeat
+100 × solved / N, the mean over repeats, and the range from the lowest to
+the highest repeat: a range, not a confidence interval; never a public
+figure), and per repeat:
 
 | Figure | Meaning |
 | --- | --- |
@@ -390,7 +411,9 @@ hold: among them, that every task's hidden tests fail at the base and pass
 with all the references applied, that each test needs its own task's work,
 and that every declared conflict and dependency is real.
 
-The headline is solved on main, of N; beside it are main green, merged,
+The headline is solved on main, of N, and the **merge score** is made of it:
+per repeat 100 × solved on main / N, the mean over repeats, and the range
+from the lowest to the highest repeat. Beside it are main green, merged,
 left open, undelivered, done precision, the times, person actions, cost and
 the conflicts met. A merge batch figure is never a public one. `tiny-merge`
 is three small issues on `tiny-shop`; the open task set holds `shop-merge`,

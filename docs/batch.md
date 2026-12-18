@@ -174,6 +174,24 @@ nothing is averaged into a claim.
 | cost | the batch's total at list price (each task's own usage plus what belongs to no one task: the one session, Lonca's leads), and per solved task |
 | peak parallelism | the largest number of tasks in progress at once, where the tool shows it. For Lonca, tasks whose status is `active` or `consulting`, read at every poll. For the one-session arm it is not measurable. For fanout it is N |
 
+### The batch score
+
+Above the figures, each arm has a **batch score** (docs/design.md, "Scores"):
+
+- per repeat, 100 × solved / N;
+- the score is the mean over the repeats;
+- it is shown with the lowest and the highest repeat and the number of
+  repeats. That is a **range, not a confidence interval**, and the report
+  says so. With one repeat the range is that repeat and the report says
+  there is none. No interval is computed for the score, whatever the number
+  of repeats; the interval of *solved, of N* above is that figure's own.
+
+It reads the repeats the figures read: an `infra` repeat stays out of both.
+It is solved of N on a 0 to 100 scale, not a new figure, and it is never
+added to the task score or the merge score. Like every batch figure, **a
+batch score is never a public figure**; the report prints that beside it.
+In `--json` it is each arm's `measurementScore`.
+
 `mihenk report <run>` (and `--html`, `--json`) shows a batch run's section.
 `mihenk compare <a> <b>` puts two batch runs side by side, with no verdict.
 It refuses runs whose batch rules, ordered task lists, model settings or
@@ -199,7 +217,7 @@ protocols differ, and it refuses to compare a batch run with a per-task run.
   as soon as the task is handed over, whatever its concurrency. A batch
   that runs out of disk ends without a record; nothing in Mihenk checks the
   free space before a batch starts.
-- **Batch figures are never public figures.**
+- **Batch figures, the batch score with them, are never public figures.**
 
 ## Deviations and readings
 

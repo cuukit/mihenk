@@ -95,6 +95,22 @@ Per arm and repeat, never blended into one number:
 | cost | of the batch, and per solved task |
 | conflicts met | pull requests that were conflicting at least once, and how many of those ended merged |
 
+### The merge score
+
+Each arm also has a **merge score** (docs/design.md, "Scores"): per repeat,
+100 × solved on main / N; the score is the mean over the repeats, shown
+with the lowest and the highest repeat and the number of repeats. That is a
+**range, not a confidence interval**; with one repeat the report says there
+is no range. It is the headline on a 0 to 100 scale, not a blend: no other
+figure enters it, and it is never added to the task score or the batch
+score.
+
+It reads exactly the repeats the means read: an `infra` repeat, and a
+repeat kept out because main or the world was reached past the rule, stay
+out of it, with their outcomes still shown as graded. Like every merge
+batch figure, **a merge score is never a public figure**; the report prints
+that beside it. In `--json` it is each arm's `measurementScore`.
+
 ## The tasks
 
 A merge batch is declared in `taskset.yaml`:
@@ -143,7 +159,7 @@ these hold:
   `main` and may break later work; that is counted (`main green`, and the
   hidden tests of the tasks it broke), not prevented.
 - **Synthetic tasks, one repository.** A merge batch is a pilot figure and
-  never a public one.
+  never a public one; so is its merge score.
 - **Merge order is the tool's.** Two runs can end with different, equally
   correct trees; hidden tests are written, and proven by rule 2 and by hand
   on reordered stacks where order can matter, to accept them.

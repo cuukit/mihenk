@@ -1,6 +1,6 @@
 # Repeatable and verifiable work
 
-The Mihenk score answers "how often does the tool solve the task?". A
+The task score answers "how often does the tool solve the task?". A
 harness also claims that its work is repeatable and verifiable. Four
 figures state that claim in numbers, and a ceiling note says where a run
 can show it at all. Code: `src/figures/repeatable.ts`,

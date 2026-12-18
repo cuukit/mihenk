@@ -26,7 +26,7 @@ A report with real figures is not committed unless the figures are public ones
 | `labels` | The few fixed words of the page, when not English: `theme`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
-| `tiles` | Headline numbers, three at most: `label`, `value`, `sub`. |
+| `tiles` | Headline numbers, three at most: `label`, `value`, `sub`. A score tile names its measurement: task score, batch score or merge score. |
 | `sections` | Each has `title`, `note`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
@@ -41,12 +41,21 @@ Every chart has `type`, `title`, `subtitle` and `data`; `max` fixes the scale an
 | Type | Data | Use it for |
 |---|---|---|
 | `bars` | per series `v`: a number, or the repeats as a list (the bar is their mean, the dots the repeats); `label` replaces the number at the tip | counts, costs, durations |
-| `interval` | per series `v`, and `lo` and `hi` when an interval was measured | a score with its interval |
+| `interval` | per series `v`, and `lo` and `hi` when an interval was measured | a task score with its interval |
 | `segments` | `kinds` (`id`, `name`, `tone`: `good`, `critical`, `warning`, `neutral`) and per series `parts` (`kind`, `v`) | how attempts ended |
 | `trend` | `series` (whose colour), and points `name`, `v`, `label` in order | one tool over its versions |
 
 A series with `v: null` is drawn as "—": it was not measured. Say in the subtitle
 which direction is better when it is the lower one.
+
+## Scores
+
+Name each score by its measurement, as the run reports do (docs/design.md,
+"Scores"): **task score** with its 95% interval, **batch score** and **merge
+score** with the range over repeats, said to be a range and not an interval.
+Put them side by side; never add them into one number, and never label a number
+"Mihenk score" alone. A batch or merge score is never a public figure, and the
+`verdict` line says so when one is shown.
 
 ## Keep it plain
 
