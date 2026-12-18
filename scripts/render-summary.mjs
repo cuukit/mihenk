@@ -13,14 +13,28 @@ const CHART_TYPES = ['bars', 'interval', 'segments', 'trend'];
 export function problems(data) {
   const out = [];
   if (!data || typeof data !== 'object' || Array.isArray(data)) return ['the data is not an object'];
-  if (typeof data.title !== 'string' || !data.title) out.push('title is missing');
+  // Any text may be written per language, as { en: '…', tr: '…' }; the first of `langs` must be there.
+  const langs = Array.isArray(data.langs) && data.langs.length ? data.langs : null;
+  if (data.langs !== undefined && (!langs || langs.some((l) => typeof l !== 'string' || !l))) out.push('langs is a list of language tags');
+  const perLang = (v) => langs && v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => langs.includes(k));
+  const text = (v) => (typeof v === 'string' && v !== '') || (perLang(v) && typeof v[langs[0]] === 'string' && v[langs[0]] !== '');
+  const say = (v) => (typeof v === 'string' ? v : (v && langs && v[langs[0]]) || '');
+  const walk = (v) => {
+    if (Array.isArray(v)) v.forEach(walk);
+    else if (perLang(v)) { if (v[langs[0]] == null) out.push(`a text has no "${langs[0]}" wording: ${JSON.stringify(v).slice(0, 80)}`); }
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  if (langs) walk(data);
+  if (!text(data.title)) out.push('title is missing');
   if (!Array.isArray(data.series) || data.series.length === 0) out.push('series is missing or empty');
   const series = Array.isArray(data.series) ? data.series : [];
   // The palette's order is validated for four series at most; a fifth would repeat a colour.
   if (series.length > 4) out.push('more than four series: fold the rest or split the report');
   const ids = new Set();
   for (const s of series) {
-    if (!s || typeof s.id !== 'string' || typeof s.name !== 'string') out.push('a series needs an id and a name');
+    if (!s || typeof s.id !== 'string' || !text(s.name)) out.push('a series needs an id and a name');
+    // A series id that is also a language tag would be read as a wording, not as a column.
+    else if (langs?.includes(s.id)) out.push(`series id "${s.id}" is a language tag`);
     else if (ids.has(s.id)) out.push(`series id "${s.id}" appears twice`);
     else ids.add(s.id);
   }
@@ -28,26 +42,26 @@ export function problems(data) {
   const onScale = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100;
   for (const id of data.stone?.series ?? []) if (!ids.has(id)) out.push(`stone: "${id}" is not a series`);
   for (const r of data.stone?.rows ?? []) {
-    if (typeof r?.name !== 'string' || !r.name) out.push('a stone row needs a name');
+    if (!text(r?.name)) out.push('a stone row needs a name');
     for (const [id, e] of Object.entries(r?.values ?? {})) {
-      if (!ids.has(id)) out.push(`stone row "${r.name}": "${id}" is not a series`);
+      if (!ids.has(id)) out.push(`stone row "${say(r.name)}": "${id}" is not a series`);
       if (e == null || e.v == null) continue;
-      if (!onScale(e.v)) out.push(`stone row "${r.name}": a score is a number from 0 to 100`);
-      if ((e.lo == null) !== (e.hi == null)) out.push(`stone row "${r.name}": a range needs both ends`);
+      if (!onScale(e.v)) out.push(`stone row "${say(r.name)}": a score is a number from 0 to 100`);
+      if ((e.lo == null) !== (e.hi == null)) out.push(`stone row "${say(r.name)}": a range needs both ends`);
       else if (e.lo != null && !(onScale(e.lo) && onScale(e.hi) && e.lo <= e.v && e.v <= e.hi)) {
-        out.push(`stone row "${r.name}": the range must lie on the scale and hold the score`);
+        out.push(`stone row "${say(r.name)}": the range must lie on the scale and hold the score`);
       }
     }
   }
   for (const sec of data.sections ?? []) {
     for (const c of sec.charts ?? []) {
-      if (!CHART_TYPES.includes(c.type)) out.push(`chart "${c.title}": unknown type "${c.type}"`);
+      if (!CHART_TYPES.includes(c.type)) out.push(`chart "${say(c.title)}": unknown type "${c.type}"`);
       if (c.type === 'trend') continue;
-      for (const d of c.data ?? []) if (!ids.has(d.id)) out.push(`chart "${c.title}": "${d.id}" is not a series`);
+      for (const d of c.data ?? []) if (!ids.has(d.id)) out.push(`chart "${say(c.title)}": "${d.id}" is not a series`);
     }
     for (const r of sec.rows ?? []) {
       for (const id of [...Object.keys(r.values ?? {}), ...(r.best ?? [])]) {
-        if (!ids.has(id)) out.push(`row "${r.label}": "${id}" is not a series`);
+        if (!ids.has(id)) out.push(`row "${say(r.label)}": "${id}" is not a series`);
       }
     }
   }

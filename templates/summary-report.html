@@ -39,10 +39,11 @@ header svg{flex:none;width:46px;height:46px;border-radius:11px}
 header .t{flex:1;min-width:0}
 h1{font-size:30px;font-weight:600;letter-spacing:-.015em;line-height:1.15;margin:0}
 .sub{color:var(--ink2);font-size:14.5px;margin:3px 0 0}
-.theme{flex:none;display:flex;gap:2px}
-.theme button{font:inherit;font-size:13.5px;color:var(--ink2);background:none;border:0;border-bottom:2px solid transparent;padding:4px 7px;cursor:pointer}
-.theme button[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--accent)}
-.theme button:focus-visible,.row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.switches{flex:none;display:flex;gap:14px}
+.theme,.lang{display:flex;gap:2px}
+.theme button,.lang button{font:inherit;font-size:13.5px;color:var(--ink2);background:none;border:0;border-bottom:2px solid transparent;padding:4px 7px;cursor:pointer}
+.theme button[aria-pressed="true"],.lang button[aria-pressed="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.theme button:focus-visible,.lang button:focus-visible,.row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .verdict{font-size:18px;line-height:1.45;max-width:62ch;margin:0 0 30px}
 
 .stone{background:var(--stone);color:var(--stone-ink);border-radius:18px;padding:10px 28px 14px}
@@ -54,14 +55,14 @@ h1{font-size:30px;font-weight:600;letter-spacing:-.015em;line-height:1.15;margin
 .m h2{font-size:19px;font-weight:600;margin:0;letter-spacing:-.005em}
 .m p{font-size:14px;line-height:1.45;color:var(--stone-ink2);margin:4px 0 0}
 .streaks{display:grid;gap:9px;align-content:center}
-.streak{display:grid;grid-template-columns:1fr 4.2em;gap:12px;align-items:center}
+.streak{display:grid;grid-template-columns:1fr 5.4em;gap:12px;align-items:center}
 .track{position:relative;height:12px}
 .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px 7px 7px 2px}
 .track b{position:absolute;top:5px;height:2px;border-radius:1px;opacity:.6}
 .streak output{font-size:21px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;text-align:right}
 .streak output.none{color:var(--stone-ink2);font-weight:400}
-@media (prefers-reduced-motion:no-preference){.track i{animation:rub .7s cubic-bezier(.2,.7,.2,1) both}@keyframes rub{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}}
-@media (max-width:640px){.m{grid-template-columns:1fr}.stone{padding:8px 18px 10px}h1{font-size:25px}header{flex-wrap:wrap}header .t{flex-basis:calc(100% - 62px)}.theme{margin-left:-7px}}
+@media (prefers-reduced-motion:no-preference){main:not(.settled) .track i{animation:rub .7s cubic-bezier(.2,.7,.2,1) both}@keyframes rub{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}}
+@media (max-width:640px){.m{grid-template-columns:1fr}.stone{padding:8px 18px 10px}h1{font-size:25px}header{flex-wrap:wrap}header .t{flex-basis:calc(100% - 62px)}.switches{margin-left:-7px}}
 
 section{margin-top:46px}
 section>h2{font-size:21px;font-weight:600;letter-spacing:-.01em;margin:0}
@@ -94,7 +95,7 @@ td strong{color:var(--ink);font-weight:600}
 footer{color:var(--ink2);font-size:13.5px;margin-top:18px}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--tip);color:var(--tip-ink);font-size:13px;line-height:1.4;padding:7px 10px;border-radius:8px;max-width:260px;display:none;white-space:pre-line}
 .empty{padding:60px 0;color:var(--ink2);text-align:center}
-@media print{.theme{display:none}}
+@media print{.switches{display:none}}
 </style>
 </head>
 <body>
@@ -113,21 +114,33 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
 
   if (!DATA) { app.innerHTML = '<p class="empty">This is the Mihenk summary report template. Render it with scripts/render-summary.mjs.</p>'; return; }
 
-  const L = Object.assign({ theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: 'interval', none: 'not measured' }, DATA.labels || {});
-  const lang = DATA.lang || 'en';
-  document.documentElement.lang = lang;
-  document.title = DATA.title || 'Mihenk report';
+  /* A report may carry several languages: any text in the data may be written as
+     { en: '…', tr: '…' }. The first language of `langs` is the one a reader starts in. */
+  const WORDS = {
+    en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured' },
+    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi' }
+  };
+  const LANGS = Array.isArray(DATA.langs) && DATA.langs.length ? DATA.langs : [DATA.lang || 'en'];
+  let lang = LANGS[0];
+  try { const kept = localStorage.getItem('mihenk-report-lang'); if (LANGS.indexOf(kept) >= 0) lang = kept; } catch (e) { /* storage may be blocked */ }
+  const isText = (v) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => LANGS.indexOf(k) >= 0);
+  function inLang(v) {
+    if (Array.isArray(v)) return v.map(inLang);
+    if (isText(v)) return inLang(v[lang] != null ? v[lang] : v[LANGS[0]]);
+    if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach((k) => { o[k] = inLang(v[k]); }); return o; }
+    return v;
+  }
+  let D, L, series, slot, byId;
   const fmt = (n, unit) => {
     if (n == null) return '—';
     const d = Math.abs(n) >= 100 || Number.isInteger(n) ? 0 : (Math.abs(n) < 10 && Math.round(n * 100) % 10 ? 2 : 1);
     const s = n.toLocaleString(lang, { minimumFractionDigits: d, maximumFractionDigits: d });
-    return unit ? (unit === '%' ? '%' + s : s + ' ' + unit) : s;
+    return unit ? (unit === '%' ? (lang === 'tr' ? '%' + s : s + '%') : s + ' ' + unit) : s;
   };
   const score = (n) => Number(n).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  /* A score is a share out of 100, so it reads as a percentage; the sign sits where the language puts it. */
+  const percent = (n) => (lang === 'tr' ? '%' + score(n) : score(n) + '%');
   const pct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
-  const series = DATA.series || [];
-  const slot = {}; series.forEach((s, i) => { slot[s.id] = 'var(--s' + Math.min(i + 1, 4) + ')'; });
-  const byId = {}; series.forEach((s) => { byId[s.id] = s; });
   const full = (s) => s.name + (s.sub ? ' ' + s.sub : '');
   const TONE = { good: ['var(--good)', '#ffffff'], critical: ['var(--critical)', '#ffffff'], warning: ['var(--warning)', '#0b0b0b'], neutral: ['var(--neutral)', 'var(--neutral-ink)'] };
   const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
@@ -152,10 +165,10 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
       ids.forEach((id) => {
         const e = (r.values || {})[id];
         if (!e || e.v == null) { h += '<div class="streak row"' + tipAttr(full(byId[id]) + '\n' + L.none) + '><div class="track"></div><output class="none">—</output></div>'; return; }
-        let t = full(byId[id]) + '\n' + r.name + ': ' + score(e.v) + (e.note ? '\n' + e.note : '');
+        let t = full(byId[id]) + '\n' + r.name + ': ' + percent(e.v) + (e.note ? '\n' + e.note : '');
         let bar = '<i style="width:' + pct(e.v) + '%;background:linear-gradient(90deg,color-mix(in srgb,' + slot[id] + ' 45%,transparent),' + slot[id] + ' 30%)"></i>';
-        if (e.lo != null && e.hi != null && e.hi > e.lo) { bar += '<b style="left:' + pct(e.lo) + '%;width:' + (pct(e.hi) - pct(e.lo)) + '%;background:var(--stone-ink)"></b>'; t += '\n' + (e.range || L.interval) + ': ' + score(e.lo) + ' – ' + score(e.hi); }
-        h += '<div class="streak row"' + tipAttr(t) + '><div class="track">' + bar + '</div><output>' + score(e.v) + '</output></div>';
+        if (e.lo != null && e.hi != null && e.hi > e.lo) { bar += '<b style="left:' + pct(e.lo) + '%;width:' + (pct(e.hi) - pct(e.lo)) + '%;background:var(--stone-ink)"></b>'; t += '\n' + (e.range || L.interval) + ': ' + percent(e.lo) + ' – ' + percent(e.hi); }
+        h += '<div class="streak row"' + tipAttr(t) + '><div class="track">' + bar + '</div><output>' + percent(e.v) + '</output></div>';
       });
       h += '</div></div>';
     });
@@ -224,7 +237,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         if (!p.v) return;
         const k = kinds[p.kind] || { name: p.kind, tone: 'neutral' }, tone = TONE[k.tone] || TONE.neutral, w = (x1 - x0) * p.v / total;
         let g = '<rect x="' + x + '" y="' + (y + 4) + '" width="' + Math.max(w - 2, 1) + '" height="26" rx="4" fill="' + tone[0] + '"/>';
-        if (w > 30) g += '<text class="in" x="' + (x + 8) + '" y="' + (y + 22) + '" style="fill:' + tone[1] + '">' + esc(fmt(p.v)) + '</text>';
+        if (w > 44) g += '<text class="in" x="' + (x + 8) + '" y="' + (y + 22) + '" style="fill:' + tone[1] + '">' + esc(fmt(Math.round(100 * p.v / total), '%')) + '</text>';
         s += '<g class="row"' + tipAttr(full(byId[d.id]) + '\n' + k.name + ': ' + fmt(p.v) + ' / ' + fmt(total) + ' (' + fmt(Math.round(100 * p.v / total), '%') + ')') + '>' + g + '</g>';
         x += w;
       });
@@ -234,7 +247,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
 
   function trend(c, W) {
     const pts = c.data || [], max = niceMax(c, pts), H = 150, x0 = 26, x1 = W - 14, y0 = H - 6, y1 = 24;
-    const sx = (i) => (pts.length < 2 ? (x0 + x1) / 2 : x0 + 30 + (x1 - x0 - 60) * i / (pts.length - 1)), sy = (v) => y0 - (y0 - y1) * v / max;
+    const sx = (i) => (pts.length < 2 ? (x0 + x1) / 2 : x0 + 48 + (x1 - x0 - 96) * i / (pts.length - 1)), sy = (v) => y0 - (y0 - y1) * v / max;
     const col = slot[c.series] || 'var(--s1)';
     let s = '';
     ticks(max).forEach((t) => { const i = t === 0 ? 0 : 1; s += '<line x1="' + x0 + '" x2="' + x1 + '" y1="' + sy(t) + '" y2="' + sy(t) + '" stroke="' + (i ? 'var(--rule)' : 'var(--axis)') + '"/><text x="' + (x0 - 7) + '" y="' + (sy(t) + 4) + '" text-anchor="end">' + esc(fmt(t)) + '</text>'; });
@@ -261,34 +274,49 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   }
 
   /* ---------- page ---------- */
-  const cell = (v, best) => (v == null || v === '' ? '—' : best ? '<strong>' + esc(v) + '</strong>' : esc(v));
-  let h = '<header>' + LOGO + '<div class="t"><h1>' + esc(DATA.title) + '</h1><p class="sub">' + esc(DATA.subtitle) + '</p></div>' +
-    '<div class="theme" role="group" aria-label="' + esc(L.theme) + '">' + ['system', 'light', 'dark'].map((t) => '<button type="button" data-t="' + t + '">' + esc(L[t]) + '</button>').join('') + '</div></header>';
-  if (DATA.verdict) h += '<p class="verdict">' + esc(DATA.verdict) + '</p>';
-  if (DATA.stone) h += stone(DATA.stone);
-  const charts = [];
-  (DATA.sections || []).forEach((sec) => {
-    h += '<section><h2>' + esc(sec.title) + '</h2>' + (sec.note ? '<p class="secnote">' + esc(sec.note) + '</p>' : '');
-    if (sec.charts && sec.charts.length) {
-      h += '<div class="charts">' + sec.charts.map((c) => { charts.push(c); return '<figure class="chart"><h3>' + esc(c.title) + '</h3><p>' + esc(c.subtitle || '') + '</p><div class="plot"></div></figure>'; }).join('') + '</div>';
-    }
-    if (sec.rows && sec.rows.length) {
-      h += '<div class="tw"><table><thead><tr><th></th>' + series.map((s) => '<th><i class="dot" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + (s.sub ? '<small>' + esc(s.sub) + '</small>' : '') + '</th>').join('') + '</tr></thead><tbody>' +
-        sec.rows.map((r) => '<tr><td>' + esc(r.label) + (r.sub ? '<small>' + esc(r.sub) + '</small>' : '') + '</td>' + series.map((s) => '<td>' + cell((r.values || {})[s.id], (r.best || []).indexOf(s.id) >= 0) + '</td>').join('') + '</tr>').join('') +
-        '</tbody></table></div>';
-    }
-    h += '</section>';
-  });
-  if (DATA.notes) h += '<ul class="notes">' + DATA.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>';
-  if (DATA.footer) h += '<footer>' + esc(DATA.footer) + '</footer>';
-  app.innerHTML = h;
-  document.querySelectorAll('.chart').forEach((el, i) => { el.__chart = charts[i]; });
+  function build() {
+    D = inLang(DATA);
+    L = Object.assign({}, WORDS[lang] || WORDS.en, D.labels || {});
+    series = D.series || [];
+    slot = {}; series.forEach((s, i) => { slot[s.id] = 'var(--s' + Math.min(i + 1, 4) + ')'; });
+    byId = {}; series.forEach((s) => { byId[s.id] = s; });
+    document.documentElement.lang = lang;
+    document.title = D.title || 'Mihenk report';
+    const cell = (v, best) => (v == null || v === '' ? '—' : best ? '<strong>' + esc(v) + '</strong>' : esc(v));
+    let h = '<header>' + LOGO + '<div class="t"><h1>' + esc(D.title) + '</h1><p class="sub">' + esc(D.subtitle) + '</p></div>' +
+      '<div class="switches">' + (LANGS.length > 1 ? '<div class="lang" role="group" aria-label="' + esc(L.language) + '">' + LANGS.map((l) => '<button type="button" data-l="' + esc(l) + '" aria-pressed="' + (l === lang) + '">' + esc(l.toUpperCase()) + '</button>').join('') + '</div>' : '') + '<div class="theme" role="group" aria-label="' + esc(L.theme) + '">' + ['system', 'light', 'dark'].map((t) => '<button type="button" data-t="' + t + '">' + esc(L[t]) + '</button>').join('') + '</div></div></header>';
+    if (D.verdict) h += '<p class="verdict">' + esc(D.verdict) + '</p>';
+    if (D.stone) h += stone(D.stone);
+    const charts = [];
+    (D.sections || []).forEach((sec) => {
+      h += '<section><h2>' + esc(sec.title) + '</h2>' + (sec.note ? '<p class="secnote">' + esc(sec.note) + '</p>' : '');
+      if (sec.charts && sec.charts.length) {
+        h += '<div class="charts">' + sec.charts.map((c) => { charts.push(c); return '<figure class="chart"><h3>' + esc(c.title) + '</h3><p>' + esc(c.subtitle || '') + '</p><div class="plot"></div></figure>'; }).join('') + '</div>';
+      }
+      if (sec.rows && sec.rows.length) {
+        h += '<div class="tw"><table><thead><tr><th></th>' + series.map((s) => '<th><i class="dot" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + (s.sub ? '<small>' + esc(s.sub) + '</small>' : '') + '</th>').join('') + '</tr></thead><tbody>' +
+          sec.rows.map((r) => '<tr><td>' + esc(r.label) + (r.sub ? '<small>' + esc(r.sub) + '</small>' : '') + '</td>' + series.map((s) => '<td>' + cell((r.values || {})[s.id], (r.best || []).indexOf(s.id) >= 0) + '</td>').join('') + '</tr>').join('') +
+          '</tbody></table></div>';
+      }
+      h += '</section>';
+    });
+    if (D.notes) h += '<ul class="notes">' + D.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>';
+    if (D.footer) h += '<footer>' + esc(D.footer) + '</footer>';
+    app.innerHTML = h;
+    document.querySelectorAll('.chart').forEach((el, i) => { el.__chart = charts[i]; });
 
-  document.querySelectorAll('.theme button').forEach((b) => b.addEventListener('click', () => {
-    theme = b.dataset.t; try { localStorage.setItem('mihenk-report-theme', theme); } catch (e) { /* storage may be blocked */ } applyTheme();
-  }));
-  applyTheme();
-  drawCharts();
+    document.querySelectorAll('.theme button').forEach((b) => b.addEventListener('click', () => {
+      theme = b.dataset.t; try { localStorage.setItem('mihenk-report-theme', theme); } catch (e) { /* storage may be blocked */ } applyTheme();
+    }));
+    document.querySelectorAll('.lang button').forEach((b) => b.addEventListener('click', () => {
+      lang = b.dataset.l; try { localStorage.setItem('mihenk-report-lang', lang); } catch (e) { /* storage may be blocked */ } build();
+    }));
+    applyTheme();
+    drawCharts();
+  }
+  build();
+  /* The streaks are drawn on once, when the page opens: a change of language redraws them still. */
+  app.addEventListener('animationend', () => app.classList.add('settled'), { once: true });
   let timer; window.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(drawCharts, 120); });
 
   function show(e) {

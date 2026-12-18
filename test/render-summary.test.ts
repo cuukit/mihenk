@@ -83,6 +83,28 @@ describe('the summary report', () => {
     expect(problems({ ...base, stone: { series: ['ghost'], rows: [] } }).join()).toMatch(/not a series/);
   });
 
+  it('takes a text per language, and refuses one that lacks the default language', () => {
+    const base = { langs: ['en', 'tr'], series: [{ id: 'a', name: 'A', sub: { en: 'single session', tr: 'tek oturum' } }] };
+
+    expect(problems({ ...base, title: { en: 'Report', tr: 'Rapor' } })).toEqual([]);
+    expect(problems({ ...base, title: 'Report', notes: [{ en: 'A note', tr: 'Bir not' }] })).toEqual([]);
+    expect(problems({ ...base, title: { tr: 'Rapor' } }).join()).toMatch(/no "en" wording/);
+    expect(problems({ ...base, title: 'Report', sections: [{ rows: [{ label: 'Cost', values: { a: { tr: '2,1 dk' } } }] }] }).join()).toMatch(/no "en" wording/);
+  });
+
+  it('abuse: a series named like a language would be read as a wording, so it is refused', () => {
+    const data = { langs: ['en', 'tr'], title: 'Report', series: [{ id: 'tr', name: 'Tool' }] };
+
+    expect(problems(data).join()).toMatch(/is a language tag/);
+    expect(problems({ ...data, langs: 'en' }).join()).toMatch(/langs is a list/);
+  });
+
+  it('the page starts in the first language and keeps the fixed words in both', () => {
+    expect(template).toContain('let lang = LANGS[0];');
+    expect(template).toMatch(/tr: \{ theme: 'Tema'/);
+    expect(template).toMatch(/en: \{ theme: 'Theme'/);
+  });
+
   it('refuses a template that has no place for the data', () => {
     expect(() => render('<html></html>', sample())).toThrow(/no data placeholder/);
   });

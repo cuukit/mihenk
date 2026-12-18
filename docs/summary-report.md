@@ -21,9 +21,10 @@ A report with real figures is not committed unless the figures are public ones
 
 | Key | What it is |
 |---|---|
-| `lang` | Language tag for number formats and the page (`en`, `tr`). |
+| `langs` | The languages the report carries, the default first: `["en", "tr"]`. With more than one the header shows a switch, and the reader's choice is kept. Any text in the data, a cell's value included, may then be written per language, `{ "en": "2.1 min", "tr": "2,1 dk" }`; a plain string is the same in every language. The default language must be there in each; a missing other one falls back to it. A series id may not be a language tag. |
+| `lang` | For a report in one language: its tag (`en`, `tr`). |
 | `title`, `subtitle` | The header. |
-| `labels` | The few fixed words of the page, when not English: `theme`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
+| `labels` | Only to replace the page's own fixed words, which it has in English and Turkish: `theme`, `language`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
 | `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `note` (the counts behind it). `v: null` is drawn as not measured. |
@@ -71,6 +72,14 @@ number, and never label a number "Mihenk score" alone. They are the rows of `sto
 leaving out what was not run. Trap and delivery scores
 are development figures (no rule for publishing them exists) and batch and merge
 scores are never public figures; the `verdict` line says so when one is shown.
+
+## Percentages
+
+Every score is a share out of 100, and the page shows it as a percentage: the stone
+writes `79.5%` (`%79,5` in Turkish), and a segment of an outcome bar shows its share of
+the row, with the count in the tooltip. Write the other shares the same way in the
+tables (`75% · 75%`, not `9 · 9`) and give the counts in the row's `sub`. Durations and
+costs stay in their own units.
 
 ## Keep it plain
 
