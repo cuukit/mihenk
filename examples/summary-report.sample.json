@@ -1,0 +1,287 @@
+{
+  "lang": "en",
+  "title": "Sample summary report",
+  "subtitle": "Made-up numbers that show the template. Not a measurement of any tool.",
+  "verdict": "Sample data: every number on this page is invented.",
+  "series": [
+    {
+      "id": "a",
+      "name": "Tool A",
+      "sub": "1.2.0",
+      "short": "Tool A 1.2"
+    },
+    {
+      "id": "b",
+      "name": "Tool A",
+      "sub": "1.1.0",
+      "short": "Tool A 1.1"
+    },
+    {
+      "id": "c",
+      "name": "Tool B",
+      "sub": "single session",
+      "short": "Tool B"
+    }
+  ],
+  "tiles": [
+    {
+      "label": "Score, Tool A 1.2",
+      "value": "70.0",
+      "sub": "95% interval 55.0 – 85.0 · 20 tasks × 3"
+    },
+    {
+      "label": "Batch",
+      "value": "8 · 9",
+      "sub": "solved of 12, two repeats"
+    },
+    {
+      "label": "Cost of the run",
+      "value": "$40",
+      "sub": "three measurements"
+    }
+  ],
+  "sections": [
+    {
+      "title": "Per task",
+      "note": "20 tasks × 3 repeats.",
+      "charts": [
+        {
+          "type": "interval",
+          "title": "Score",
+          "subtitle": "Share solved, 0–100; the line is the 95% interval",
+          "max": 100,
+          "data": [
+            {
+              "id": "a",
+              "v": 70,
+              "lo": 55,
+              "hi": 85
+            },
+            {
+              "id": "b",
+              "v": 64,
+              "lo": 48,
+              "hi": 80
+            },
+            {
+              "id": "c",
+              "v": 66
+            }
+          ]
+        },
+        {
+          "type": "segments",
+          "title": "Outcomes",
+          "subtitle": "60 attempts each",
+          "kinds": [
+            {
+              "id": "solved",
+              "name": "Solved",
+              "tone": "good"
+            },
+            {
+              "id": "false",
+              "name": "False \"done\"",
+              "tone": "critical"
+            },
+            {
+              "id": "asked",
+              "name": "Asked",
+              "tone": "warning"
+            },
+            {
+              "id": "other",
+              "name": "Other",
+              "tone": "neutral"
+            }
+          ],
+          "data": [
+            {
+              "id": "a",
+              "parts": [
+                {
+                  "kind": "solved",
+                  "v": 42
+                },
+                {
+                  "kind": "false",
+                  "v": 10
+                },
+                {
+                  "kind": "asked",
+                  "v": 5
+                },
+                {
+                  "kind": "other",
+                  "v": 3
+                }
+              ]
+            },
+            {
+              "id": "c",
+              "parts": [
+                {
+                  "kind": "solved",
+                  "v": 40
+                },
+                {
+                  "kind": "false",
+                  "v": 16
+                },
+                {
+                  "kind": "asked",
+                  "v": 0
+                },
+                {
+                  "kind": "other",
+                  "v": 4
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "label": "Score",
+          "sub": "share solved, 95% interval",
+          "values": {
+            "a": "70.0 [55.0 – 85.0]",
+            "b": "64.0 [48.0 – 80.0]",
+            "c": "66.0"
+          },
+          "best": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Batch",
+      "note": "12 tasks handed over at once, 2 repeats. The bar is the mean, the dots are the repeats.",
+      "charts": [
+        {
+          "type": "bars",
+          "title": "Solved",
+          "subtitle": "Of 12, per repeat",
+          "max": 12,
+          "data": [
+            {
+              "id": "a",
+              "v": [
+                8,
+                9
+              ],
+              "label": "8 · 9"
+            },
+            {
+              "id": "b",
+              "v": [
+                7,
+                7
+              ],
+              "label": "7 · 7"
+            },
+            {
+              "id": "c",
+              "v": [
+                6,
+                9
+              ],
+              "label": "6 · 9"
+            }
+          ]
+        },
+        {
+          "type": "trend",
+          "title": "Tool A by version",
+          "subtitle": "Solved of 12; the dot is the mean",
+          "max": 12,
+          "series": "a",
+          "data": [
+            {
+              "name": "1.0",
+              "v": [
+                5,
+                6
+              ],
+              "label": "5 · 6"
+            },
+            {
+              "name": "1.1",
+              "v": [
+                7,
+                7
+              ],
+              "label": "7 · 7"
+            },
+            {
+              "name": "1.2",
+              "v": [
+                8,
+                9
+              ],
+              "label": "8 · 9"
+            }
+          ]
+        },
+        {
+          "type": "bars",
+          "title": "Cost",
+          "subtitle": "Dollars per repeat; lower is better",
+          "unit": "$",
+          "data": [
+            {
+              "id": "a",
+              "v": [
+                6.1,
+                5.9
+              ]
+            },
+            {
+              "id": "b",
+              "v": null
+            },
+            {
+              "id": "c",
+              "v": [
+                2.2,
+                2.4
+              ]
+            }
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "label": "Solved",
+          "sub": "of 12, per repeat",
+          "values": {
+            "a": "8 · 9",
+            "b": "7 · 7",
+            "c": "6 · 9"
+          },
+          "best": [
+            "a"
+          ]
+        },
+        {
+          "label": "Cost",
+          "sub": "per repeat",
+          "values": {
+            "a": "$6.10 · $5.90",
+            "c": "$2.20 · $2.40"
+          },
+          "best": [
+            "c"
+          ]
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "The green mark shows the better value in a row; it is not evidence of a difference.",
+    "\"—\": not measured."
+  ],
+  "footer": "Mihenk · sample data"
+}

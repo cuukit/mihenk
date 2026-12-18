@@ -30,6 +30,7 @@ tasks, made with the commands under [Quick start](#quick-start) under
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
 - [Reading a report](#reading-a-report)
+- [A summary across runs](#a-summary-across-runs)
 - [Comparing two runs](#comparing-two-runs)
 - [Tiers, sets and tracks](#tiers-sets-and-tracks)
 - [Tasks](#tasks)
@@ -193,6 +194,19 @@ Every command explains itself with `--help`.
   have spent that time.
 - **Not a public figure because…**: the conditions this run misses. When the
   line is absent, the figure may be published.
+
+## A summary across runs
+
+`templates/summary-report.html` is one self-contained page (light and dark, charts,
+a table under each group of charts) for a comparison across tools, versions and
+tiers. It is filled from a data file:
+
+```bash
+node scripts/render-summary.mjs examples/summary-report.sample.json out.html
+```
+
+The sample holds made-up numbers and says so. [docs/summary-report.md](docs/summary-report.md)
+describes the data and the chart types.
 
 ## Comparing two runs
 
