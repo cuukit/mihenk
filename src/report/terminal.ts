@@ -6,7 +6,7 @@ import { CHECKLIST_WORDS, type ChecklistFigures } from '../figures/checklist.js'
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 import { wrapText } from '../ui/wrap.js';
-import { RANGE_WORDS, SCORE_NAMES, scoreText, taskScoreOf } from '../figures/scores.js';
+import { RANGE_WORDS, repeatScoreNote, SCORE_NAMES, scoreText, scoreValueText, taskScoreOf, type MeasurementScore } from '../figures/scores.js';
 
 /** A question on one line, cut at 400 characters: the full text is in attempt.json and the HTML report. */
 const oneLine = (s: string) => {
@@ -54,6 +54,8 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     } else {
       L.push(`  ${p('brand', scoreText(ms))}  ${p('quiet', `${RANGE_WORDS.interval} · ${where}`)}`);
     }
+    // each beside the task score under its own name; a run without traps or checklist tasks prints no line
+    for (const x of [f.trapScore, f.deliveryScore]) if (x) L.push(`  ${p(x.withheld ? 'warning' : 'brand', scoreText(x))}  ${p('quiet', repeatScoreNote(x))}`);
     const os = f.otherSet;
     if (os) {
       const v = os.withheld ? `withheld (${os.withheld})` : `${os.value === null ? '—' : os.value.toFixed(1)}${os.interval ? ` [${os.interval.lo.toFixed(1)}, ${os.interval.hi.toFixed(1)}]` : ''}`;
@@ -293,6 +295,11 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
   const sc = (x: number | null) => (x === null ? '—' : x.toFixed(1));
   const label = (x: Comparison['a']) => `${x.label ? ` (${x.label})` : ''}${x.leak ? ' LEAK' : ''}`;
   L.push(`${SCORE_NAMES.task}  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
+  const side = (x: MeasurementScore | null) => (x ? scoreValueText(x) : 'none in this run');
+  for (const k of ['trapScore', 'deliveryScore'] as const) {
+    const x = c.a[k] ?? c.b[k];
+    if (x) L.push(`${SCORE_NAMES[x.measurement]}  A ${side(c.a[k])}  B ${side(c.b[k])}  ${p('quiet', 'side by side, no verdict')}`);
+  }
   if (c.a.leak || c.b.leak) L.push(p('failed', `✗ LEAK: the canary was found in run ${[c.a.leak ? c.a.run : '', c.b.leak ? c.b.run : ''].filter(Boolean).join(' and ')}; those attempts count as failures`));
   const pr = c.paired;
   const [first, ...more] = pairedLine(p, pr);

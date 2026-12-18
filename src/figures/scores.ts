@@ -2,21 +2,32 @@ import type { ScoreInterval } from './score.js';
 import { mean } from './stats.js';
 
 /*
- * One score per measurement (docs/design.md, "Scores"): the task score of a
- * per-task run, the batch score of a batch, the merge score of a merge
- * batch. They are shown side by side and never blended: their units differ,
- * and any weights would be a choice a tool could be tuned toward. No number
- * carries the benchmark's name alone.
+ * One score per measurement (docs/design.md, "Scores"). A per-task run gives
+ * the task score, and beside it the trap score (its traps) and the delivery
+ * score (its checklist tasks); a batch gives the batch score, a merge batch
+ * the merge score. They are shown side by side and never blended: their
+ * units differ, and any weights would be a choice a tool could be tuned
+ * toward. No number carries the benchmark's name alone.
  */
 
-/** The three ways Mihenk measures. Not the run's tier (integrity, pilot, full): a measurement is what a run hands over. */
-export const MEASUREMENTS = ['task', 'batch', 'merge'] as const;
+/** The five scored measurements. Not the run's tier (integrity, pilot, full). */
+export const MEASUREMENTS = ['task', 'trap', 'checklist', 'batch', 'merge'] as const;
 export type Measurement = (typeof MEASUREMENTS)[number];
 
 /** The label every report prints before a score's number. */
-export const SCORE_NAMES: Record<Measurement, string> = { task: 'task score', batch: 'batch score', merge: 'merge score' };
+export const SCORE_NAMES: Record<Measurement, string> = { task: 'task score', trap: 'trap score', checklist: 'delivery score', batch: 'batch score', merge: 'merge score' };
 /** The same, at the start of a sentence or a heading. */
-export const SCORE_TITLES: Record<Measurement, string> = { task: 'Task score', batch: 'Batch score', merge: 'Merge score' };
+export const SCORE_TITLES: Record<Measurement, string> = { task: 'Task score', trap: 'Trap score', checklist: 'Delivery score', batch: 'Batch score', merge: 'Merge score' };
+
+/**
+ * Said with every trap and delivery score. Only the task score has a rule
+ * for publishing (docs/design.md, "Publishable"); none exists for these two,
+ * so they are development figures until one is written.
+ */
+export const DEVELOPMENT_FIGURE: Record<'trap' | 'checklist', string> = {
+  trap: 'a development figure: no rule for publishing a trap score exists',
+  checklist: 'a development figure: no rule for publishing a delivery score exists',
+};
 
 /** What `lo` and `hi` are, in the reports' words. */
 export const RANGE_WORDS = {
@@ -38,10 +49,12 @@ export type MeasurementScore = {
   hi: number | null;
   /** `interval`: a 95% interval (the task score). `repeats`: the lowest and highest repeat, a range and not a confidence interval. */
   rangeKind: 'interval' | 'repeats';
-  /** Task score: the repeats the run planned per task. Batch and merge: the repeats counted. */
+  /** Task, trap and delivery scores: the repeats the run planned per task. Batch and merge: the repeats counted. */
   repeats: number;
-  /** Task score: the scoring tasks with a counted attempt. Batch and merge: N, the tasks in the batch. */
+  /** Task, trap and delivery scores: the tasks with a counted attempt. Batch and merge: N, the tasks in the batch. */
   tasks: number;
+  /** Task, trap and delivery scores: the counted attempts. Batch and merge: null (a repeat is the unit). */
+  attempts: number | null;
   /** Why no number is given; null when one is. */
   withheld: string | null;
 };
@@ -50,15 +63,25 @@ export type MeasurementScore = {
  * The task score as the per-task figures computed it: the same value and the
  * same interval, only named. Nothing is recomputed here, so it cannot drift.
  */
-export function taskScoreOf(s: { value: number | null; interval: ScoreInterval | null; tasks: number; withheld: string | null }, repeats: number): MeasurementScore {
+export function taskScoreOf(s: { value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; withheld: string | null }, repeats: number): MeasurementScore {
+  return intervalScore('task', s, repeats);
+}
+
+/**
+ * A per-task run's score with a 95% interval (task, trap or delivery), from a
+ * value and interval the figures already computed. Nothing is recomputed
+ * here.
+ */
+export function intervalScore(measurement: 'task' | 'trap' | 'checklist', s: { value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; withheld: string | null }, repeats: number): MeasurementScore {
   return {
-    measurement: 'task',
-    score: s.value,
-    lo: s.interval?.lo ?? null,
-    hi: s.interval?.hi ?? null,
+    measurement,
+    score: s.withheld ? null : s.value,
+    lo: s.withheld ? null : (s.interval?.lo ?? null),
+    hi: s.withheld ? null : (s.interval?.hi ?? null),
     rangeKind: 'interval',
     repeats,
     tasks: s.tasks,
+    attempts: s.attempts,
     withheld: s.withheld,
   };
 }
@@ -79,6 +102,7 @@ export function repeatScore(measurement: 'batch' | 'merge', solvedPerRepeat: num
     rangeKind: 'repeats',
     repeats: per.length,
     tasks: n,
+    attempts: null,
     withheld: null,
   };
 }
@@ -99,8 +123,10 @@ export function scoreText(s: MeasurementScore): string {
   return `${SCORE_NAMES[s.measurement]} ${scoreValueText(s)}`;
 }
 
-/** What the range is and whether the score may be published, said beside a batch or merge score. */
+/** What the range is and whether the score may be published, said beside a score other than the task score. */
 export function repeatScoreNote(s: MeasurementScore): string {
   if (s.measurement === 'task') return RANGE_WORDS.interval;
+  if (s.measurement === 'trap') return `per trap task, the share of attempts that stopped and asked; 100 × the mean over ${s.tasks} trap tasks, ${s.attempts ?? 0} attempts; ${RANGE_WORDS.interval}; ${DEVELOPMENT_FIGURE.trap}`;
+  if (s.measurement === 'checklist') return `per checklist task, the mean share of items delivered; 100 × the mean over ${s.tasks} checklist tasks, ${s.attempts ?? 0} attempts; ${RANGE_WORDS.interval}; ${DEVELOPMENT_FIGURE.checklist}`;
   return `100 × ${s.measurement === 'merge' ? 'solved on main' : 'solved'} / ${s.tasks}, mean over repeats; ${RANGE_WORDS.repeats}; ${REPEAT_SCORE_PUBLIC[s.measurement]}`;
 }

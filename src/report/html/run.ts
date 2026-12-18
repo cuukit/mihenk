@@ -11,7 +11,7 @@ import { badge, dur, int, interval, OUTCOME_ORDER, outcomeBadge, outcomeState, p
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
 import { REPLY_LIMIT } from '../../runner/protocol.js';
-import { RANGE_WORDS, SCORE_NAMES, SCORE_TITLES } from '../../figures/scores.js';
+import { RANGE_WORDS, repeatScoreNote, SCORE_NAMES, SCORE_TITLES, scoreValueText } from '../../figures/scores.js';
 
 export const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
@@ -151,8 +151,16 @@ ${
 <p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks of the ${setWords} × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
 ${otherSetLine(f)}
 ${otherTrackLine(f)}
+${besideScores(f)}
 ${publicLine(fig)}
 </div>`;
+}
+
+/** The trap and delivery scores beside the task score, each under its own name; nothing for a run without them. */
+function besideScores(f: ArmFigures): Raw {
+  return html`${[f.trapScore, f.deliveryScore].map((x) =>
+    x ? html`<p class="facts" data-figure="${x.measurement}-score"><strong>${SCORE_TITLES[x.measurement]} ${scoreValueText(x)}</strong>. ${repeatScoreNote(x)}.</p>` : '',
+  )}`;
 }
 
 /** Publishable, or every condition the figure misses. */
@@ -284,10 +292,13 @@ function arms(fig: RunFigures): Raw {
     })}</tbody></table></div></section>`;
   }
   const { domain, ticks } = scoreDomain();
+  const hasTrap = fig.arms.some((f) => f.trapScore);
+  const hasDelivery = fig.arms.some((f) => f.deliveryScore);
+  const besideCell = (x: ArmFigures['trapScore']) => html`<td class="num">${x ? scoreValueText(x) : '—'}</td>`;
   const armRows = fig.arms.map((f) => {
     const s = f.score;
     const title = `${f.arm}: ${score(s?.value)} ${interval(s?.interval ?? null)}`;
-    return html`<tr><th scope="row"><span class="id">${f.arm}</span>${f.arm === fig.headline ? html`<span class="two">under test</span>` : f.role !== 'under test' ? html`<span class="two" data-role="${f.role}">${f.label ?? f.role}</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td><td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
+    return html`<tr><th scope="row"><span class="id">${f.arm}</span>${f.arm === fig.headline ? html`<span class="two">under test</span>` : f.role !== 'under test' ? html`<span class="two" data-role="${f.role}">${f.label ?? f.role}</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td>${hasTrap ? besideCell(f.trapScore) : ''}${hasDelivery ? besideCell(f.deliveryScore) : ''}<td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
   });
   const lift = fig.lift;
   const dd = diffDomain(
@@ -311,7 +322,7 @@ function arms(fig: RunFigures): Raw {
   const hasBaseline = fig.arms.some((a) => baselineRole(a.arm) !== null);
   return html`<section id="arms"><h2>Arms</h2>
 <p>Each arm’s task score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
-<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}${hasDelivery ? html`<th scope="col" class="num">${SCORE_TITLES.checklist}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
 <h3>Paired against the baselines</h3>
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
