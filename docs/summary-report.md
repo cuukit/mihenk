@@ -36,9 +36,9 @@ A value left out reads "—".
 ## The design
 
 A touchstone is a dark stone a goldsmith rubs metal on and reads the streak. The page
-has one loud thing, and it is that: a dark slab near the top where every score is a
-streak of its length out of 100, with the thin pale line over it showing the range.
-The slab is dark in both themes. Each row carries the measurement's name and one
+has one loud thing, and it is that: a slab near the top where every score is a
+streak of its length out of 100, with the thin line over it showing the range.
+The slab follows the theme: white in light, dark in dark. Each row carries the measurement's name and one
 sentence saying what it measures, so nobody has to know the vocabulary first.
 
 Everything else is type on paper: no cards, no tiles, hairlines under table rows, the

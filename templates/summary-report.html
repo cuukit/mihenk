@@ -10,26 +10,25 @@
   docs/summary-report.md describes the data and the design.
 -->
 <style>
-/* The stone is the one loud thing on the page: a dark slab where each score is a
-   streak, as a goldsmith reads metal on a touchstone. Everything else is type on paper. */
+/* The stone is the one loud thing on the page: a slab where each score is a streak,
+   as a goldsmith reads metal on a touchstone. It follows the theme: pale in light,
+   dark in dark. Everything else is type on paper. */
 :root{color-scheme:light;
 --paper:#f5f6f8;--ink:#1b1d22;--ink2:#5d626c;--rule:#dcdfe5;--axis:#b9bec7;
---stone:#1c1e24;--stone-ink:#f1f4f1;--stone-ink2:#9da3ae;--stone-rule:#30333b;
+--stone:#ffffff;--stone-ink:#1b1d22;--stone-ink2:#5d626c;--stone-rule:#e4e7ec;--tip:#1c1e24;--tip-ink:#f1f4f1;
 --accent:#5b34d9;
 --s1:#6a4ce2;--s2:#00b894;--s3:#f47230;--s4:#f2a600;
 --good:#0aac23;--critical:#dc3c3d;--warning:#fbb315;--neutral:#b9bec7;--neutral-ink:#1b1d22}
 @media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;
 --paper:#121317;--ink:#eceef1;--ink2:#9da3ae;--rule:#2b2e35;--axis:#474b54;
---accent:#9887ef;
+--stone:#1c1e24;--stone-ink:#f1f4f1;--stone-ink2:#9da3ae;--stone-rule:#30333b;--accent:#9887ef;
 --s1:#9887ef;--s2:#00a888;--s3:#e76624;--s4:#d28e05;
 --neutral:#474b54;--neutral-ink:#ffffff}}
 :root[data-theme="dark"]{color-scheme:dark;
 --paper:#121317;--ink:#eceef1;--ink2:#9da3ae;--rule:#2b2e35;--axis:#474b54;
---accent:#9887ef;
+--stone:#1c1e24;--stone-ink:#f1f4f1;--stone-ink2:#9da3ae;--stone-rule:#30333b;--accent:#9887ef;
 --s1:#9887ef;--s2:#00a888;--s3:#e76624;--s4:#d28e05;
 --neutral:#474b54;--neutral-ink:#ffffff}
-/* On the stone the marks always take their dark-surface steps. */
-.stone{--s1:#9887ef;--s2:#00a888;--s3:#e76624;--s4:#d28e05}
 *{box-sizing:border-box}
 /* Avenir Next is the face of the Cuukit and Mihenk marks. It ships with Apple systems;
    elsewhere the page falls back to the nearest humanist sans the system has. */
@@ -93,7 +92,7 @@ td strong{color:var(--ink);font-weight:600}
 .notes{color:var(--ink2);font-size:14px;max-width:70ch;margin:46px 0 0;padding:16px 0 0 18px;border-top:1px solid var(--rule)}
 .notes li{margin:5px 0}
 footer{color:var(--ink2);font-size:13.5px;margin-top:18px}
-#tip{position:fixed;z-index:9;pointer-events:none;background:var(--stone);color:var(--stone-ink);font-size:13px;line-height:1.4;padding:7px 10px;border-radius:8px;max-width:260px;display:none;white-space:pre-line}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--tip);color:var(--tip-ink);font-size:13px;line-height:1.4;padding:7px 10px;border-radius:8px;max-width:260px;display:none;white-space:pre-line}
 .empty{padding:60px 0;color:var(--ink2);text-align:center}
 @media print{.theme{display:none}}
 </style>
