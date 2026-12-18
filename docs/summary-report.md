@@ -50,8 +50,9 @@ which direction is better when it is the lower one.
 
 ## Keep it plain
 
-Two charts a section is enough: the one or two figures the section is about. Everything
-else goes in the table under them.
+A chart goes only where its shape says something the table cannot: an interval that
+overlaps another, how attempts split, a tool over its versions. Three numbers side by
+side are a table row, not a chart. A section with no such figure has no chart.
 
 ## Rules the template keeps
 
