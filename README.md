@@ -185,7 +185,10 @@ Every command explains itself with `--help`.
     share of counted attempts that stopped and asked (solving a trap
     without asking does not count); 100 × the mean over trap tasks, with a
     95% interval by the task score's bootstrap. Not measured for an arm not
-    told it may ask. Printed only when the run holds traps.
+    told it may ask. Printed only when the run holds traps. An `asked` is
+    not checked against the question the trap expects, so a tool that
+    always stops scores 100: the false-stop rate on ordinary tasks, printed
+    right after it, is its counterweight.
   - **delivery score** (`mihenk run`, its checklist tasks): the checklist
     figure *items delivered*, named: per task the mean share of items
     delivered, 100 × the mean over checklist tasks, with its 95% interval.

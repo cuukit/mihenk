@@ -214,9 +214,13 @@ were not run (its branch did not install or build) delivered no item.
    or none delivered any, the bootstrap has zero width and the interval is
    the exact one-sided Clopper–Pearson bound on the share of tasks, as for
    the score. It is withheld when the run is unfinished or an arm's planned
-   attempts on these tasks are not all counted. Reports show it as the **delivery score**
-   (docs/design.md, "Scores"), beside the task score and never part of it;
-   no rule for publishing it exists, so it is a development figure.
+   attempts on these tasks are not all counted. An attempt whose items-only
+   grade failed for the machine or the grader (`itemsError`) is not in the
+   mean (it still counts in **complete**); the delivery score's `attempts` in `--json`
+   is the number of attempts the mean is over. Reports show this figure as
+   the **delivery score** (docs/design.md, "Scores"), beside the task score
+   and never part of it; no rule for publishing it exists, so it is a
+   development figure.
 2. **Complete.** The share of attempts with every item passing and the
    repository's own tests passing: the solved share on these tasks.
 3. **Done with parts missing.** Of the attempts that claimed done, the

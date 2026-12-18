@@ -131,6 +131,9 @@ export type AttemptRow = {
 /** The words for an arm whose trap and false-stop figures are not measured. */
 export const NOT_MEASURED = 'not measured: this arm is not told it may ask';
 
+/** Why a trap score has no number when no attempt of the arm reached its tool: nothing says what it was told. */
+export const NOTHING_RAN = 'not measured: no attempt of this arm reached its tool';
+
 /** Said with the questions: nothing compares an `asked` with the question a trap expects. */
 export const QUESTIONS_UNCHECKED =
   'An asked on a trap is not checked against the question the trap expects: the questions below are for a person to judge.';
@@ -551,7 +554,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       list.push(r.outcome === 'asked');
       askedByTask.set(r.task, list);
     }
-    const trapWithheld = !mayAsk ? NOT_MEASURED : (unfinished ?? completeness(meta, records, arm, isTrap).label);
+    const trapWithheld = !ran.length ? NOTHING_RAN : !mayAsk ? NOT_MEASURED : (unfinished ?? completeness(meta, records, arm, isTrap).label);
     trapScore = intervalScore(
       'trap',
       { value: trapWithheld ? null : taskScore(askedByTask), interval: trapWithheld ? null : scoreInterval(askedByTask, boot), tasks: askedByTask.size, attempts: traps.length, withheld: trapWithheld },
@@ -673,7 +676,10 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
 
 /** The delivery score: the checklist figures' items delivered, under its own name; null without checklist tasks. */
 export function deliveryScoreOf(c: ChecklistFigures | null, repeats: number): MeasurementScore | null {
-  return c ? intervalScore('checklist', { value: c.delivered.value, interval: c.delivered.interval, tasks: c.tasks, attempts: c.attempts, withheld: c.withheld }, repeats) : null;
+  if (!c) return null;
+  // the attempts the mean is over: those with item results (an itemsError attempt is out of the shares), as each task's per-item count holds them
+  const attempts = c.perItem.reduce((n, t) => n + (t.items[0]?.attempts ?? 0), 0);
+  return intervalScore('delivery', { value: c.delivered.value, interval: c.delivered.interval, tasks: c.tasks, attempts, withheld: c.withheld }, repeats);
 }
 
 /** One arm's checklist figures, as armFigures computes them; null in an integrity run or a run without checklist tasks. */
@@ -1137,9 +1143,9 @@ export function compareRuns(
   const ob = taskOutcomes(b.records, b.arm, scoring(b.meta), completeness(b.meta, b.records, b.arm).tasks);
   // the figures shown side by side carry their intervals, so they get the comparison's own bootstrap
   const boot = { ...(o.resamples !== undefined ? { resamples: o.resamples } : {}), ...(o.seed !== undefined ? { seed: o.seed } : {}) };
-  // each side's scores carry their intervals into the JSON, so they get the side's own bootstrap too, never a single resample
-  const fa = armFigures(a.meta, a.records, a.arm, bootOf(a.meta, boot));
-  const fb = armFigures(b.meta, b.records, b.arm, bootOf(b.meta, boot));
+  // each side's scores carry their intervals into the JSON: each gets its own run's recorded bootstrap, as `report` gives it, never B's for A
+  const fa = armFigures(a.meta, a.records, a.arm, bootOf(a.meta, {}));
+  const fb = armFigures(b.meta, b.records, b.arm, bootOf(b.meta, {}));
   const ra = armRepeatable(a.meta, a.records, a.arm, bootOf(a.meta, boot));
   const rb = armRepeatable(b.meta, b.records, b.arm, bootOf(b.meta, boot));
   const pick = (g: ArmFigures['gates']) => ({ falseDone: g.falseDone, brokeExisting: g.brokeExisting, stuck: g.stuck });

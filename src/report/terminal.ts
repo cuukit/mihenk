@@ -55,7 +55,12 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
       L.push(`  ${p('brand', scoreText(ms))}  ${p('quiet', `${RANGE_WORDS.interval} · ${where}`)}`);
     }
     // each beside the task score under its own name; a run without traps or checklist tasks prints no line
-    for (const x of [f.trapScore, f.deliveryScore]) if (x) L.push(`  ${p(x.withheld ? 'warning' : 'brand', scoreText(x))}  ${p('quiet', repeatScoreNote(x))}`);
+    for (const x of [f.trapScore, f.deliveryScore]) {
+      if (!x) continue;
+      L.push(`  ${p(x.withheld ? 'warning' : 'brand', scoreText(x))}  ${p('quiet', repeatScoreNote(x))}`);
+      const fs = x.measurement === 'trap' ? falseStopBeside(f) : null;
+      if (fs) L.push(`  ${p('quiet', fs)}`);
+    }
     const os = f.otherSet;
     if (os) {
       const v = os.withheld ? `withheld (${os.withheld})` : `${os.value === null ? '—' : os.value.toFixed(1)}${os.interval ? ` [${os.interval.lo.toFixed(1)}, ${os.interval.hi.toFixed(1)}]` : ''}`;
@@ -129,6 +134,12 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   const det = Object.entries(f.details);
   if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;
+}
+
+/** The false-stop rate the run already computes, said right after the trap score as its counterweight; null when it is not measured. */
+export function falseStopBeside(f: ArmFigures): string | null {
+  const s = f.falseStop;
+  return s.measured ? `read with: false stops on ordinary tasks ${s.asked}/${s.attempts} (${pct(s.rate)})` : null;
 }
 
 const shareOf = (s: Share, what: string) => (s.of ? `${s.count} of ${s.of} ${what} (${pct(s.share)})` : 'none measured');
@@ -285,6 +296,24 @@ const VERDICT_ROLE: Record<Verdict, 'solved' | 'failed' | 'warning' | 'brand'> =
 };
 const VERDICT_SIGN: Record<Verdict, string> = { better: '✓', 'not worse': '✓', worse: '✗', inconclusive: '!' };
 
+/**
+ * The trap and delivery scores of both sides, side by side with no verdict
+ * and with what they are; nothing when neither side has one. The delivery
+ * score keeps the checklist figures' refusal: two sides that read different
+ * sets are not set side by side.
+ */
+export function besideScoreLines(p: Paint, c: Comparison): string[] {
+  const L: string[] = [];
+  const side = (x: MeasurementScore | null) => (x ? scoreValueText(x) : 'none in this run');
+  for (const k of ['trapScore', 'deliveryScore'] as const) {
+    const x = c.a[k] ?? c.b[k];
+    if (!x) continue;
+    if (k === 'deliveryScore' && c.checklist.refused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.checklist.refused}`)}`);
+    else L.push(`${SCORE_NAMES[x.measurement]}  A ${side(c.a[k])}  B ${side(c.b[k])}  ${p('quiet', `side by side, no verdict; ${x.publicNote}`)}`);
+  }
+  return L;
+}
+
 /** The comparison; with `width`, every line wrapped to that many columns. */
 export function renderComparison(p: Paint, c: Comparison, width?: number): string {
   const L: string[] = [];
@@ -295,17 +324,14 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
   const sc = (x: number | null) => (x === null ? '—' : x.toFixed(1));
   const label = (x: Comparison['a']) => `${x.label ? ` (${x.label})` : ''}${x.leak ? ' LEAK' : ''}`;
   L.push(`${SCORE_NAMES.task}  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
-  const side = (x: MeasurementScore | null) => (x ? scoreValueText(x) : 'none in this run');
-  for (const k of ['trapScore', 'deliveryScore'] as const) {
-    const x = c.a[k] ?? c.b[k];
-    if (x) L.push(`${SCORE_NAMES[x.measurement]}  A ${side(c.a[k])}  B ${side(c.b[k])}  ${p('quiet', 'side by side, no verdict')}`);
-  }
   if (c.a.leak || c.b.leak) L.push(p('failed', `✗ LEAK: the canary was found in run ${[c.a.leak ? c.a.run : '', c.b.leak ? c.b.run : ''].filter(Boolean).join(' and ')}; those attempts count as failures`));
   const pr = c.paired;
   const [first, ...more] = pairedLine(p, pr);
   L.push(pr.interval ? `B − A  ${first}` : first!);
   L.push(...more);
   if (c.missing.length) L.push(p('warning', `! ${c.missing.length} paired task(s) without a counted attempt on one side: ${c.missing.map((m) => (m.heldOut ? 'a held-out task' : m.task)).join(', ')}`));
+  // after the verdict, never read as part of it
+  L.push(...besideScoreLines(p, c));
   const g = (k: 'falseDone' | 'brokeExisting' | 'stuck', w: string) => {
     const a = c.gates.a[k];
     const b = c.gates.b[k];

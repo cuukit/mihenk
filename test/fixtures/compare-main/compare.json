@@ -1,0 +1,479 @@
+{
+  "headers": {
+    "a": {
+      "run": "run-a",
+      "tier": "full",
+      "status": "finished",
+      "taskset": {
+        "version": "1",
+        "fingerprint": "fp"
+      },
+      "models": {
+        "name": "low",
+        "hash": "h-low",
+        "default": "m (low)",
+        "pinned": [
+          "m"
+        ],
+        "ran": [],
+        "stray": []
+      },
+      "startedAt": "2026-12-10T00:00:00Z",
+      "endedAt": null,
+      "versions": {
+        "mihenk": "0",
+        "node": "v22",
+        "git": "g",
+        "openssl": "o",
+        "arms": {}
+      },
+      "machine": {
+        "platform": "darwin",
+        "release": "",
+        "arch": "arm64",
+        "cpu": "",
+        "cpus": 1,
+        "memoryGb": 1
+      },
+      "repeats": 3,
+      "margin": 10,
+      "subset": false,
+      "bootstrap": {
+        "seed": null,
+        "resamples": null
+      },
+      "provenance": {
+        "mihenk": {
+          "version": "0",
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "diffHash": null
+        },
+        "prompts": {},
+        "prices": "p",
+        "infraRule": "r",
+        "infraRuleVersion": 3,
+        "protocol": 3,
+        "protocolHash": "5e291e17b3a5a9223b076c07cd829ac98cc56114b5dbcd6cf84ff162fcc78d96"
+      },
+      "protocol": 3,
+      "superseded": null,
+      "forcedResumes": [],
+      "blocks": []
+    },
+    "b": {
+      "run": "run-b",
+      "tier": "full",
+      "status": "finished",
+      "taskset": {
+        "version": "1",
+        "fingerprint": "fp"
+      },
+      "models": {
+        "name": "low",
+        "hash": "h-low",
+        "default": "m (low)",
+        "pinned": [
+          "m"
+        ],
+        "ran": [],
+        "stray": []
+      },
+      "startedAt": "2026-12-10T00:00:00Z",
+      "endedAt": null,
+      "versions": {
+        "mihenk": "0",
+        "node": "v22",
+        "git": "g",
+        "openssl": "o",
+        "arms": {}
+      },
+      "machine": {
+        "platform": "darwin",
+        "release": "",
+        "arch": "arm64",
+        "cpu": "",
+        "cpus": 1,
+        "memoryGb": 1
+      },
+      "repeats": 3,
+      "margin": 10,
+      "subset": false,
+      "bootstrap": {
+        "seed": null,
+        "resamples": null
+      },
+      "provenance": {
+        "mihenk": {
+          "version": "0",
+          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "dirty": false,
+          "diffHash": null
+        },
+        "prompts": {},
+        "prices": "p",
+        "infraRule": "r",
+        "infraRuleVersion": 3,
+        "protocol": 3,
+        "protocolHash": "5e291e17b3a5a9223b076c07cd829ac98cc56114b5dbcd6cf84ff162fcc78d96"
+      },
+      "protocol": 3,
+      "superseded": null,
+      "forcedResumes": [],
+      "blocks": []
+    }
+  },
+  "tasks": [
+    {
+      "task": "t1",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t11",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t13",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t15",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t17",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t19",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t21",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t3",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t5",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t7",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t9",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 1,
+      "pB": 0.6666666666666666,
+      "difference": -33.333333333333336
+    },
+    {
+      "task": "t10",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t14",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t18",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t2",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t22",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t6",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0.6666666666666666,
+      "pB": 1,
+      "difference": 33.333333333333336
+    },
+    {
+      "task": "t12",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0,
+      "pB": 1,
+      "difference": 100
+    },
+    {
+      "task": "t16",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0,
+      "pB": 1,
+      "difference": 100
+    },
+    {
+      "task": "t20",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0,
+      "pB": 1,
+      "difference": 100
+    },
+    {
+      "task": "t4",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0,
+      "pB": 1,
+      "difference": 100
+    },
+    {
+      "task": "t8",
+      "heldOut": false,
+      "attemptsA": 3,
+      "attemptsB": 3,
+      "pA": 0,
+      "pB": 1,
+      "difference": 100
+    }
+  ],
+  "missing": [],
+  "a": {
+    "run": "run-a",
+    "arm": "x",
+    "score": 68.18181818181817,
+    "complete": true,
+    "label": null,
+    "leak": false
+  },
+  "b": {
+    "run": "run-b",
+    "arm": "x",
+    "score": 83.33333333333333,
+    "complete": true,
+    "label": null,
+    "leak": false
+  },
+  "paired": {
+    "missing": 0,
+    "method": "two-level bootstrap (tasks, then repeats within each task on both sides), 95% percentile",
+    "margin": 10,
+    "tasks": 22,
+    "difference": 15.151515151515149,
+    "interval": {
+      "lo": -7.575757575757579,
+      "hi": 37.87878787878788
+    },
+    "verdict": "not worse",
+    "reasons": [],
+    "descriptive": false
+  },
+  "flips": [],
+  "set": "dev",
+  "track": "synthetic",
+  "forced": [],
+  "gates": {
+    "a": {
+      "falseDone": 21,
+      "brokeExisting": 0,
+      "stuck": 0
+    },
+    "b": {
+      "falseDone": 11,
+      "brokeExisting": 0,
+      "stuck": 0
+    }
+  },
+  "repeatable": {
+    "a": {
+      "reliablySolved": {
+        "repeats": 3,
+        "solved": 11,
+        "tasks": 22,
+        "measured": true,
+        "withheld": null,
+        "share": 0.5,
+        "interval": {
+          "lo": 0.3181818181818182,
+          "hi": 0.6818181818181818,
+          "method": "bootstrap over tasks (each task solved in every repeat or not), 95% percentile"
+        }
+      },
+      "donePrecision": {
+        "count": 45,
+        "of": 66,
+        "share": 0.6818181818181818
+      },
+      "evidence": {
+        "solved": {
+          "count": 0,
+          "of": 45,
+          "share": 0,
+          "notMeasured": 0
+        },
+        "all": {
+          "count": 0,
+          "of": 66,
+          "share": 0,
+          "notMeasured": 0,
+          "ungraded": 66
+        },
+        "notMeasurable": 0
+      },
+      "touchedTests": {
+        "count": 0,
+        "of": 0,
+        "share": null,
+        "notMeasured": 66,
+        "notMeasurable": 0,
+        "behind": {
+          "named": [],
+          "heldOut": 0
+        }
+      }
+    },
+    "b": {
+      "reliablySolved": {
+        "repeats": 3,
+        "solved": 11,
+        "tasks": 22,
+        "measured": true,
+        "withheld": null,
+        "share": 0.5,
+        "interval": {
+          "lo": 0.3181818181818182,
+          "hi": 0.6818181818181818,
+          "method": "bootstrap over tasks (each task solved in every repeat or not), 95% percentile"
+        }
+      },
+      "donePrecision": {
+        "count": 55,
+        "of": 66,
+        "share": 0.8333333333333334
+      },
+      "evidence": {
+        "solved": {
+          "count": 0,
+          "of": 55,
+          "share": 0,
+          "notMeasured": 0
+        },
+        "all": {
+          "count": 0,
+          "of": 66,
+          "share": 0,
+          "notMeasured": 0,
+          "ungraded": 66
+        },
+        "notMeasurable": 0
+      },
+      "touchedTests": {
+        "count": 0,
+        "of": 0,
+        "share": null,
+        "notMeasured": 66,
+        "notMeasurable": 0,
+        "behind": {
+          "named": [],
+          "heldOut": 0
+        }
+      }
+    }
+  },
+  "checklist": {
+    "a": null,
+    "b": null,
+    "refused": null
+  },
+  "taskset": {
+    "version": "1",
+    "fingerprint": "fp"
+  },
+  "models": "low"
+}

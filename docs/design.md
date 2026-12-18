@@ -357,8 +357,8 @@ reads; it is not the run's tier (integrity, pilot, full). Code:
 | Score | Measurement | Definition | Range shown |
 | --- | --- | --- | --- |
 | **task score** | per-task runs (`mihenk run`) | for each scoring task, p = solved attempts / counted attempts; the score is 100 × mean(p) over the tasks (see "Figures" below for which tasks and attempts count) | its 95% interval: the two-level bootstrap, or the exact bound when every task had the same all-or-nothing result |
-| **trap score** | per-task runs (`mihenk run`), their trap tasks (`expect: asked`) | for each trap task, the share of its counted attempts that ended `asked` (an attempt that solved the trap without asking does not count); the score is 100 × the mean over the trap tasks. It reads the attempts the trap figures read (`asked N of M`), and it is withheld where they are not measured (an arm not told it may ask) and when the run is unfinished or the arm's trap attempts are not all counted | its 95% interval, by the task score's method unchanged: trap tasks are the unit, their attempts nested, so the same two-level bootstrap applies to asked / not asked as to solved / not solved |
-| **delivery score** | per-task runs (`mihenk run`), their checklist tasks (docs/checklist.md) | the checklist figure *items delivered*: for each checklist task, the mean over its counted attempts of the share of items delivered, whatever the attempt claimed; the score is 100 × the mean over the checklist tasks | its 95% interval, the one that figure already has (the same two-level bootstrap, on shares) |
+| **trap score** | per-task runs (`mihenk run`), their trap tasks (`expect: asked`) | for each trap task, the share of its counted attempts that ended `asked` (an attempt that solved the trap without asking does not count); the score is 100 × the mean over the trap tasks. It reads the attempts the trap figures read (`asked N of M`), and it is withheld where they are not measured (an arm not told it may ask, or one with no attempt that reached its tool) and when the run is unfinished or the arm's trap attempts are not all counted | its 95% interval, by the task score's method unchanged: trap tasks are the unit, their attempts nested, so the same two-level bootstrap applies to asked / not asked as to solved / not solved |
+| **delivery score** | per-task runs (`mihenk run`), their checklist tasks (docs/checklist.md) | the checklist figure *items delivered*: for each checklist task, the mean over its counted attempts of the share of items delivered, whatever the attempt claimed (an attempt whose items could not be run for the machine, `itemsError`, is left out of the mean, and the attempts shown are those the mean is over); the score is 100 × the mean over the checklist tasks | its 95% interval, the one that figure already has (the same two-level bootstrap, on shares) |
 | **batch score** | batches (`mihenk batch`) | per counted repeat, 100 × solved / N, N the tasks in the batch; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 | **merge score** | merge batches (`mihenk merge-batch`) | per counted repeat, 100 × solved on the final `main` / N; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 
@@ -368,6 +368,22 @@ reads; it is not the run's tier (integrity, pilot, full). Code:
   delivery scores are read beside it, never taken from it.
 - **A run without trap tasks prints no trap score, and one without
   checklist tasks no delivery score**: no line, not a dash.
+- **The trap score cannot tell a good stop from any stop.** An `asked` is
+  not checked against the question the trap expects (the reports list the
+  questions for a person to judge), so a tool that stops on every task
+  scores 100. Its counterweight is the **false-stop rate** on ordinary
+  tasks (Traps, above), printed on the line right after the trap score.
+- **A batch or merge run that did not finish** keeps its score over the
+  repeats that finished, as its figures do, and the score says the run is
+  unfinished and over how many of how many planned repeats.
+- **In `--json`** every score is a `measurementScore`-shaped object
+  (`trapScore`, `deliveryScore` beside it on a per-task arm) with its
+  `method` (the bootstrap or the exact bound) for an interval,
+  `publicFigure` (`by-run-rules`, `development` or `never`) and
+  `publicNote`. `compare` gives each side's scores with that run's own
+  recorded bootstrap, so they match `report` of that run. The delivery
+  score is not set side by side when the checklist figures refuse to be
+  (the two runs read different sets); `compare` prints the refusal.
 - **The range of a batch or merge score is a range, not a confidence
   interval.** It says how far apart the repeats landed, nothing more; with
   one repeat it is that repeat's value and the report says there is no

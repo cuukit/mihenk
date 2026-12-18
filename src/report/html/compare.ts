@@ -2,13 +2,13 @@ import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { SET_WORDS, type Comparison } from '../../figures/index.js';
 import { diffDomain, intervalStrip, axisRow } from './charts.js';
 import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
-import { html } from './html.js';
+import { html, type Raw } from './html.js';
 import { page } from './page.js';
 import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
 import { checklistLines, repeatableLines } from '../terminal.js';
 import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
-import { SCORE_TITLES, scoreValueText } from '../../figures/scores.js';
+import { SCORE_NAMES, SCORE_TITLES, scoreValueText, type MeasurementScore } from '../../figures/scores.js';
 
 const share = (p: number) => `${Math.round(100 * p)}%`;
 
@@ -50,6 +50,18 @@ function checklistSection(c: Comparison) {
 }
 
 /** The comparison page, from the object `compare --json` prints. */
+/** The trap and delivery scores of both sides, in a block of their own below the verdict; the delivery score keeps the checklist figures' refusal. */
+function besideScores(c: Comparison): Raw | '' {
+  const rows = (['trapScore', 'deliveryScore'] as const).flatMap((k) => {
+    const x = c.a[k] ?? c.b[k];
+    if (!x) return [];
+    const v = (y: MeasurementScore | null) => (y ? scoreValueText(y) : 'none in this run');
+    if (k === 'deliveryScore' && c.checklist.refused) return [html`<p class="flag" data-flag="delivery-sets" data-figure="${x.measurement}-score">${badge('warn', '!', SCORE_NAMES[x.measurement])}: ${c.checklist.refused}.</p>`];
+    return [html`<p class="facts" data-figure="${x.measurement}-score">${SCORE_TITLES[x.measurement]}s: A ${v(c.a[k])}, B ${v(c.b[k])}. ${capital(x.publicNote)}.</p>`];
+  });
+  return rows.length ? html`<div data-figure="beside-scores"><p class="label">Beside the task score, side by side, no verdict</p>${rows}</div>` : '';
+}
+
 export function renderComparisonHtml(c: Comparison): string {
   const p = c.paired;
   const dd = diffDomain(p.interval ? [p.interval.lo, p.interval.hi] : [], p.margin);
@@ -86,15 +98,11 @@ ${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad',
     signed: true,
   })}</div>
 <p class="facts">Margin δ ${p.margin} points, declared with run B before it ran. ${SCORE_TITLES.task}s: A ${score(c.a.score)}${sideFlags(c.a)}, B ${score(c.b.score)}${sideFlags(c.b)}. Interval: ${p.method}.</p>
-${(['trapScore', 'deliveryScore'] as const).map((k) => {
-  const x = c.a[k] ?? c.b[k];
-  const v = (y: typeof x) => (y ? scoreValueText(y) : 'none in this run');
-  return x ? html`<p class="facts" data-figure="${x.measurement}-score">${SCORE_TITLES[x.measurement]}s, side by side, no verdict: A ${v(c.a[k])}, B ${v(c.b[k])}.</p>` : '';
-})}
 <p>${verdictBadge(p.verdict)}${reasonsOf(p)}</p>
 ${c.missing.length ? html`<p class="flag" data-flag="missing-tasks">${badge('warn', '!', 'incomplete')}: ${c.missing.length} task(s) both runs planned have no counted attempt on one side: ${c.missing.map((m, i) => html`${i ? ', ' : ''}${m.heldOut ? 'a held-out task' : html`<span class="id">${m.task}</span>`}`)}.</p>` : ''}
 <p class="facts">“Not worse” needs the whole interval above −δ, “better” above 0, “worse” below 0; anything else is inconclusive, never “no difference”. No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or when either run is unfinished, a subset or incomplete.</p>
 </div>
+${besideScores(c)}
 </section>
 <section id="gates"><h2>Gates</h2>
 <div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col">Change</th></tr></thead><tbody>${gate('falseDone', 'false done')}${gate('brokeExisting', 'broke existing')}${gate('stuck', 'stuck')}</tbody></table></div>

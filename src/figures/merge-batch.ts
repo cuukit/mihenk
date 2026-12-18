@@ -144,7 +144,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       repeats: scored.length,
       n: meta.mergeBatch!.tasks.length,
       figures,
-      measurementScore: repeatScore('merge', scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length),
+      measurementScore: repeatScore('merge', scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length, { status: meta.status, planned: meta.options.repeats }),
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
       integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),

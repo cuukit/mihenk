@@ -163,7 +163,7 @@ export function batchFigures(meta: RunMeta, records: BatchRecord[], o: { seed?: 
       repeats: scored.length,
       n: meta.batch!.tasks.length,
       figures,
-      measurementScore: repeatScore('batch', scored.map((r) => r.solved), meta.batch!.tasks.length),
+      measurementScore: repeatScore('batch', scored.map((r) => r.solved), meta.batch!.tasks.length, { status: meta.status, planned: meta.options.repeats }),
       endedBy: mine.map((r) => r.endedBy),
       parallelismNote: mine[0]?.parallelismNote ?? '',
       ...(concurrency !== undefined ? { concurrency } : {}),

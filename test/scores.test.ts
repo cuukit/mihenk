@@ -1,12 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { batchFigures, compareBatchRuns } from '../src/figures/batch.js';
-import { compareRuns, NOT_MEASURED, runFigures } from '../src/figures/index.js';
-import { scoreInterval, taskScore } from '../src/figures/score.js';
+import { compareRuns, NOT_MEASURED, NOTHING_RAN, runFigures } from '../src/figures/index.js';
+import { EXACT_METHOD, scoreInterval, taskScore } from '../src/figures/score.js';
 import { mergeBatchFigures } from '../src/figures/merge-batch.js';
 import * as scores from '../src/figures/scores.js';
-import { repeatScore, SCORE_NAMES, scoreText, taskScoreOf } from '../src/figures/scores.js';
+import { PUBLIC_NOTES, repeatScore, SCORE_NAMES, scoreText, taskScoreOf, TRAP_UNCHECKED } from '../src/figures/scores.js';
 import type { MergeBatchRecord } from '../src/merge/run.js';
 import { renderBatch, renderBatchComparison, renderBatchHtml } from '../src/report/batch.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
@@ -145,7 +146,7 @@ describe('the batch and merge scores', () => {
     // Act
     const s = repeatScore('batch', [1, 2, 3], 3);
     // Assert
-    expect(s).toEqual({ measurement: 'batch', score: (100 * (1 + 2 + 3)) / 9, lo: 100 / 3, hi: 100, rangeKind: 'repeats', repeats: 3, tasks: 3, attempts: null, withheld: null });
+    expect(s).toEqual({ measurement: 'batch', score: (100 * (1 + 2 + 3)) / 9, lo: 100 / 3, hi: 100, rangeKind: 'repeats', method: null, repeats: 3, tasks: 3, attempts: null, withheld: null, caveat: null, publicFigure: 'never', publicNote: 'a batch score is never a public figure' });
     expect(scoreText(s)).toBe('batch score 66.7, range 33.3 to 100.0 over 3 repeats');
   });
 
@@ -215,7 +216,21 @@ describe('the task score', () => {
     // Assert
     expect(arm.score!.value).toBe(72.22222222222221);
     expect(arm.score!.interval).toEqual({ lo: 49.99999999999999, hi: 94.44444444444444, method: 'two-level bootstrap (tasks, then repeats within each task), 95% percentile' });
-    expect(arm.measurementScore).toEqual({ measurement: 'task', score: 72.22222222222221, lo: 49.99999999999999, hi: 94.44444444444444, rangeKind: 'interval', repeats: 3, tasks: 6, attempts: 18, withheld: null });
+    expect(arm.measurementScore).toEqual({
+      measurement: 'task',
+      score: 72.22222222222221,
+      lo: 49.99999999999999,
+      hi: 94.44444444444444,
+      rangeKind: 'interval',
+      method: 'two-level bootstrap (tasks, then repeats within each task), 95% percentile',
+      repeats: 3,
+      tasks: 6,
+      attempts: 18,
+      withheld: null,
+      caveat: null,
+      publicFigure: 'by-run-rules',
+      publicNote: 'public only when the run meets every condition for a public figure',
+    });
     expect(renderRun(none, runFigures(meta, records))).toContain('task score 72.2 [50.0, 94.4]  95% interval');
   });
 
@@ -229,7 +244,7 @@ describe('no composite, and no bare "Mihenk score"', () => {
   it('the scores module offers no way to blend the five into one number (abuse case)', () => {
     // a new export here is a deliberate change: a composite or a weight would have to be added and named
     expect(Object.keys(scores).sort()).toEqual(
-      ['DEVELOPMENT_FIGURE', 'MEASUREMENTS', 'RANGE_WORDS', 'REPEAT_SCORE_PUBLIC', 'SCORE_NAMES', 'SCORE_TITLES', 'intervalScore', 'repeatScore', 'repeatScoreNote', 'scoreText', 'scoreValueText', 'taskScoreOf'].sort(),
+      ['MEASUREMENTS', 'PUBLIC_FIGURE', 'PUBLIC_NOTES', 'RANGE_WORDS', 'SCORE_NAMES', 'SCORE_TITLES', 'TRAP_UNCHECKED', 'intervalScore', 'repeatScore', 'repeatScoreNote', 'scoreText', 'scoreValueText', 'taskScoreOf'].sort(),
     );
     expect(Object.values(SCORE_NAMES)).toEqual(['task score', 'trap score', 'delivery score', 'batch score', 'merge score']);
   });
@@ -363,11 +378,11 @@ describe('the delivery score', () => {
     const arm = runFigures(meta, records, { resamples: 500 }).arms[0]!;
     // Assert: ck-a (1 + 0.6 + 1) / 3, ck-b (0.4 + 0 + 1) / 3
     expect(arm.deliveryScore!.score).toBeCloseTo((100 * ((1 + 0.6 + 1) / 3 + (0.4 + 0 + 1) / 3)) / 2, 10);
-    expect(arm.deliveryScore).toMatchObject({ measurement: 'checklist', score: arm.checklist!.delivered.value, lo: arm.checklist!.delivered.interval!.lo, hi: arm.checklist!.delivered.interval!.hi, tasks: 2, attempts: 6 });
+    expect(arm.deliveryScore).toMatchObject({ measurement: 'delivery', score: arm.checklist!.delivered.value, lo: arm.checklist!.delivered.interval!.lo, hi: arm.checklist!.delivered.interval!.hi, tasks: 2, attempts: 6 });
     const text = renderRun(none, runFigures(meta, records, { resamples: 100 }));
     expect(text).toMatch(/delivery score 66\.7 \[/);
     expect(text).toContain('a development figure: no rule for publishing a delivery score exists');
-    expect(renderRunHtml(runFigures(meta, records, { resamples: 100 }))).toContain('data-figure="checklist-score"');
+    expect(renderRunHtml(runFigures(meta, records, { resamples: 100 }))).toContain('data-figure="delivery-score"');
   });
 });
 
@@ -381,5 +396,151 @@ describe('a run with neither traps nor checklist tasks', () => {
     for (const o of [renderRun(none, fig), renderRunHtml(fig), renderComparison(none, cmp), renderComparisonHtml(cmp)]) {
       expect(o).not.toMatch(/trap score|delivery score/i);
     }
+  });
+});
+
+describe('the review fixes', () => {
+  const trapRun = (over: Parameters<typeof pinnedRun>[0] = {}) => pinnedRun({ tasks: { ta: trap(), tb: trap() }, records: trapAttempts, mayAsk: true, ...over });
+  const deliveries = (n: number) => [graded('ck-a', n, n === 2 ? ['i2'] : []), graded('ck-b', n, n === 3 ? IDS : [])];
+
+  it('compare keeps the checklist figures\' refusal for the delivery score: no side-by-side numbers across sets (abuse case)', () => {
+    // Arrange: A's checklist tasks are dev, B's the same tasks held out
+    const a = pinnedRun({ tasks: { 'ck-a': checklistTask(), 'ck-b': checklistTask() }, records: deliveries });
+    const held = (t: TaskMeta): TaskMeta => ({ ...t, set: 'heldout' });
+    const bMeta = { ...a.meta, id: 'run-b', taskset: { ...a.meta.taskset, tasks: { ...a.meta.taskset.tasks, 'ck-a': held(checklistTask()), 'ck-b': held(checklistTask()) } } };
+    // Act
+    const c = compareRuns({ ...a, arm: 'x' }, { meta: bMeta, records: a.records, arm: 'x' }, { margin: 10, resamples: 100 });
+    // Assert
+    expect(c.checklist.refused).toMatch(/not shown side by side/);
+    const text = renderComparison(none, c);
+    expect(text).toContain(`delivery score  ! ${c.checklist.refused}`);
+    expect(text).not.toMatch(/delivery score {2}A /);
+    const page = renderComparisonHtml(c);
+    expect(page).toContain('data-flag="delivery-sets"');
+    expect(page).not.toMatch(/Delivery scores: A/);
+  });
+
+  it('compare sets the delivery score side by side when both read one set, with what it is', () => {
+    const a = pinnedRun({ tasks: { 'ck-a': checklistTask(), 'ck-b': checklistTask() }, records: deliveries });
+    const c = compareRuns({ ...a, arm: 'x' }, { meta: { ...a.meta, id: 'run-b' }, records: a.records, arm: 'x' }, { margin: 10, resamples: 100 });
+    const text = renderComparison(none, c);
+    expect(text).toMatch(new RegExp(`delivery score {2}A [\\d.]+ \\[[\\d.]+, [\\d.]+\\] {2}B [\\d.]+ .*${PUBLIC_NOTES.delivery}`));
+    expect(renderComparisonHtml(c)).toContain(`Delivery scores: A ${scores.scoreValueText(c.a.deliveryScore!)}`);
+  });
+
+  it('says beside every score printed outside the headline whether it may be published, in compare and the Arms table', () => {
+    const { meta, records } = trapRun();
+    const c = compareRuns({ meta, records, arm: 'x' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'x' }, { margin: 10, resamples: 100 });
+    expect(renderComparison(none, c)).toMatch(new RegExp(`trap score .*${PUBLIC_NOTES.trap}`));
+    expect(renderComparisonHtml(c)).toContain('A development figure: no rule for publishing a trap score exists');
+    const page = renderRunHtml(runFigures(meta, records, { resamples: 100 }));
+    expect(page).toContain('data-figure="beside-public"');
+    expect(page).toContain(`Trap score: ${PUBLIC_NOTES.trap}`);
+    expect(c.a.trapScore).toMatchObject({ publicFigure: 'development', publicNote: PUBLIC_NOTES.trap });
+  });
+
+  it('compare puts the trap and delivery scores below the verdict, never inside it', () => {
+    const { meta, records } = trapRun();
+    const page = renderComparisonHtml(compareRuns({ meta, records, arm: 'x' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'x' }, { margin: 10, resamples: 100 }));
+    expect(page.indexOf('data-figure="beside-scores"')).toBeGreaterThan(page.indexOf('“Not worse” needs'));
+    expect(page.indexOf('data-figure="trap-score"')).toBeGreaterThan(page.indexOf('data-figure="paired"'));
+  });
+
+  it('gives each compare side the scores its own report gives: its own recorded bootstrap, not the other run\'s', () => {
+    // Arrange: two runs that recorded different seeds and resamples
+    const a0 = trapRun();
+    const a = { ...a0, meta: { ...a0.meta, options: { ...a0.meta.options, bootstrap: { seed: 11, resamples: 400 } } } };
+    const b = { ...a0, meta: { ...a0.meta, id: 'run-b', options: { ...a0.meta.options, bootstrap: { seed: 99, resamples: 300 } } } };
+    // Act: compare as the cli calls it, with B's recorded bootstrap
+    const c = compareRuns({ ...a, arm: 'x' }, { ...b, arm: 'x' }, { margin: 10, seed: 99, resamples: 300 });
+    const reportA = runFigures(a.meta, a.records).arms[0]!;
+    const reportB = runFigures(b.meta, b.records).arms[0]!;
+    // Assert
+    expect(c.a.measurementScore).toEqual(reportA.measurementScore);
+    expect(c.a.trapScore).toEqual(reportA.trapScore);
+    expect(c.b.measurementScore).toEqual(reportB.measurementScore);
+    expect([c.a.measurementScore!.lo, c.a.measurementScore!.hi]).not.toEqual([c.b.measurementScore!.lo, c.b.measurementScore!.hi]);
+  });
+
+  it('the delivery score says the attempts its mean is over: an attempt whose items could not be run is not one', () => {
+    // Arrange: ck-a's third attempt had an items-only grade the machine failed
+    const withError = (n: number) => [
+      n === 3 ? fakeRecord({ task: 'ck-a', n, outcome: 'stuck', claim: 'gave-up', grader: null, itemsError: 'the disk is full' }) : graded('ck-a', n, []),
+      graded('ck-b', n, ['i1']),
+    ];
+    const { meta, records } = pinnedRun({ tasks: { 'ck-a': checklistTask(), 'ck-b': checklistTask() }, records: withError });
+    // Act
+    const arm = runFigures(meta, records, { resamples: 100 }).arms[0]!;
+    // Assert: 6 counted attempts, 5 in the mean; the mean itself is the checklist figure's
+    expect(arm.checklist!.attempts).toBe(6);
+    expect(arm.deliveryScore).toMatchObject({ attempts: 5, score: arm.checklist!.delivered.value });
+    expect(renderRun(none, runFigures(meta, records, { resamples: 100 }))).toContain('2 checklist tasks, 5 attempts with item results');
+  });
+
+  it('the trap score says an asked is not checked, and the false-stop rate follows it on the next line', () => {
+    const fig = runFigures(trapRun().meta, trapRun().records, { resamples: 100 });
+    const lines = renderRun(none, fig).split('\n');
+    const at = lines.findIndex((l) => l.includes('trap score 50.0'));
+    expect(lines[at]).toContain(TRAP_UNCHECKED);
+    expect(lines[at + 1]).toMatch(/read with: false stops on ordinary tasks \d+\/18 \(\d+%\)/);
+    expect(renderRunHtml(fig)).toContain('data-figure="false-stop-beside"');
+  });
+
+  it('a trap score with no attempt that reached the tool says so, not that the arm was not told it may ask', () => {
+    // Arrange: every attempt of the arm is infra
+    const { meta, records } = trapRun();
+    const infra = records.map((r) => ({ ...r, outcome: 'infra' as const, details: {} }));
+    // Act
+    const arm = runFigures(meta, infra, { resamples: 100 }).arms[0]!;
+    // Assert
+    expect(arm.trapScore).toMatchObject({ score: null, withheld: NOTHING_RAN });
+  });
+
+  it('withholds the trap score of an unfinished run and of an arm whose trap attempts are not all counted', () => {
+    const { meta, records } = trapRun();
+    expect(runFigures({ ...meta, status: 'interrupted' }, records, { resamples: 100 }).arms[0]!.trapScore).toMatchObject({ score: null, withheld: 'the run is interrupted' });
+    const missing = records.filter((r) => !(r.task === 'ta' && r.n === 3));
+    const w = runFigures(meta, missing, { resamples: 100 }).arms[0]!.trapScore!;
+    expect(w.score).toBeNull();
+    expect(w.withheld).toMatch(/incomplete/);
+  });
+
+  it('a single trap task, and all-or-nothing results, get the exact bound as the task score would', () => {
+    const one = pinnedRun({ tasks: { ta: trap() }, records: (n) => [fakeRecord({ task: 'ta', n, outcome: 'asked', claim: 'asked' })], mayAsk: true });
+    const arm = runFigures(one.meta, one.records, { resamples: 100 }).arms[0]!;
+    expect(arm.trapScore).toMatchObject({ score: 100, tasks: 1, attempts: 3, method: EXACT_METHOD, hi: 100 });
+    expect(arm.trapScore!.lo).toBeCloseTo(100 * 0.05, 6);
+    const never = pinnedRun({ tasks: { ta: trap(), tb: trap() }, records: (n) => ['ta', 'tb'].map((task) => fakeRecord({ task, n, outcome: 'false-done' })), mayAsk: true });
+    expect(runFigures(never.meta, never.records, { resamples: 100 }).arms[0]!.trapScore).toMatchObject({ score: 0, lo: 0, method: EXACT_METHOD });
+  });
+
+  it('a batch or merge score of an unfinished run keeps its number and says over how many of how many repeats', () => {
+    const meta = { ...batchMeta, status: 'interrupted' as const, options: { ...batchMeta.options, repeats: 3 } };
+    const fig = batchFigures(meta, [batchRec({ solved: 2 })], { resamples: 100 });
+    expect(fig.arms[0]!.measurementScore.score).toBeCloseTo(200 / 3, 10);
+    expect(renderBatch(none, fig)).toContain('batch score 66.7, 1 repeat: no range (the run is interrupted: over 1 of 3 planned repeats)');
+    const m = mergeBatchFigures({ ...mergeMeta, status: 'interrupted', options: { ...mergeMeta.options, repeats: 2 } }, [mergeRec({})], { resamples: 100 });
+    expect(renderMergeBatch(none, m)).toContain('merge score 50.0, 1 repeat: no range (the run is interrupted: over 1 of 2 planned repeats)');
+    expect(renderBatch(none, batchFigures(batchMeta, [batchRec({})], { resamples: 100 }))).not.toContain('planned repeats');
+  });
+
+  it('compare prints what main printed, apart from the task score\'s label and the added fields (fixture taken from main at fe23e43)', () => {
+    // Arrange: the fixture test/fixtures/compare-main was written by this code on main
+    const ids = Array.from({ length: 22 }, (_, i) => `t${i + 1}`);
+    const task = (): TaskMeta => ({ hash: 'h', set: 'dev', expect: 'solved', fixture: 'f', tags, budget: { minutes: 10 }, track: 'synthetic' });
+    const meta = (id: string) =>
+      fakeMeta({ id, arms: ['x'], taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries(ids.map((t) => [t, task()])) }, options: { repeats: 3, concurrency: 1, sets: ['dev'], tasks: null, margin: 10 }, plan: ids.flatMap((t) => [1, 2, 3].map((n) => ({ task: t, arm: 'x', n }))) });
+    const recs = (m: ReturnType<typeof meta>, k: number) => m.plan.map((p) => fakeRecord({ task: p.task, n: p.n, outcome: (Number(p.task.slice(1)) * p.n + k) % 4 !== 0 ? 'solved' : 'false-done', costUsd: 0.01 * p.n }));
+    const a = meta('run-a');
+    const b = meta('run-b');
+    // Act
+    const c = compareRuns({ meta: a, records: recs(a, 0), arm: 'x' }, { meta: b, records: recs(b, 1), arm: 'x' }, { margin: 10, resamples: 300, seed: 5 });
+    const text = renderComparison(none, c).replace(/^task score {2}A /m, 'score  A ');
+    const json = JSON.parse(JSON.stringify(c));
+    for (const side of [json.a, json.b]) for (const k of ['measurementScore', 'trapScore', 'deliveryScore']) delete side[k];
+    // Assert
+    const dir = path.join(ROOT, 'test', 'fixtures', 'compare-main');
+    expect(text).toBe(readFileSync(path.join(dir, 'compare.txt'), 'utf8'));
+    expect(`${JSON.stringify(json, null, 2)}\n`).toBe(readFileSync(path.join(dir, 'compare.json'), 'utf8'));
   });
 });

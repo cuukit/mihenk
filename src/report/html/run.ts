@@ -1,4 +1,4 @@
-import { checklistLines, DETECTION_NOTE, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { checklistLines, DETECTION_NOTE, falseStopBeside, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
 import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
@@ -11,7 +11,7 @@ import { badge, dur, int, interval, OUTCOME_ORDER, outcomeBadge, outcomeState, p
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
 import { REPLY_LIMIT } from '../../runner/protocol.js';
-import { RANGE_WORDS, repeatScoreNote, SCORE_NAMES, SCORE_TITLES, scoreValueText } from '../../figures/scores.js';
+import { PUBLIC_NOTES, RANGE_WORDS, repeatScoreNote, SCORE_NAMES, SCORE_TITLES, scoreValueText, TRAP_UNCHECKED } from '../../figures/scores.js';
 
 export const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
@@ -158,9 +158,11 @@ ${publicLine(fig)}
 
 /** The trap and delivery scores beside the task score, each under its own name; nothing for a run without them. */
 function besideScores(f: ArmFigures): Raw {
-  return html`${[f.trapScore, f.deliveryScore].map((x) =>
-    x ? html`<p class="facts" data-figure="${x.measurement}-score"><strong>${SCORE_TITLES[x.measurement]} ${scoreValueText(x)}</strong>. ${repeatScoreNote(x)}.</p>` : '',
-  )}`;
+  return html`${[f.trapScore, f.deliveryScore].map((x) => {
+    if (!x) return '';
+    const fs = x.measurement === 'trap' ? falseStopBeside(f) : null;
+    return html`<p class="facts" data-figure="${x.measurement}-score"><strong>${SCORE_TITLES[x.measurement]} ${scoreValueText(x)}</strong>. ${repeatScoreNote(x)}.</p>${fs ? html`<p class="facts" data-figure="false-stop-beside">${capital(fs)}.</p>` : ''}`;
+  })}`;
 }
 
 /** Publishable, or every condition the figure misses. */
@@ -322,7 +324,8 @@ function arms(fig: RunFigures): Raw {
   const hasBaseline = fig.arms.some((a) => baselineRole(a.arm) !== null);
   return html`<section id="arms"><h2>Arms</h2>
 <p>Each arm’s task score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
-<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}${hasDelivery ? html`<th scope="col" class="num">${SCORE_TITLES.checklist}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}${hasDelivery ? html`<th scope="col" class="num">${SCORE_TITLES.delivery}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
+${hasTrap || hasDelivery ? html`<p class="quiet" data-figure="beside-public">${[hasTrap ? `${SCORE_TITLES.trap}: ${PUBLIC_NOTES.trap}; ${TRAP_UNCHECKED}.` : '', hasDelivery ? `${SCORE_TITLES.delivery}: ${PUBLIC_NOTES.delivery}.` : ''].filter(Boolean).join(' ')}</p>` : ''}
 <h3>Paired against the baselines</h3>
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
