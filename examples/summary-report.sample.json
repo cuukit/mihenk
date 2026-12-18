@@ -23,23 +23,68 @@
       "short": "Tool B"
     }
   ],
-  "tiles": [
-    {
-      "label": "Task score, Tool A 1.2",
-      "value": "70.0",
-      "sub": "95% interval 55.0 – 85.0 · 20 tasks × 3"
-    },
-    {
-      "label": "Batch score, Tool A 1.2",
-      "value": "70.8",
-      "sub": "range 66.7 – 75.0 over 2 repeats, not an interval"
-    },
-    {
-      "label": "Cost of the run",
-      "value": "$40",
-      "sub": "three measurements"
-    }
-  ],
+  "stone": {
+    "series": [
+      "a",
+      "c"
+    ],
+    "rows": [
+      {
+        "name": "Task score",
+        "what": "Each task is handed over alone. Does the tool finish one piece of work correctly?",
+        "values": {
+          "a": {
+            "v": 70.0,
+            "lo": 55.0,
+            "hi": 85.0,
+            "note": "20 tasks × 3"
+          },
+          "c": {
+            "v": 65.0,
+            "lo": 50.0,
+            "hi": 80.0,
+            "note": "20 tasks × 3"
+          }
+        }
+      },
+      {
+        "name": "Batch score",
+        "what": "Twelve unrelated tasks are handed over at once. How many come back solved?",
+        "values": {
+          "a": {
+            "v": 70.8,
+            "lo": 66.7,
+            "hi": 75.0,
+            "range": "lowest and highest repeat",
+            "note": "8 and 9 of 12"
+          },
+          "c": {
+            "v": 58.3,
+            "lo": 58.3,
+            "hi": 58.3,
+            "range": "lowest and highest repeat",
+            "note": "7 and 7 of 12"
+          }
+        }
+      },
+      {
+        "name": "Merge score",
+        "what": "Eight issues of one repository that touch the same files. How many work on main at the end?",
+        "values": {
+          "a": {
+            "v": null
+          },
+          "c": {
+            "v": 75.0,
+            "lo": 62.5,
+            "hi": 87.5,
+            "range": "lowest and highest repeat",
+            "note": "5 and 7 of 8"
+          }
+        }
+      }
+    ]
+  },
   "sections": [
     {
       "title": "Per task",
@@ -280,7 +325,7 @@
     }
   ],
   "notes": [
-    "The green mark shows the better value in a row; it is not evidence of a difference.",
+    "The heavier value in a row is the better one; it is not evidence of a difference.",
     "\"—\": not measured.",
     "Task, trap, delivery, batch and merge scores are separate figures, each under its own name; none is added to another."
   ],

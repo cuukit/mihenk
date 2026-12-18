@@ -69,6 +69,20 @@ describe('the summary report', () => {
     expect(problems(type).join()).toContain('unknown type "pie"');
   });
 
+  it('abuse: a stone score off the 0 to 100 scale, or outside its own range, is refused', () => {
+    const base = { title: 't', series: [{ id: 'a', name: 'A' }] };
+    const stone = (values: unknown) => ({ ...base, stone: { rows: [{ name: 'Task score', values }] } });
+
+    expect(problems(stone({ a: { v: 70, lo: 55, hi: 85 } }))).toEqual([]);
+    expect(problems(stone({ a: { v: null } }))).toEqual([]);
+    expect(problems(stone({ a: { v: 140 } })).join()).toMatch(/0 to 100/);
+    expect(problems(stone({ a: { v: -1 } })).join()).toMatch(/0 to 100/);
+    expect(problems(stone({ a: { v: 70, lo: 80, hi: 90 } })).join()).toMatch(/hold the score/);
+    expect(problems(stone({ a: { v: 70, lo: 55 } })).join()).toMatch(/both ends/);
+    expect(problems(stone({ ghost: { v: 70 } })).join()).toMatch(/not a series/);
+    expect(problems({ ...base, stone: { series: ['ghost'], rows: [] } }).join()).toMatch(/not a series/);
+  });
+
   it('refuses a template that has no place for the data', () => {
     expect(() => render('<html></html>', sample())).toThrow(/no data placeholder/);
   });

@@ -2,8 +2,8 @@
 
 `templates/summary-report.html` is the page a comparison across tools, versions and
 tiers is written in: one file with no network and no library, light and dark (the
-viewer's system by default, with a switch), charts that redraw at any width, and a
-table under each group of charts that carries every number the charts show.
+viewer's system by default, with a switch), the scores on a stone at the top, and under
+it a table per measurement with a chart only where one earns its place.
 
 It is not the report `mihenk report` writes for one run; that one comes from the
 run's own records. This one is filled from a data file a person or an agent writes
@@ -26,12 +26,25 @@ A report with real figures is not committed unless the figures are public ones
 | `labels` | The few fixed words of the page, when not English: `theme`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
-| `tiles` | Headline numbers, three at most: `label`, `value`, `sub`. A score tile names its measurement: task, trap, delivery, batch or merge score. |
+| `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `note` (the counts behind it). `v: null` is drawn as not measured. |
 | `sections` | Each has `title`, `note`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
 A row is `label`, `sub`, `values` (text per series id) and `best` (the ids to mark).
 A value left out reads "—".
+
+## The design
+
+A touchstone is a dark stone a goldsmith rubs metal on and reads the streak. The page
+has one loud thing, and it is that: a dark slab near the top where every score is a
+streak of its length out of 100, with the thin pale line over it showing the range.
+The slab is dark in both themes. Each row carries the measurement's name and one
+sentence saying what it measures, so nobody has to know the vocabulary first.
+
+Everything else is type on paper: no cards, no tiles, hairlines under table rows, the
+better value of a row in darker, heavier type and nothing else. The typeface is Avenir
+Next, the face of the Mihenk and Cuukit marks; it ships with Apple systems, and since
+the file loads nothing, other systems fall back to their own humanist sans.
 
 ## Charts
 
@@ -54,7 +67,8 @@ Name each score by its measurement, as the run reports do (docs/design.md,
 "Scores"): **task score**, **trap score** and **delivery score** with their 95%
 intervals, **batch score** and **merge score** with the range over repeats, said
 to be a range and not an interval. Put them side by side; never add them into one
-number, and never label a number "Mihenk score" alone. Trap and delivery scores
+number, and never label a number "Mihenk score" alone. They are the rows of `stone`, in that order,
+leaving out what was not run. Trap and delivery scores
 are development figures (no rule for publishing them exists) and batch and merge
 scores are never public figures; the `verdict` line says so when one is shown.
 
