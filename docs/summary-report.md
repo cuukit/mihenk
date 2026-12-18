@@ -76,7 +76,7 @@ scores are never public figures; the `verdict` line says so when one is shown.
 ## Percentages
 
 Every score is a share out of 100, and the page shows it as a percentage: the stone
-writes `79.5%` (`%79,5` in Turkish), and a segment of an outcome bar shows its share of
+writes `70.0%` (`%70,0` in Turkish), and a segment of an outcome bar shows its share of
 the row, with the count in the tooltip. Write the other shares the same way in the
 tables (`75% · 75%`, not `9 · 9`) and give the counts in the row's `sub`. Durations and
 costs stay in their own units.
