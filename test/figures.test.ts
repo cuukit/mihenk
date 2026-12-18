@@ -3,7 +3,7 @@ import { comparePaired, flips, MIN_PAIRED_TASKS, PAIRED_METHOD, verdictOf } from
 import { armFigures, assertComparable, ceilingOf, ComparisonRefused, compareRuns, declaredMargin, MIN_SLICE_TASKS, oneHourOf, profileSummary, runFigures } from '../src/figures/index.js';
 import { ceilingLine, donePrecision, evidenceFigure, RELIABLE_BOOTSTRAP_METHOD, RELIABLE_EXACT_METHOD, reliablySolved, touchedFigure } from '../src/figures/repeatable.js';
 import { integrityLabel, integrityNext, integrityRetried, integrityState, integrityVerdict } from '../src/figures/integrity.js';
-import { BOOTSTRAP_METHOD, consistency, EXACT_METHOD, mihenkScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
+import { BOOTSTRAP_METHOD, consistency, EXACT_METHOD, taskScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
 import { binomialCdf, clopperPearson, percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
@@ -55,16 +55,16 @@ describe('stats', () => {
   });
 });
 
-describe('Mihenk score', () => {
+describe('task score', () => {
   it('is 100 × the mean over tasks of p, so repeats do not weigh a task more', () => {
     // a task with 4 repeats and a task with 1 count the same
-    const s = mihenkScore(outcomes({ a: [true, true, true, false], b: [false] }));
+    const s = taskScore(outcomes({ a: [true, true, true, false], b: [false] }));
     expect(s).toBeCloseTo(37.5);
   });
 
   it('leaves out tasks without attempts and is null with none', () => {
-    expect(mihenkScore(outcomes({ a: [true], b: [] }))).toBe(100);
-    expect(mihenkScore(new Map())).toBeNull();
+    expect(taskScore(outcomes({ a: [true], b: [] }))).toBe(100);
+    expect(taskScore(new Map())).toBeNull();
   });
 
   it('the two-level bootstrap interval is deterministic per seed and holds the point estimate', () => {
@@ -74,7 +74,7 @@ describe('Mihenk score', () => {
     const one = scoreInterval(o, { seed: 7, resamples: 2000 })!;
     const two = scoreInterval(o, { seed: 7, resamples: 2000 })!;
     const other = scoreInterval(o, { seed: 8, resamples: 2000 })!;
-    const point = mihenkScore(o)!;
+    const point = taskScore(o)!;
     // Assert
     expect(one).toEqual(two);
     expect(other).not.toEqual(one);

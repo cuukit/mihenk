@@ -3,6 +3,7 @@ import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
 import { html, type Raw } from './html/html.js';
 import { page } from './html/page.js';
+import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../figures/scores.js';
 
 /** One value of a figure, in its own unit. */
 export function batchValue(k: BatchFigureKey, x: number | null, n: number): string {
@@ -47,6 +48,7 @@ export function renderBatch(p: Paint, fig: BatchRunFigures, width?: number): str
   for (const a of fig.arms) {
     L.push('');
     L.push(`${p.bold(a.arm)}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
+    L.push(`  ${p('brand', scoreText(a.measurementScore))}  ${p('quiet', repeatScoreNote(a.measurementScore))}`);
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
     for (const k of BATCH_FIGURES) {
       const f = a.figures[k];
@@ -72,6 +74,7 @@ export function renderBatchComparison(p: Paint, c: { a: BatchRunFigures; b: Batc
     const b = c.b.arms.find((y) => y.arm === a.arm)!;
     L.push('');
     L.push(`${p.bold(a.arm)}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
+    L.push(`  ${scoreText(a.measurementScore)}  |  ${scoreValueText(b.measurementScore)}  ${p('quiet', repeatScoreNote(a.measurementScore))}`);
     for (const k of BATCH_FIGURES) L.push(`  ${BATCH_FIGURE_WORDS[k]}: ${batchFigureText(k, a.figures[k], a.n)}  |  ${batchFigureText(k, b.figures[k], b.n)}`);
   }
   return `${(width ? L.flatMap((l) => wrapText(l, width)) : L).join('\n')}\n`;
@@ -79,6 +82,7 @@ export function renderBatchComparison(p: Paint, c: { a: BatchRunFigures; b: Batc
 
 function armTable(a: BatchArmFigures): Raw {
   return html`<h3>${a.arm} <span class="quiet">${roleOf(a)}</span></h3>
+<p data-figure="batch-score"><strong>${SCORE_TITLES.batch} ${scoreValueText(a.measurementScore)}</strong> <span class="quiet">(${repeatScoreNote(a.measurementScore)})</span></p>
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}. Parallelism: ${a.parallelismNote}.${a.concurrency !== undefined ? ` Concurrency: ${JSON.stringify(a.concurrency)}.` : ''}</p>
 ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
 <div class="scroll"><table data-figure="batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${BATCH_FIGURES.map(

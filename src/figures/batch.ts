@@ -1,6 +1,7 @@
 import { BATCH_HEADLINE_ARMS, type BatchRecord } from '../runner/batch.js';
 import { protocolOf } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
+import { repeatScore, type MeasurementScore } from './scores.js';
 import { DEFAULT_RESAMPLES, DEFAULT_SEED, mean, percentileInterval, rng, type Interval } from './stats.js';
 
 /*
@@ -64,6 +65,8 @@ export type BatchArmFigures = {
   repeats: number;
   n: number;
   figures: Record<BatchFigureKey, BatchFigure>;
+  /** The batch score (src/figures/scores.ts): 100 × solved / N per counted repeat, the mean, and the range over repeats. */
+  measurementScore: MeasurementScore;
   endedBy: BatchRecord['endedBy'][];
   parallelismNote: string;
   /** Lonca's concurrency as the batch ran it (the config writes none: Lonca's default). */
@@ -160,6 +163,7 @@ export function batchFigures(meta: RunMeta, records: BatchRecord[], o: { seed?: 
       repeats: scored.length,
       n: meta.batch!.tasks.length,
       figures,
+      measurementScore: repeatScore('batch', scored.map((r) => r.solved), meta.batch!.tasks.length),
       endedBy: mine.map((r) => r.endedBy),
       parallelismNote: mine[0]?.parallelismNote ?? '',
       ...(concurrency !== undefined ? { concurrency } : {}),

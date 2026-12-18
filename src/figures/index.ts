@@ -7,7 +7,8 @@ import type { Track } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
-import { consistency, mihenkScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
+import { taskScoreOf, type MeasurementScore } from './scores.js';
+import { consistency, taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
 import { ceilingNote, donePrecision, evidenceFigure, reliablySolved, touchedFigure, type CeilingNote, type RepeatableFigures } from './repeatable.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
@@ -165,6 +166,8 @@ export type ArmFigures = {
    * incomplete arm); value and interval are then null.
    */
   score: ({ value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; track: Track; set: ScoringSet; withheld: string | null } & Completeness) | null;
+  /** `score`, named as the task score (src/figures/scores.ts): the same value and interval; null where `score` is. */
+  measurementScore: MeasurementScore | null;
   /** The other scoring set on the headline's track, never pooled with it: the dev figure beside a held-out headline. */
   otherSet: { set: ScoringSet; track: Track; value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; withheld: string | null } | null;
   /** The other track's scoring tasks of the headline's set, as a line of their own (synthetic ones beside a real headline); null when the run has none. */
@@ -325,7 +328,7 @@ function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
       .map(([value, g]) => {
         const tooFew = g.size < MIN_SLICE_TASKS;
         const reps = [...g.values()].flat();
-        return { value, tasks: g.size, attempts: reps.length, solved: reps.filter(Boolean).length, tooFew, score: tooFew ? null : mihenkScore(g) };
+        return { value, tasks: g.size, attempts: reps.length, solved: reps.filter(Boolean).length, tooFew, score: tooFew ? null : taskScore(g) };
       });
   }
   return res;
@@ -489,7 +492,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const score = isIntegrity
     ? null
     : {
-        value: withheld ? null : mihenkScore(scoringOutcomes),
+        value: withheld ? null : taskScore(scoringOutcomes),
         interval: withheld ? null : scoreInterval(scoringOutcomes, boot),
         tasks: [...scoringOutcomes.values()].filter((a) => a.length).length,
         attempts: scoringAttempts,
@@ -505,7 +508,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       : {
           set: otherSetName,
           track,
-          value: otherWithheld ? null : mihenkScore(otherSetOutcomes),
+          value: otherWithheld ? null : taskScore(otherSetOutcomes),
           interval: otherWithheld ? null : scoreInterval(otherSetOutcomes, boot),
           tasks: [...otherSetOutcomes.values()].filter((a) => a.length).length,
           attempts: [...otherSetOutcomes.values()].reduce((x, a) => x + a.length, 0),
@@ -516,7 +519,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       ? null
       : {
           track: track === 'real' ? 'synthetic' : 'real',
-          value: mihenkScore(otherOutcomes),
+          value: taskScore(otherOutcomes),
           interval: scoreInterval(otherOutcomes, boot),
           tasks: [...otherOutcomes.values()].filter((a) => a.length).length,
           attempts: [...otherOutcomes.values()].reduce((x, a) => x + a.length, 0),
@@ -582,6 +585,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       traps: outcomeCount(finished.filter((r) => task(r.task)?.set === 'trap')),
     },
     score,
+    measurementScore: score ? taskScoreOf(score, meta.options.repeats) : null,
     otherSet,
     otherTrack,
     integrity,
@@ -1048,7 +1052,8 @@ export type TaskChange = { task: string; heldOut: boolean; attemptsA: number; at
 /** A task both runs planned that has no counted attempt on one side. */
 export type MissingTask = { task: string; heldOut: boolean; attemptsA: number; attemptsB: number };
 
-type Side = { run: string; arm: string; score: number | null; complete: boolean; label: string | null; leak: boolean };
+/** `score` is the task score's value, kept under its old name for readers of older output; `measurementScore` names it. */
+type Side = { run: string; arm: string; score: number | null; measurementScore: MeasurementScore | null; complete: boolean; label: string | null; leak: boolean };
 
 export type Comparison = {
   headers: { a: RunHeader; b: RunHeader };
@@ -1112,6 +1117,7 @@ export function compareRuns(
     run: s.meta.id,
     arm: s.arm,
     score: f.score?.value ?? null,
+    measurementScore: f.measurementScore,
     complete: f.score?.complete ?? true,
     label: f.score?.label ?? null,
     leak: f.leaks.count > 0,

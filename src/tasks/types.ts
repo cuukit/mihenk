@@ -204,5 +204,5 @@ export type MergeBatch = {
   needs: Record<string, string[]>;
 };
 
-/** The sets that count toward the Mihenk score. */
+/** The sets that count toward the task score. */
 export const SCORING_SETS: TaskSet[] = ['dev', 'heldout'];

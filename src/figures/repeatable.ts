@@ -5,7 +5,7 @@ import { clopperPearson, DEFAULT_RESAMPLES, DEFAULT_SEED, percentileInterval, rn
 /*
  * The figures that state "repeatable and verifiable work" in numbers
  * (docs/figures.md). They are measured from the attempt records alone, by
- * the same rule for every arm, and reported beside the Mihenk score: never
+ * the same rule for every arm, and reported beside the task score: never
  * blended into it, and they change no outcome. Nothing here reads a tool's
  * process (its stages, plans or PR text).
  */

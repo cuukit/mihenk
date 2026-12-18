@@ -156,7 +156,8 @@ describe('the HTML report', () => {
     const ids = [...full.matchAll(/<section[^>]* id="([^"]+)"/g)].map((m) => m[1]);
     expect(ids).toEqual(['conditions', 'repeatable', 'gates', 'arms', 'outcomes', 'slices', 'consistency', 'traps', 'cost', 'tasks', 'limits']);
     expect(full).toContain('data-figure="score"');
-    expect(full).toContain('Mihenk score');
+    expect(full).toContain('Task score of');
+    expect(full).not.toContain('Mihenk score');
     expect(full).toContain('too few tasks for a figure');
     expect(full).toContain('loncaCostUsd');
     expect(full).toContain('Mihenk’s recomputed cost, list price');
@@ -170,7 +171,7 @@ describe('the HTML report', () => {
     const html = renderRunHtml(runFigures(meta, lonca, BOOT));
     expect(html).toContain('✓</span> PASS');
     expect(html).toContain(INTEGRITY_CLAIM);
-    expect(html).not.toContain('Mihenk score');
+    expect(html).not.toMatch(/Mihenk score|task score/i);
     expect(html).not.toContain('data-figure="score"');
     expect(html).not.toContain('class="strip');
     expect(html).not.toContain('95% interval');

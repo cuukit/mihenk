@@ -7,8 +7,8 @@ export function pOf(attempts: boolean[]): number {
   return attempts.length ? attempts.filter(Boolean).length / attempts.length : NaN;
 }
 
-/** 100 × mean over tasks of p = solved / attempts. Tasks with no attempt are left out. */
-export function mihenkScore(outcomes: TaskOutcomes): number | null {
+/** The task score: 100 × mean over tasks of p = solved / attempts. Tasks with no attempt are left out. */
+export function taskScore(outcomes: TaskOutcomes): number | null {
   const ps = [...outcomes.values()].filter((a) => a.length).map(pOf);
   return ps.length ? 100 * mean(ps) : null;
 }

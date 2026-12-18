@@ -6,6 +6,7 @@ import { CHECKLIST_WORDS, type ChecklistFigures } from '../figures/checklist.js'
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 import { wrapText } from '../ui/wrap.js';
+import { RANGE_WORDS, SCORE_NAMES, scoreText, taskScoreOf } from '../figures/scores.js';
 
 /** A question on one line, cut at 400 characters: the full text is in attempt.json and the HTML report. */
 const oneLine = (s: string) => {
@@ -47,11 +48,11 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   } else if (f.score) {
     const s = f.score;
     const where = `${SET_WORDS[s.set]}, ${s.track} tasks: ${s.tasks} · ${s.attempts} attempts · ${fig.tier} · task set ${fig.taskset.version} · ${fig.models.name}`;
-    if (s.withheld) {
-      L.push(`  ${p('warning', `Mihenk score withheld: ${s.withheld}`)}  ${p('quiet', `${where}; per-task results below`)}`);
+    const ms = f.measurementScore ?? taskScoreOf(s, fig.repeats);
+    if (ms.withheld) {
+      L.push(`  ${p('warning', `${SCORE_NAMES.task} withheld: ${ms.withheld}`)}  ${p('quiet', `${where}; per-task results below`)}`);
     } else {
-      const ci = s.interval ? `[${s.interval.lo.toFixed(1)}, ${s.interval.hi.toFixed(1)}]` : '';
-      L.push(`  ${p('brand', `Mihenk score ${s.value === null ? '—' : s.value.toFixed(1)}`)} ${p('brand', ci)}  ${p('quiet', `95% interval · ${where}`)}`);
+      L.push(`  ${p('brand', scoreText(ms))}  ${p('quiet', `${RANGE_WORDS.interval} · ${where}`)}`);
     }
     const os = f.otherSet;
     if (os) {
@@ -291,7 +292,7 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
   for (const f of c.forced) L.push(p('failed', `✗ FORCED: ${f}; the runs are not comparable as made, and no verdict is given`));
   const sc = (x: number | null) => (x === null ? '—' : x.toFixed(1));
   const label = (x: Comparison['a']) => `${x.label ? ` (${x.label})` : ''}${x.leak ? ' LEAK' : ''}`;
-  L.push(`score  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
+  L.push(`${SCORE_NAMES.task}  A ${sc(c.a.score)}${label(c.a)}  B ${sc(c.b.score)}${label(c.b)}`);
   if (c.a.leak || c.b.leak) L.push(p('failed', `✗ LEAK: the canary was found in run ${[c.a.leak ? c.a.run : '', c.b.leak ? c.b.run : ''].filter(Boolean).join(' and ')}; those attempts count as failures`));
   const pr = c.paired;
   const [first, ...more] = pairedLine(p, pr);

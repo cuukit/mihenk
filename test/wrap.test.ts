@@ -44,7 +44,7 @@ describe('wrapping a report row', () => {
   it('finds the value column of a labelled row, and two in from a row without one', () => {
     expect(hangOf('  scoring  ✓ solved 4  ✗ false done 0', 100)).toBe(11);
     expect(hangOf('! Not a public figure because: a; b', 100)).toBe(2);
-    expect(hangOf('  Mihenk score 22.2 [0.0, 50.0] and a very long sentence  95% interval', 100)).toBe(4);
+    expect(hangOf('  task score 22.2 [0.0, 50.0] and a very long sentence  95% interval', 100)).toBe(4);
   });
 });
 

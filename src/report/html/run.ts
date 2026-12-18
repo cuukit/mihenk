@@ -11,6 +11,7 @@ import { badge, dur, int, interval, OUTCOME_ORDER, outcomeBadge, outcomeState, p
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
 import { REPLY_LIMIT } from '../../runner/protocol.js';
+import { RANGE_WORDS, SCORE_NAMES, SCORE_TITLES } from '../../figures/scores.js';
 
 export const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
@@ -137,10 +138,10 @@ function verdict(fig: RunFigures): Raw {
   }
   const s = f.score;
   const { domain, ticks } = scoreDomain();
-  const title = s?.withheld ? `no score: ${s.withheld}` : s && s.value !== null ? `Mihenk score ${score(s.value)}, 95% interval ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
+  const title = s?.withheld ? `no score: ${s.withheld}` : s && s.value !== null ? `${SCORE_NAMES.task} ${score(s.value)}, ${RANGE_WORDS.interval} ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
   const setWords = SET_WORDS[s?.set ?? fig.set];
   return html`<div class="stone" data-figure="score">
-<p class="label">Mihenk score of <span class="id">${f.arm}</span> on the <span data-figure="set">${setWords}</span>, <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
+<p class="label">${SCORE_TITLES.task} of <span class="id">${f.arm}</span> on the <span data-figure="set">${setWords}</span>, <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
 ${
   s?.withheld
     ? html`<p class="big" data-figure="withheld">—</p><p class="flag" data-flag="withheld">${badge('warn', '!', 'no headline number')}: ${s.withheld}. Only the per-task results below are shown.${s.label ? html` <code>mihenk run --resume ${fig.run} --retry-infra</code> completes it.` : ''}</p>`
@@ -309,8 +310,8 @@ function arms(fig: RunFigures): Raw {
   });
   const hasBaseline = fig.arms.some((a) => baselineRole(a.arm) !== null);
   return html`<section id="arms"><h2>Arms</h2>
-<p>Each arm’s score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
-<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
+<p>Each arm’s task score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
 <h3>Paired against the baselines</h3>
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
@@ -539,20 +540,20 @@ function history(fig: RunFigures): Raw {
   if (!h) return html``;
   const arms = [...new Set(h.points.map((p) => p.arm))];
   return html`<section id="history"><h2>History</h2>
-<p>The score per run over time, only for runs on task set ${h.taskset.version} (<code>${short(h.taskset.fingerprint)}</code>) with the model setting <span class="id">${h.models}</span>. A score on another task set or setting is another quantity, so those runs are listed apart.</p>
+<p>The task score per run over time, only for runs on task set ${h.taskset.version} (<code>${short(h.taskset.fingerprint)}</code>) with the model setting <span class="id">${h.models}</span>. A score on another task set or setting is another quantity, so those runs are listed apart.</p>
 ${arms.map((arm) => {
   const pts_ = h.points.filter((p) => p.arm === arm);
   return html`<h3><span class="id">${arm}</span></h3>
 <div class="histchart-wrap">${historyChart(
     pts_.map((p) => ({ score: p.score, interval: p.interval, current: p.current, label: `${p.release}, ${when(p.startedAt)}: ${score(p.score)} ${interval(p.interval)}` })),
-    `${arm}: score per run, ${pts_.length} runs`,
+    `${arm}: task score per run, ${pts_.length} runs`,
   )}</div>
-<div class="scroll"><table><thead><tr><th scope="col" class="num">#</th><th scope="col">Run</th><th scope="col">Date</th><th scope="col">Release</th><th scope="col">Tier</th><th scope="col" class="num">Score</th><th scope="col" class="num">95% interval</th><th scope="col" class="num">Tasks</th></tr></thead><tbody>${pts_.map(
+<div class="scroll"><table><thead><tr><th scope="col" class="num">#</th><th scope="col">Run</th><th scope="col">Date</th><th scope="col">Release</th><th scope="col">Tier</th><th scope="col" class="num">Task score</th><th scope="col" class="num">95% interval</th><th scope="col" class="num">Tasks</th></tr></thead><tbody>${pts_.map(
     (p, i) =>
       html`<tr><td class="num">${i + 1}</td><th scope="row"><span class="id">${p.run}</span>${p.current ? html` <span class="quiet small">(this run)</span>` : ''}</th><td class="nw">${when(p.startedAt)}</td><td>${p.release}</td><td>${p.tier}</td><td class="num">${score(p.score)}${p.label ? html`<span class="two">${badge('warn', '!', p.label)}</span>` : ''}</td><td class="num">${interval(p.interval)}</td><td class="num">${p.tasks}</td></tr>`,
   )}</tbody></table></div>`;
 })}
-${!arms.length ? html`<p class="quiet">No comparable run with a score.</p>` : ''}
+${!arms.length ? html`<p class="quiet">No comparable run with a task score.</p>` : ''}
 <h3>Not comparable</h3>
 ${
   h.notComparable.length

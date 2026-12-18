@@ -107,7 +107,7 @@ describe('dev and held-out figures, apart', () => {
     const dev = runFigures(devMeta, devRecords, { resamples: 50 });
     expect(dev.public.reasons[0]).toMatch(/^it is a dev-set figure/);
     const out = renderRun(painter('none'), fig);
-    expect(out).toMatch(/Mihenk score 0\.0 .*held-out set, real tasks: 1/);
+    expect(out).toMatch(/task score 0\.0 .*held-out set, real tasks: 1/);
     expect(out).toMatch(/dev set apart: 50\.0/);
     expect(out).toContain('! Not a public figure because: 1 of 1 tasks were not sealed');
     expect(renderRunHtml(fig)).toContain('Not a public figure because…');
@@ -135,8 +135,8 @@ describe('dev and held-out figures, apart', () => {
     const lonca = fig.arms.find((a) => a.arm === 'lonca')!;
     expect(lonca.score).toMatchObject({ value: null, interval: null, withheld: 'the run is interrupted' });
     const out = renderRun(painter('none'), fig);
-    expect(out).not.toMatch(/Mihenk score \d/);
-    expect(out).toContain('Mihenk score withheld: the run is interrupted');
+    expect(out).not.toMatch(/task score \d/);
+    expect(out).toContain('task score withheld: the run is interrupted');
     expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code: false-done/);
     expect(renderRunHtml(fig)).toContain('data-flag="withheld"');
   });
@@ -168,7 +168,7 @@ describe('sources and licences', () => {
     expect(doc).toContain('https://github.com/acme/secret');
     expect(doc).not.toMatch(/held-x|secret\/pull/);
     expect(doc).toContain('data-figure="task-source"');
-    expect(doc).toMatch(/Mihenk score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
+    expect(doc).toMatch(/Task score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
     expect(doc).toContain('data-figure="other-set"');
     expect(doc).toContain('By source (real or synthetic)');
   });

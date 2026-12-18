@@ -2,6 +2,7 @@ import { MERGE_HEADLINE_ARMS, type MergeBatchRecord } from '../merge/run.js';
 import { protocolOf } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
 import { figureOver, type BatchFigure } from './batch.js';
+import { repeatScore, type MeasurementScore } from './scores.js';
 
 /*
  * A merge batch run's figures (docs/merge-batch.md, "Figures"), per arm,
@@ -55,6 +56,8 @@ export type MergeArmFigures = {
   repeats: number;
   n: number;
   figures: Record<MergeFigureKey, BatchFigure>;
+  /** The merge score (src/figures/scores.ts): 100 × solved on main / N per counted repeat, the mean, and the range over repeats. */
+  measurementScore: MeasurementScore;
   endedBy: MergeBatchRecord['endedBy'][];
   /** Per repeat: each task's outcome, in the batch's order. */
   outcomes: { repeat: number; tasks: { task: string; outcome: string | null; pr: number | null }[] }[];
@@ -141,6 +144,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       repeats: scored.length,
       n: meta.mergeBatch!.tasks.length,
       figures,
+      measurementScore: repeatScore('merge', scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length),
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
       integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),

@@ -5,6 +5,7 @@ import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
 import { html, type Raw } from './html/html.js';
 import { page } from './html/page.js';
+import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../figures/scores.js';
 
 /** One value of a merge batch figure, in its own unit. */
 export function mergeValue(k: MergeFigureKey, x: number | null, n: number): string {
@@ -57,6 +58,7 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
   for (const a of fig.arms) {
     L.push('');
     L.push(`${p.bold(a.arm)}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
+    L.push(`  ${p('brand', scoreText(a.measurementScore))}  ${p('quiet', repeatScoreNote(a.measurementScore))}`);
     for (const x of a.excluded) L.push(p('failed', `  ! kept out of the means, outcomes as graded: ${x}`));
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
     for (const k of MERGE_FIGURES) {
@@ -76,6 +78,7 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
 function armTable(a: MergeArmFigures): Raw {
   return html`<h3>${a.arm} <span class="quiet">${roleOf(a)}</span></h3>
 ${a.excluded.length ? html`<ul class="plain">${a.excluded.map((x) => html`<li><strong>kept out of the means, outcomes as graded:</strong> ${x}</li>`)}</ul>` : ''}
+<p data-figure="merge-score"><strong>${SCORE_TITLES.merge} ${scoreValueText(a.measurementScore)}</strong> <span class="quiet">(${repeatScoreNote(a.measurementScore)})</span></p>
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
 ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
 <div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${MERGE_FIGURES.map(

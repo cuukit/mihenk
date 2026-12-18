@@ -249,6 +249,8 @@ describe('the figures and the reports', () => {
     const out: string[] = [];
     await main(['report', r.meta.id, '--json', '--runs', path.join(t.dir, 'runs')], (s) => out.push(s));
     expect(JSON.parse(out.join('')).mergeRules).toBe(MERGE_RULES);
+    expect(JSON.parse(out.join('')).arms.find((a: { arm: string }) => a.arm === 'lonca').measurementScore).toMatchObject({ measurement: 'merge', score: 100 / 3, rangeKind: 'repeats', repeats: 1, tasks: 3 });
+    expect(text).toMatch(/merge score 33\.3, 1 repeat: no range/);
     await expect(main(['compare', r.meta.id, r.meta.id, '--runs', path.join(t.dir, 'runs')])).rejects.toThrow(/compare does not read merge batch runs/);
     await expect(main(['run', '--resume', r.meta.id, '--runs', path.join(t.dir, 'runs'), '--tasks', EXAMPLES])).rejects.toThrow(/merge batch run/);
   }, 240_000);
