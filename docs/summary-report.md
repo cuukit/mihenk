@@ -26,7 +26,7 @@ A report with real figures is not committed unless the figures are public ones
 | `labels` | The few fixed words of the page, when not English: `theme`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
-| `tiles` | Headline numbers, three at most: `label`, `value`, `sub`. A score tile names its measurement: task score, batch score or merge score. |
+| `tiles` | Headline numbers, three at most: `label`, `value`, `sub`. A score tile names its measurement: task, trap, delivery, batch or merge score. |
 | `sections` | Each has `title`, `note`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
@@ -51,11 +51,12 @@ which direction is better when it is the lower one.
 ## Scores
 
 Name each score by its measurement, as the run reports do (docs/design.md,
-"Scores"): **task score** with its 95% interval, **batch score** and **merge
-score** with the range over repeats, said to be a range and not an interval.
-Put them side by side; never add them into one number, and never label a number
-"Mihenk score" alone. A batch or merge score is never a public figure, and the
-`verdict` line says so when one is shown.
+"Scores"): **task score**, **trap score** and **delivery score** with their 95%
+intervals, **batch score** and **merge score** with the range over repeats, said
+to be a range and not an interval. Put them side by side; never add them into one
+number, and never label a number "Mihenk score" alone. Trap and delivery scores
+are development figures (no rule for publishing them exists) and batch and merge
+scores are never public figures; the `verdict` line says so when one is shown.
 
 ## Keep it plain
 

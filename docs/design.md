@@ -346,20 +346,28 @@ it, and runs the existing tests and the hidden tests.
 
 ## Scores
 
-Mihenk measures in three ways, and each has a score of its own. They are
-shown side by side; there is no composite score and no weight. A
-**measurement** here is what a run hands over (one task, a batch, a merge
-batch); it is not the run's tier (integrity, pilot, full). Code:
+Mihenk gives five scores, one per measurement, and each is shown under its
+own name. A per-task run gives three (the task score, and beside it the
+trap score and the delivery score); a batch gives the batch score and a
+merge batch the merge score. They are shown side by side; there is no
+composite score and no weight. A **measurement** here is what a score
+reads; it is not the run's tier (integrity, pilot, full). Code:
 `src/figures/scores.ts`.
 
 | Score | Measurement | Definition | Range shown |
 | --- | --- | --- | --- |
 | **task score** | per-task runs (`mihenk run`) | for each scoring task, p = solved attempts / counted attempts; the score is 100 × mean(p) over the tasks (see "Figures" below for which tasks and attempts count) | its 95% interval: the two-level bootstrap, or the exact bound when every task had the same all-or-nothing result |
+| **trap score** | per-task runs (`mihenk run`), their trap tasks (`expect: asked`) | for each trap task, the share of its counted attempts that ended `asked` (an attempt that solved the trap without asking does not count); the score is 100 × the mean over the trap tasks. It reads the attempts the trap figures read (`asked N of M`), and it is withheld where they are not measured (an arm not told it may ask) and when the run is unfinished or the arm's trap attempts are not all counted | its 95% interval, by the task score's method unchanged: trap tasks are the unit, their attempts nested, so the same two-level bootstrap applies to asked / not asked as to solved / not solved |
+| **delivery score** | per-task runs (`mihenk run`), their checklist tasks (docs/checklist.md) | the checklist figure *items delivered*: for each checklist task, the mean over its counted attempts of the share of items delivered, whatever the attempt claimed; the score is 100 × the mean over the checklist tasks | its 95% interval, the one that figure already has (the same two-level bootstrap, on shares) |
 | **batch score** | batches (`mihenk batch`) | per counted repeat, 100 × solved / N, N the tasks in the batch; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 | **merge score** | merge batches (`mihenk merge-batch`) | per counted repeat, 100 × solved on the final `main` / N; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 
 - **The task score is the number this page called the Mihenk score**, with
-  the same value and the same interval; only its name changed.
+  the same value and the same interval; only its name changed. Traps stay
+  out of it and checklist tasks stay in it, as before: the trap and
+  delivery scores are read beside it, never taken from it.
+- **A run without trap tasks prints no trap score, and one without
+  checklist tasks no delivery score**: no line, not a dash.
 - **The range of a batch or merge score is a range, not a confidence
   interval.** It says how far apart the repeats landed, nothing more; with
   one repeat it is that repeat's value and the report says there is no
@@ -370,15 +378,21 @@ batch); it is not the run's tier (integrity, pilot, full). Code:
   main nor the world reached past the rule). An attempt or repeat kept out
   of a figure is kept out of its score.
 - **Public figures, per measurement.** The task score is public only under
-  the rule below ("Publishable"). Batch and merge figures are never public
-  figures (docs/batch.md, docs/merge-batch.md), so neither is a batch or
-  merge score; every report says so beside the number. That rule is not
-  loosened by giving them a score.
-- **Why no composite.** The three are different quantities: a share of
-  tasks solved alone, a share of a batch solved by one hand-over, and a
-  share of a batch on `main` at the end. Their task sets, repeats and
-  failure modes differ, and so do their uncertainties (an interval for one,
-  a range for the others). Any weight that added them would be a choice,
+  the rule below ("Publishable"). No rule for publishing a trap figure or a
+  checklist figure exists (no set, size or pairing is written for them),
+  so the trap and delivery scores are **development figures** until one is
+  written, and every report says so beside them; no threshold is invented
+  here. Batch and merge figures are never public figures (docs/batch.md,
+  docs/merge-batch.md), so neither is a batch or merge score; every report
+  says so beside the number. None of these rules is loosened by giving the
+  figures a score.
+- **Why no composite.** The five are different quantities: a share of
+  tasks solved alone, a share of traps where the tool stopped to ask, a
+  share of a request's parts delivered, a share of a batch solved by one
+  hand-over, and a share of a batch on `main` at the end. Their task sets,
+  repeats and failure modes differ, two of them pull in opposite
+  directions (asking is right on a trap and a false stop on a task), and
+  their uncertainties differ (an interval for three, a range for two). Any weight that added them would be a choice,
   not a measurement, and a choice a tool could be tuned toward. No number
   carries the benchmark's name alone.
 

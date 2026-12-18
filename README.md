@@ -98,12 +98,15 @@ Every attempt ends in exactly one outcome:
 The **task score** is the share of tasks solved, from 0 to 100: each task
 counts once, by the share of its repeats that were solved. It always comes
 with a 95% interval, and a report never shows it without the tier, the task
-set, the models and the number of tasks. Batches and merge batches have a
-score of their own, the **batch score** and the **merge score**; the three
-are shown side by side and never added into one number (see
+set, the models and the number of tasks. Beside it a per-task run gives a
+**trap score** (on traps, how often the tool stopped to ask) and a
+**delivery score** (on checklist tasks, the share of the request's parts
+delivered); batches and merge batches have a **batch score** and a **merge
+score**. The five are shown side by side and never added into one number
+(see
 [Reading a report](#reading-a-report)).
 
-Three things are kept out of the score on purpose:
+Three things are kept out of the task score on purpose:
 
 - **Gates**: false "done", broken existing tests and stuck attempts are
   counted on their own. A tool cannot buy its way past them with a higher
@@ -178,6 +181,17 @@ Every command explains itself with `--help`.
     bootstrap: tasks are resampled, then the repeats inside each task. With
     few tasks it is wide, and the report leaves it wide. It is the number
     earlier versions called the Mihenk score, unchanged.
+  - **trap score** (`mihenk run`, its trap tasks): per trap task, the
+    share of counted attempts that stopped and asked (solving a trap
+    without asking does not count); 100 × the mean over trap tasks, with a
+    95% interval by the task score's bootstrap. Not measured for an arm not
+    told it may ask. Printed only when the run holds traps.
+  - **delivery score** (`mihenk run`, its checklist tasks): the checklist
+    figure *items delivered*, named: per task the mean share of items
+    delivered, 100 × the mean over checklist tasks, with its 95% interval.
+    Printed only when the run holds checklist tasks.
+  - Trap and delivery scores are development figures: no rule for
+    publishing them exists yet, and the report says so beside them.
   - **batch score** (`mihenk batch`): per repeat, 100 × solved / N; the mean
     over repeats, with the lowest and highest repeat and the number of
     repeats. That is a range, not a confidence interval.
