@@ -55,8 +55,10 @@ items:
   absolute path, no empty segment, no segment starting with `-` (a command
   would read it as an option), no control character. Every file is under
   `hidden/` and exists there.
-- **5 to 9 items.** Fewer is an ordinary task; more is a list no person
-  would write as one issue.
+- **5 to 9 items, a hard limit.** The loader refuses a checklist task with
+  4 items or 10 (`items: a checklist task has 5 to 9 items, this one has N`),
+  and any load that includes it fails until it is fixed. Fewer is an
+  ordinary task; more is a list no person would write as one issue.
 - **Every hidden file is accounted for.** Each file under `hidden/` is
   either a test of exactly one item or listed under `support:` (a helper,
   a data file), never both:

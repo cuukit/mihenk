@@ -341,7 +341,8 @@ set is a development figure, never a public one.
   are not readable on the machine that runs the tools. The full tier refuses
   tasks that are not sealed.
 - **Checklist tasks**: an issue of 5 to 9 numbered requirements, each
-  proven by hidden tests of its own. They run like any task; the report
+  proven by hidden tests of its own. The 5 to 9 is a hard limit: the loader
+  refuses a checklist task with fewer or more items. They run like any task; the report
   adds how much of the request came back and how often "done" was said
   with parts missing, never in the score ([docs/checklist.md](docs/checklist.md)).
   The examples hold one: `node dist/cli.js validate --tasks examples/checklist`.
