@@ -70,8 +70,10 @@ intervals, **batch score** and **merge score** with the range over repeats, said
 to be a range and not an interval. Put them side by side; never add them into one
 number, and never label a number "Mihenk score" alone. They are the rows of `stone`, in that order,
 leaving out what was not run. Trap and delivery scores
-are development figures (no rule for publishing them exists) and batch and merge
-scores are never public figures; the `verdict` line says so when one is shown.
+are development figures (no rule for publishing them exists); a trap score on
+dev traps is never a public figure, and the trap row says whether it read
+held-out or dev traps. Batch and merge scores are never public figures; the
+`verdict` line says so when one is shown.
 
 ## Percentages
 
