@@ -11,15 +11,24 @@ protocol. It adds its own frozen rules (batch rules 1, docs/batch.md).
 
 ## What changed from protocol 3
 
-One sentence was added to the repository facts: what the grader does with a
-dependency change on this fixture (docs/design.md, "Dependencies"). Where the
-fixture's install is a frozen npm or pnpm install without lifecycle scripts,
-every arm is told that dependencies may be added, moved or removed with the
-lockfile updated to match; everywhere else, that every package.json and
-lockfile is graded as it is at the base. Under protocol 3 the grader restored
-every manifest, a branch that needed a new dependency could not load, and no
-arm had been told so. The grader's change goes with it (infra rule version
-4): runs of protocol 3 are not comparable with protocol 4's.
+Two things, and nothing about how outcomes are decided:
+
+- **One sentence in the repository facts**, the same on every fixture and
+  for every arm (`DEPENDENCIES_NOTE` in `src/adapters/repo-facts.ts`):
+  "Dependencies may not be added, removed or changed: every package.json
+  file and lockfile is restored to the base branch before grading, so code
+  that needs a new package will not find it." The grader restored every
+  manifest under protocol 3 too; no arm had been told.
+- **A note on the attempt** (`grader.dependencies`): the dependency files
+  the branch changed and the names it added, shown in the report beside the
+  outcome. Where a failing step's own output shows an added package's import
+  unresolved, the reason says so after the gate's words ("existing tests
+  fail: the branch changed dependency manifests, …"). The outcome is the
+  gates' as before; the infra rule is unchanged (version 3).
+
+The sentence changes what every arm is told, so the protocol's hash moves
+and the number with it: runs of protocol 3 are not comparable with protocol
+4's (docs/design.md, "Dependencies").
 
 ## What changed from protocol 2
 
@@ -120,14 +129,9 @@ the task's `gate_red_at_base` and the attempt's port:
   there and a failure the change did not cause is not the tool's to fix;
 - when the fixture has a build, the note that the tests import built
   outputs, with the build commands;
-- one of two sentences about
-  dependencies (`src/grader/dependencies.ts`): that they may be added, moved
-  or removed in any package.json with the lockfile updated to match, new
-  packages from the npm registry or the repository's own workspace
-  packages, packages already locked keeping their versions and everything
-  else in a package.json graded as at the base; or that they cannot change,
-  every package.json and lockfile graded as at the base. Which one follows
-  from the fixture alone, the same for every arm;
+- on every fixture, the sentence that dependencies may not be added,
+  removed or changed, every package.json and lockfile being restored to
+  the base before grading;
 - when the fixture runs an app, its start command with the attempt's port
   (Claude Code's file only: Lonca has the command in `run` and the port in
   `run_ports`).
@@ -176,7 +180,7 @@ has been seen. A change is a new protocol number.
 
 `run.json` records `provenance.protocol` (4) and `provenance.protocolHash`, a
 hash of the reply text, the limit and the renderer's output on a fixture
-that has every fact (and the other dependency sentence); the prompt files are hashed on their own
+that has every fact; the prompt files are hashed on their own
 (`provenance.prompts`). A run stored without a protocol number is protocol 1.
 
 - `compare` refuses two runs of different protocols, or of one protocol

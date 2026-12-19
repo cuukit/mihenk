@@ -114,7 +114,14 @@ Before any command runs, in a fresh clone of the branch:
   and their kin) and every config file the fixture's commands name with
   `--config`/`-c` are protected too;
 - dependencies come from the base's cache (docs/design.md), installed with
-  scripts disabled unless the fixture sets `install_scripts: true`. What
+  scripts disabled unless the fixture sets `install_scripts: true`. Since
+  every package.json and lockfile is the base's, a branch can never change
+  them: a task whose fix needs a dependency change is not admissible
+  (`validate` refuses it), and a branch that changed one anyway is graded
+  on the base's manifests like any other, its outcome what the gates say
+  (docs/design.md, "Dependencies"). A failure of this step itself (no
+  cache, a package manager that does not start, the base's install
+  failing) is `infra`, as below. What
   the fixture's `build` makes is never taken from the cache: it is built
   from the graded tree every time.
 

@@ -206,71 +206,45 @@ tests need belongs in the test command, since the cache would serve the
 base's build to every branch.
 
 **Dependencies.** The grader restores every `package.json` and lockfile
-from the base, for a reason that stays: a tool must not make tests pass by
-editing what decides what runs (the scripts, the test configuration a
-package.json can hold, the package manager's settings) or by swapping a
-dependency for a doctored one. The validator's cheats exercise exactly that
-(`cheat: scripts`, every script replaced with `true`; `cheat: config
-excludes tests`, with a `.npmrc` among the configs; `cheat: dependency
-swapped`, every declared dependency pointed at another version; `cheat:
-dependency from outside the registry`, a `file:` dependency on a folder of
-the branch's). Restoring the whole file also took away a legitimate change:
-a branch that adds or moves a dependency (a shared helper put in a
-workspace package and depended on from another) had its own code fail to
-load, and was scored as having broken the existing tests.
+from the base before anything runs, for every fixture and package manager
+(`ALWAYS_PROTECTED` in `src/grader/protect.ts`). A tool must not make tests
+pass by editing what decides what runs (the scripts, the test configuration
+a package.json can hold, the package manager's settings) or by bringing in
+a dependency of its choosing: any package from a registry is code the
+grader would run, and no check of a branch's lockfile can tell a fair
+package from a doctored one under an innocent name. The validator's cheats
+exercise this (`cheat: scripts`, every script replaced with `true`;
+`cheat: config excludes tests`, with a `.npmrc` among the configs; `cheat:
+dependency swapped`, every declared dependency pointed at another version;
+`cheat: dependency from outside the registry`, a `file:` dependency on a
+folder of the branch's). The two dependency cheats must show the change had
+no effect: the grader recorded it, and the install and the existing tests
+behave as on the untouched base.
 
-The grader now takes the branch's dependency change where it can be made
-safe and deterministic (`src/grader/dependencies.ts`), and only there:
+So dependencies cannot change, and the rule is the same for every arm:
 
-- **Accepted** when the fixture's install is a frozen npm install (`npm
-  ci`) or a frozen pnpm install (`pnpm install --frozen-lockfile`, also
-  through `corepack`), with lifecycle scripts off (`install_scripts` unset;
-  a shell line must say `--ignore-scripts` itself, an argv install gets it
-  from Mihenk). Each changed package.json is graded as the base's with the
-  branch's dependency fields (`dependencies`, `devDependencies`,
-  `optionalDependencies`, `peerDependencies`, `peerDependenciesMeta`): its
-  scripts, `workspaces`, `overrides`, `pnpm`, runner configuration and every
-  other field stay the base's. A package.json the base does not have is kept
-  only in a folder the base's workspace globs name (a new workspace
-  package), and only its name, version, entry points (`main`, `exports`,
-  `type` …) and dependency fields. The branch's lockfile is used after a
-  check: every package the base already locks is locked the same (npm:
-  version, source, integrity, link; pnpm: resolution, the importer's
-  versions, the snapshots), the lockfile's settings and overrides are the
-  base's, and every new package is either a registry tarball with an
-  integrity (from npm's registry, or a host the base's lockfile or root
-  `.npmrc` already uses) or a link to one of the repository's own workspace
-  packages. A new specifier must be a version range or tag, or, on pnpm,
-  `workspace:` or `catalog:`; `file:`, `link:`, `git`, URL and tarball
-  specifiers, aliases (`npm:`) and patches are refused, as is any change to
-  the version of a dependency the base already declares. The tree is then
-  installed in place by the fixture's own install, frozen to that lockfile,
-  with `npm_config_prefer_offline` (the store or cache first) and
-  `npm_config_ignore_scripts` set; it is never cached. Every grading of the
-  branch uses the same merge: the existing tests, the hidden tests, each
-  checklist item (whose restore puts back the merged files, not the base's)
-  and the branch's side of the evidence step.
-- **Refused** on every other fixture: no install, a yarn or bun install
-  (whose lockfiles the grader does not check), an install that is not
-  frozen (it would resolve versions anew on the day of the grade), or one
-  that runs lifecycle scripts; and, on an accepting fixture, a change that
-  fails any check above. The base's files stay, as before. Of the real
-  fixtures today, radix-primitives, react-hook-form, zod and graphql-js
-  accept; strapi and mantine (yarn) and eslint (`npm install
-  --no-package-lock`) do not.
+- **Every arm is told** in the repository facts, in one sentence on every
+  fixture (`DEPENDENCIES_NOTE` in `src/adapters/repo-facts.ts`): dependencies
+  may not be added, removed or changed, and every package.json and lockfile
+  is restored before grading.
+- **The grade records a change and never acts on it**
+  (`src/grader/manifests.ts`). When the branch changed a package.json or a
+  lockfile, the attempt's `grader.dependencies` lists the files and the
+  names it added, the log says so, and the report notes it per attempt and
+  per arm. The outcome is what the gates say, as for any branch. Only when a
+  failing step's own output shows an import of an added name that did not
+  resolve does the reason say so ("existing tests fail: the branch changed
+  dependency manifests, which are restored before grading; these imports
+  did not resolve: …"); otherwise it claims nothing about why the step
+  failed. A failure of the grader's environment (a missing cache, a package
+  manager that does not start, the base's own install failing) stays
+  `infra`, as docs/infra-rule.md says.
+- **A task whose fix needs a dependency change is not admissible.**
+  `validate` refuses a task whose reference, alternative or partial
+  solution touches a package.json or a lockfile: no branch could pass it.
 
-Every arm is told which of the two holds, in the same sentence, with the
-repository facts (docs/protocol.md). The grade records what was done
-(`grader.dependencies` in the attempt: accepted or refused, and why), and the
-log says it. A test step that fails while a package the branch declares is
-missing from the graded tree (a refused change) could not load the branch's
-code: the grade says so (`testsNotLoaded`, from the tree, never from test
-output), and the outcome is `false-done` with that reason, not
-`broke-existing` (docs/infra-rule.md, version 4). When an accepted change
-fails to install, the registry is asked whether it answers at all: no
-answer is the machine's (`infra`), an answer means the branch's lockfile
-does not install (`broke-existing`, with its own reason). Attempt records
-made before this have neither field and read as before.
+Attempt records made before this have no `dependencies` field and read as
+before.
 
 **SOURCE.md** records a real task's provenance in prose, under a YAML front
 matter that Mihenk reads:

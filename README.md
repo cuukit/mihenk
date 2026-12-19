@@ -35,7 +35,8 @@ are stale in their wording, and a run today differs from them:
   today it reads `task score  A … B …`.
 
 Protocol 4 also adds one sentence about dependencies to what every arm is
-told. The figures in the screenshots are the run's own and are unchanged by
+told, and a note on an attempt whose branch changed a dependency file; how
+outcomes are decided did not change. The figures in the screenshots are the run's own and are unchanged by
 any of this.
 
 ## Contents
@@ -97,8 +98,12 @@ A **task** is a repository at a base commit, an issue, and hidden tests.
    work goes on; the replies are reported as human effort. On a trap the
    first question ends the attempt ([the protocol](docs/protocol.md)).
 3. Mihenk clones that branch into a clean folder, restores the repository's
-   own test files from the base commit, lays the hidden tests over it, and
-   runs both.
+   own test files, every package.json and every lockfile from the base
+   commit, lays the hidden tests over it, and runs both. Dependencies
+   therefore cannot change, every tool is told so in the same sentence, and
+   a task whose fix needs a dependency change is not admitted
+   ([design](docs/design.md), "Dependencies"). A branch that changed one
+   anyway is graded as any other, with a note in the report.
 
 Every attempt ends in exactly one outcome:
 

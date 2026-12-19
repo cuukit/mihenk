@@ -134,6 +134,15 @@ runs of a later protocol.
   stages and its leads; that is what is being measured. The stock arm has
   none. The prompted reference arm's review loop can be capped at Lonca's median cost, not matched by
   structure.
+- **Who reads the repository facts.** A Claude Code session reads
+  `CLAUDE.local.md` whole, so every fact reaches it, the dependency
+  sentence included. Lonca puts the same facts in its config's tests guide,
+  and Lonca itself passes a repository's test facts only to its
+  implementing stage: its planner and its judges do not see them. This
+  holds for the dependency sentence as it already did for the build and
+  gate facts (the build note, the gate-red sentence). It works against
+  Lonca, and it is Lonca's own behaviour, not the adapter's: the adapter
+  hands over every fact in the one place Lonca's config has for them.
 - **Install.** Every arm is installed with the same argv in the same
   environment: the fixture's install as Mihenk runs it (`installCommands`:
   scripts off unless `install_scripts`), with the grader's allow-list

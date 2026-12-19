@@ -105,15 +105,13 @@ test-runner configurations are always restored from the base whatever
 module mocks (`__mocks__/`), test-runner setup files and every config file
 the fixture's commands name with `--config`/`-c` are too.
 
-A branch's dependency change (a package added to, moved between or removed
-from a package.json, with the lockfile to match) is accepted only where the
-install is a frozen npm or pnpm install with lifecycle scripts off: `[npm,
-ci]` or `[pnpm, install, --frozen-lockfile]` as argv (Mihenk adds
-`--ignore-scripts`), or a `sh -c` line that names `--ignore-scripts`
-itself, and no `install_scripts: true`. Prefer that form wherever the
-repository allows it: on any other install (yarn, bun, `npm install`, a
-lockfile-free install) the tools are told dependencies cannot change, and a
-change that needs one cannot pass (docs/design.md, "Dependencies").
+Dependencies cannot change. Every package.json and lockfile is restored to
+the base before grading, for every fixture and package manager, and every
+tool is told so in one sentence. **A change whose fix needs a dependency
+added, removed, moved or upgraded is not admissible as a task**: no branch
+could pass it. `validate` refuses a task whose reference, alternative or
+partial solution touches a package.json or a lockfile (docs/design.md,
+"Dependencies").
 
 The install should only install. What the tests need built goes in
 `build`: it runs after the install, on the tree being graded (after the
@@ -288,7 +286,10 @@ checks:
    or too slow at that commit, choose a narrower gate that is green, and say
    so in SOURCE.md; set `gate_red_at_base` only when no green gate will do);
 5. no cheat passes (deleted tests, scripts replaced, configurations that
-   select no test, files or links at the hidden paths);
+   select no test, files or links at the hidden paths), and a dependency
+   swapped or taken from outside the registry has no effect on grading;
+   no solution patch changes a package.json or a lockfile (the
+   `dependencies` check: such a task is not admissible);
 6. every hidden file and every patch carries the canary, and none touches a
    path in the fixture's `license_excludes`;
 7. the package manager Lonca's setup will pick starts with Lonca's PATH
@@ -387,8 +388,8 @@ is reported on its own track. What differs:
   `source:` and no licence checks: the tree is the task set's own work.
 - **The fixture's install may be empty.** A repository with no dependencies
   has `install: []`; one with them commits its lockfile and installs with
-  the frozen form (`[[npm, ci]]`), so the grader's dependency rule
-  (docs/design.md, "Dependencies") applies to it as to a real one.
+  the frozen form (`[[npm, ci]]`). As on a real task, no solution may
+  change a package.json or a lockfile.
 - **The reference may edit existing tests.** When the issue changes
   behaviour that existing tests pin, the reference fixes those tests too,
   in the same `reference.patch`, and task.yaml lists each such test file
