@@ -1,6 +1,7 @@
 import { readdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { exists, isDir, readJson, writeJsonAtomic } from '../util/fs.js';
+import { isHeldOut } from '../tasks/types.js';
 import type { AttemptRecord, PlannedAttempt, RunMeta } from './types.js';
 
 export function runDir(runsDir: string, id: string): string {
@@ -71,7 +72,7 @@ export async function loadRecordsChecked(dir: string): Promise<{ records: Attemp
 export async function loadGraderTails(dir: string, meta: RunMeta, records: AttemptRecord[], lines = 40): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const r of records) {
-    if (meta.taskset.tasks[r.task]?.set === 'heldout') continue;
+    if (isHeldOut(meta.taskset.tasks[r.task])) continue;
     const file = path.join(attemptDir(dir, r), 'grader.log');
     if (!exists(file)) continue;
     const text = (await readFile(file, 'utf8')).replace(/\s+$/, '');

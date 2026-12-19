@@ -173,6 +173,12 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     if (typeof o.gate_red_at_base !== 'boolean') c.fail('gate_red_at_base', 'must be true or false');
     else gateRedAtBase = o.gate_red_at_base;
   }
+  let heldout: boolean | undefined;
+  if (has('heldout')) {
+    if (typeof o.heldout !== 'boolean') c.fail('heldout', 'must be true or false');
+    else if (o.heldout && set !== 'trap') c.fail('heldout', `marks a trap held out; a ${set ?? 'scoring'} task is held out with set: heldout`);
+    else heldout = o.heldout;
+  }
   const items = 'items' in o ? parseItems(o.items, c) : undefined;
   const support = parseSupport(o.support, 'items' in o ? (items ?? []) : undefined, c);
   if (items && expect === 'asked') c.fail('items', 'a checklist task expects "solved": a trap has no items');
@@ -205,6 +211,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
       ...(canaryExempt.length ? { canaryExempt } : {}),
       ...(gateRedAtBase !== undefined ? { gateRedAtBase } : {}),
+      ...(heldout ? { heldout } : {}),
       ...(items ? { items } : {}),
       ...(support?.length ? { support } : {}),
     },
@@ -231,6 +238,7 @@ const TASK_KEYS = [
   'timeout_minutes',
   'canary_exempt',
   'gate_red_at_base',
+  'heldout',
   'items',
   'support',
 ];

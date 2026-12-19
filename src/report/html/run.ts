@@ -325,7 +325,7 @@ function arms(fig: RunFigures): Raw {
   return html`<section id="arms"><h2>Arms</h2>
 <p>Each arm’s task score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
 <div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}${hasDelivery ? html`<th scope="col" class="num">${SCORE_TITLES.delivery}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
-${hasTrap || hasDelivery ? html`<p class="quiet" data-figure="beside-public">${[hasTrap ? `${SCORE_TITLES.trap}: ${PUBLIC_NOTES.trap}; ${TRAP_UNCHECKED}.` : '', hasDelivery ? `${SCORE_TITLES.delivery}: ${PUBLIC_NOTES.delivery}.` : ''].filter(Boolean).join(' ')}</p>` : ''}
+${hasTrap || hasDelivery ? html`<p class="quiet" data-figure="beside-public">${[hasTrap ? `${SCORE_TITLES.trap}: ${fig.arms.find((f) => f.trapScore)?.trapScore?.publicNote ?? PUBLIC_NOTES.trap}; ${TRAP_UNCHECKED}.` : '', hasDelivery ? `${SCORE_TITLES.delivery}: ${PUBLIC_NOTES.delivery}.` : ''].filter(Boolean).join(' ')}</p>` : ''}
 <h3>Paired against the baselines</h3>
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${

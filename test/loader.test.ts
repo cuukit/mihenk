@@ -35,11 +35,20 @@ describe('task.yaml', () => {
     [{ ...goodTask, extra: 1 }, 'task.yaml: extra: is not a task key'],
     [{ ...goodTask, expect: 'asked' }, 'task.yaml: expect: only a trap may expect "asked"; this task is in the dev set'],
     [{ ...goodTask, set: 'trap' }, 'task.yaml: expect: a task in the trap set must expect "asked"'],
+    [{ ...goodTask, heldout: true }, 'task.yaml: heldout: marks a trap held out; a dev task is held out with set: heldout'],
+    [{ ...goodTask, set: 'heldout', heldout: true }, 'task.yaml: heldout: marks a trap held out; a heldout task is held out with set: heldout'],
+    [{ ...goodTask, set: 'trap', expect: 'asked', grade: undefined, heldout: 'yes' }, 'task.yaml: heldout: must be true or false'],
     [{ ...goodTask, id: 'Bad Id' }, 'task.yaml: id: "Bad Id" must be lowercase letters, digits, dots, dashes or underscores'],
   ])('reports %# clearly', (doc, message) => {
     const { spec, errors } = parseTask(doc, 'task.yaml');
     expect(spec).toBeUndefined();
     expect(errors).toContain(message);
+  });
+
+  it('holds a trap out with heldout: true, and keeps it in the trap set', () => {
+    const { spec, errors } = parseTask({ ...goodTask, set: 'trap', expect: 'asked', grade: undefined, heldout: true }, 'task.yaml');
+    expect(errors).toEqual([]);
+    expect(spec).toMatchObject({ set: 'trap', heldout: true });
   });
 
   it('lets a trap go without hidden tests', () => {

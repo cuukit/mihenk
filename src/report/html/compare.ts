@@ -56,6 +56,7 @@ function besideScores(c: Comparison): Raw | '' {
     const x = c.a[k] ?? c.b[k];
     if (!x) return [];
     const v = (y: MeasurementScore | null) => (y ? scoreValueText(y) : 'none in this run');
+    if (k === 'trapScore' && c.trapRefused) return [html`<p class="flag" data-flag="trap-sets" data-figure="${x.measurement}-score">${badge('warn', '!', SCORE_NAMES[x.measurement])}: ${c.trapRefused}.</p>`];
     if (k === 'deliveryScore' && c.checklist.refused) return [html`<p class="flag" data-flag="delivery-sets" data-figure="${x.measurement}-score">${badge('warn', '!', SCORE_NAMES[x.measurement])}: ${c.checklist.refused}.</p>`];
     return [html`<p class="facts" data-figure="${x.measurement}-score">${SCORE_TITLES[x.measurement]}s: A ${v(c.a[k])}, B ${v(c.b[k])}. ${capital(x.publicNote)}.</p>`];
   });

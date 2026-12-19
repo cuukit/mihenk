@@ -108,6 +108,8 @@ export type TaskSpec = {
   canaryExempt?: string[];
   /** A gate command already fails on the untouched base; `validate` reports it, the arms are told the same. */
   gateRedAtBase?: boolean;
+  /** A trap held out like the held-out set (task.yaml `heldout: true`): never named, only aggregated, and the trap score's basis when a run holds one. Only on a trap. */
+  heldout?: boolean;
   /** A checklist task's items (docs/checklist.md): read by the grader and the report, never told to an arm. */
   items?: ChecklistItem[];
   /** A checklist task's hidden files that are no item's test (helpers, data): with the items' tests they name every file under hidden/. */
@@ -206,3 +208,13 @@ export type MergeBatch = {
 
 /** The sets that count toward the task score. */
 export const SCORING_SETS: TaskSet[] = ['dev', 'heldout'];
+
+/**
+ * Whether a task is held out: never named, never shown in detail, only
+ * counted in aggregates. A scoring task is held out by its set (`heldout`);
+ * a trap, which must stay in the trap set, by `heldout: true`
+ * (docs/design.md, "Task sets").
+ */
+export function isHeldOut(t: { set: TaskSet; heldout?: boolean } | null | undefined): boolean {
+  return !!t && (t.set === 'heldout' || (t.set === 'trap' && t.heldout === true));
+}

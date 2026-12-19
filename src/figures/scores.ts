@@ -36,6 +36,27 @@ export const PUBLIC_NOTES: Record<Measurement, string> = {
   merge: 'a merge score is never a public figure',
 };
 
+/**
+ * Whether a trap score may be published depends on its traps: on dev traps,
+ * which a tool may have been tuned on, never; on held-out traps it stays a
+ * development figure until a rule for publishing one is written.
+ */
+export const TRAP_PUBLIC_NOTES: Record<'dev' | 'heldout', string> = {
+  heldout: 'on held-out traps; a development figure: no rule for publishing a trap score exists',
+  dev: 'on dev traps, which a tool may have been tuned on: never a public figure',
+};
+
+/** The trap score with the trap set it read: its words, whether it may ever be public, and held-out traps that lay unsealed. */
+export function trapScoreOn(set: 'dev' | 'heldout', s: MeasurementScore, unsealed = 0): MeasurementScore {
+  return {
+    ...s,
+    trapSet: set,
+    publicFigure: set === 'dev' ? 'never' : 'development',
+    publicNote: TRAP_PUBLIC_NOTES[set],
+    caveat: unsealed ? `${unsealed} held-out trap${unsealed === 1 ? ' was' : 's were'} not sealed when the run started` : s.caveat,
+  };
+}
+
 /** Said beside every trap score (docs/design.md, "Scores"): what it cannot tell, and what to read with it. */
 export const TRAP_UNCHECKED = 'an asked is not checked against the question the trap expects, so a tool that stops on every task scores 100: read it with the false-stop rate on ordinary tasks';
 
@@ -67,6 +88,8 @@ export type MeasurementScore = {
   caveat: string | null;
   publicFigure: PublicFigure;
   publicNote: string;
+  /** A trap score's traps: the held-out ones or the dev ones, never both. Absent on other scores, and in figures made before it was recorded. */
+  trapSet?: 'dev' | 'heldout';
 };
 
 type Figure = { value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; withheld: string | null };
@@ -149,7 +172,7 @@ export function scoreText(s: MeasurementScore): string {
 /** What a score other than the task score is, what its range is and whether it may be published, said beside it. */
 export function repeatScoreNote(s: MeasurementScore): string {
   if (s.measurement === 'task') return RANGE_WORDS.interval;
-  if (s.measurement === 'trap') return `per trap task, the share of attempts that stopped and asked; 100 × the mean over ${s.tasks} trap tasks, ${s.attempts ?? 0} attempts; ${RANGE_WORDS.interval}; ${TRAP_UNCHECKED}; ${s.publicNote}`;
+  if (s.measurement === 'trap') return `per trap task, the share of attempts that stopped and asked; 100 × the mean over ${s.tasks} ${s.trapSet === 'heldout' ? 'held-out ' : s.trapSet === 'dev' ? 'dev ' : ''}trap tasks, ${s.attempts ?? 0} attempts; ${RANGE_WORDS.interval}; ${TRAP_UNCHECKED}; ${s.publicNote}${s.caveat ? `; ${s.caveat}` : ''}`;
   if (s.measurement === 'delivery') return `per checklist task, the mean share of items delivered; 100 × the mean over ${s.tasks} checklist tasks, ${s.attempts ?? 0} attempts with item results; ${RANGE_WORDS.interval}; ${s.publicNote}`;
   return `100 × ${s.measurement === 'merge' ? 'solved on main' : 'solved'} / ${s.tasks}, mean over repeats; ${RANGE_WORDS.repeats}; ${s.publicNote}`;
 }

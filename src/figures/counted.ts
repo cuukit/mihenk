@@ -56,3 +56,21 @@ export function headlinePredicate(meta: RunMeta): (task: string) => boolean {
 }
 
 export const SET_WORDS: Record<ScoringSet, string> = { dev: 'dev set', heldout: 'held-out set' };
+
+/**
+ * The traps the trap figures read: the held-out ones (a trap marked
+ * `heldout: true`) when the run holds any, else the dev ones. The two are
+ * never pooled, as the scoring sets are not: a trap score on dev traps, which
+ * a tool may have been tuned on, is never read as a held-out one.
+ */
+export function trapSet(meta: RunMeta): ScoringSet {
+  return Object.values(meta.taskset.tasks).some((t) => t.set === 'trap' && t.heldout === true) ? 'heldout' : 'dev';
+}
+
+/** A trap of the given trap set (default: the one the run's trap figures read). */
+export function trapPredicate(meta: RunMeta, set: ScoringSet = trapSet(meta)): (task: string) => boolean {
+  return (id) => {
+    const t = meta.taskset.tasks[id];
+    return !!t && t.set === 'trap' && (t.heldout === true) === (set === 'heldout');
+  };
+}

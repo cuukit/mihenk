@@ -354,6 +354,10 @@ task.
 ## Sets and rotation
 
 Tasks are `dev` (inspected freely) or `heldout` (only aggregates are ever
-read; the report never names their PR). A model trained after a task's merge
+read; the report never names their PR). A trap keeps `set: trap` and is held
+out with `heldout: true` in its task.yaml (refused on any other set); seal
+it like any held-out task (`mihenk seal`), and `validate` warns while it lies
+plain. A run that holds a held-out trap reads its trap score on the held-out
+traps alone. A model trained after a task's merge
 date may have seen its fix, so real tasks rotate out with new task-set
 versions as cutoffs move.

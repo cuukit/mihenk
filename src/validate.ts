@@ -6,6 +6,7 @@ import { gradeBranch, type GradeResult } from './grader/grade.js';
 import { ALWAYS_PROTECTED, isProtected, protectionFor, walkEntries } from './grader/protect.js';
 import { materializeHidden, materializeSolutions, patchHasCanary } from './tasks/seal.js';
 import type { ChecklistItem, Complexity, LoadedTask, TaskRepo, TaskSet, Track } from './tasks/types.js';
+import { isSealed } from './runner/run.js';
 import { itemFileProblems, PARTIAL_DIR } from './tasks/checklist.js';
 import { listFiles } from './util/fs.js';
 import { matchesAny } from './util/glob.js';
@@ -594,6 +595,10 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       );
     }
     if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
+    // a held-out trap is the trap score's basis once a run holds one; like a held-out task it must lie sealed for the full tier
+    if (task.spec.set === 'trap' && task.spec.heldout) {
+      add('held-out trap', isSealed(task) ? 'pass' : 'warn', isSealed(task) ? 'held out and sealed: never named in a report, counted only in aggregates' : 'held out but plain on disk: the full tier refuses it until `mihenk seal` seals it');
+    }
     if (task.track === 'real' && hasHidden) {
       // the upstream fix is the reference and a second valid solution rarely exists; a wrong one shows the hidden tests can fail a change
       if (!sol.wrong.length) add('wrong solutions', 'fail', 'a real task needs at least one solutions/wrong-*.patch that the hidden tests fail');

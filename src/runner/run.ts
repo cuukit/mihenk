@@ -16,7 +16,7 @@ import { DEFAULT_RESAMPLES, DEFAULT_SEED } from '../figures/stats.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
 import { openssl } from '../tasks/seal.js';
-import type { LoadedTask, TaskRepo, TaskSet } from '../tasks/types.js';
+import { isHeldOut, type LoadedTask, type TaskRepo, type TaskSet } from '../tasks/types.js';
 import type { RunView } from '../ui/live.js';
 import { exec } from '../util/exec.js';
 import { exists, isDir, listFiles, readJson, sha256, writeJsonAtomic } from '../util/fs.js';
@@ -212,6 +212,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     track: t.track,
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+    ...(t.spec.heldout ? { heldout: true } : {}),
     ...(t.spec.items ? { items: t.spec.items.map((i) => ({ id: i.id, title: i.title })) } : {}),
     sealed: isSealed(t),
   };
@@ -250,7 +251,7 @@ export function taskSource(t: LoadedTask): TaskSource {
   const src = t.fixture.spec.source!;
   const fm = t.source ?? {};
   const out: TaskSource = { repo: fm.repo ?? src.git.replace(/\.git$/, ''), license: src.license };
-  if (t.spec.set === 'heldout') return out;
+  if (isHeldOut(t.spec)) return out;
   return {
     ...out,
     base: t.fixture.base!,

@@ -308,7 +308,8 @@ export function besideScoreLines(p: Paint, c: Comparison): string[] {
   for (const k of ['trapScore', 'deliveryScore'] as const) {
     const x = c.a[k] ?? c.b[k];
     if (!x) continue;
-    if (k === 'deliveryScore' && c.checklist.refused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.checklist.refused}`)}`);
+    if (k === 'trapScore' && c.trapRefused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.trapRefused}`)}`);
+    else if (k === 'deliveryScore' && c.checklist.refused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.checklist.refused}`)}`);
     else L.push(`${SCORE_NAMES[x.measurement]}  A ${side(c.a[k])}  B ${side(c.b[k])}  ${p('quiet', `side by side, no verdict; ${x.publicNote}`)}`);
   }
   return L;

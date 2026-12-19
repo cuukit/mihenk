@@ -190,7 +190,10 @@ Every command explains itself with `--help`.
     share of counted attempts that stopped and asked (solving a trap
     without asking does not count); 100 × the mean over trap tasks, with a
     95% interval by the task score's bootstrap. Not measured for an arm not
-    told it may ask. Printed only when the run holds traps. An `asked` is
+    told it may ask. Printed only when the run holds traps. It reads the
+    held-out traps (`heldout: true`) alone when the run holds any, else the
+    dev traps, never both, and says which; on dev traps it is never a public
+    figure. An `asked` is
     not checked against the question the trap expects, so a tool that
     always stops scores 100: the false-stop rate on ordinary tasks, printed
     right after it, is its counterweight.
@@ -285,7 +288,7 @@ its quality?) or for a tool against a baseline arm (what does the tool add?).
 | `dev` | open; for building and tuning a tool; its figures are never public ones |
 | `heldout` | kept private and sealed; the only source of public figures |
 | `integrity` | the stable tasks of the integrity tier |
-| `trap` | tasks where stopping to ask is right |
+| `trap` | tasks where stopping to ask is right; a trap marked `heldout: true` is held out and sealed like the `heldout` set |
 
 Tasks come from two tracks. **Real** tasks are changes merged into public
 open-source repositories after the models' training cutoff, with the issue as

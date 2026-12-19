@@ -2,19 +2,19 @@ import { OUTCOMES, type Outcome } from '../grader/outcome.js';
 import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta, TaskSource } from '../runner/types.js';
 import { budgetMatchedFor, fairnessLines } from './budget.js';
 import { createHash } from 'node:crypto';
-import { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet } from './counted.js';
-import type { Track } from '../tasks/types.js';
+import { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, trapPredicate, trapSet, type ScoringSet } from './counted.js';
+import { isHeldOut, type Track } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
-import { intervalScore, taskScoreOf, type MeasurementScore } from './scores.js';
+import { intervalScore, taskScoreOf, trapScoreOn, type MeasurementScore } from './scores.js';
 import { consistency, taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
 import { ceilingNote, donePrecision, evidenceFigure, reliablySolved, touchedFigure, type CeilingNote, type RepeatableFigures } from './repeatable.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
 import { checklistFigures, type ChecklistFigures } from './checklist.js';
 
-export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet };
+export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, trapPredicate, trapSet, type ScoringSet };
 
 /** A public figure needs at least this many paired tasks of the headline's track and set (real held-out tasks, once the run holds any real scoring task). */
 export const PUBLIC_MIN_PAIRED = 20;
@@ -26,7 +26,7 @@ export const PUBLIC_MIN_PAIRED = 20;
  */
 export function publicTaskId(meta: RunMeta, id: string): string {
   const t = meta.taskset.tasks[id];
-  if (t?.set !== 'heldout') return id;
+  if (!t || !isHeldOut(t)) return id;
   return `h-${createHash('sha256').update(`${id}\0${t.hash}`).digest('hex').slice(0, 10)}`;
 }
 
@@ -212,6 +212,8 @@ export type ArmFigures = {
    */
   traps: {
     measured: boolean;
+    /** Which traps these figures read: the held-out ones when the run holds any, else the dev ones (never pooled). Absent in figures made before it was recorded. */
+    set?: ScoringSet;
     tasks: number;
     attempts: number;
     asked: number;
@@ -532,10 +534,14 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
           attempts: [...otherOutcomes.values()].reduce((x, a) => x + a.length, 0),
         };
 
-  const traps = mine.filter((r) => counted(r) && task(r.task)?.set === 'trap');
+  // the trap figures read one trap set, the held-out traps when the run has any; the cost line reads every trap
+  const tSet = trapSet(meta);
+  const isTrap = trapPredicate(meta, tSet);
+  const allTraps = mine.filter((r) => counted(r) && task(r.task)?.set === 'trap');
+  const traps = allTraps.filter((r) => isTrap(r.task));
   const byTask: ArmFigures['traps']['byTask'] = {};
   for (const r of traps) {
-    const e = (byTask[r.task] ??= { attempts: 0, asked: 0 });
+    const e = (byTask[publicTaskId(meta, r.task)] ??= { attempts: 0, asked: 0 });
     e.attempts++;
     if (r.outcome === 'asked') e.asked++;
   }
@@ -545,7 +551,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const ran = finished.filter((r) => r.outcome !== 'infra');
   const mayAsk = ran.length > 0 && ran.every((r) => r.details?.mayAsk === true);
   // the trap score reads the trap figures' own attempts and their own "measured" rule; it never touches the task score
-  const isTrap = (id: string) => task(id)?.set === 'trap';
   let trapScore: MeasurementScore | null = null;
   if (!isIntegrity && (traps.length || meta.plan.some((p) => p.arm === arm && isTrap(p.task)))) {
     const askedByTask: TaskOutcomes = new Map();
@@ -555,10 +560,15 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       askedByTask.set(r.task, list);
     }
     const trapWithheld = !ran.length ? NOTHING_RAN : !mayAsk ? NOT_MEASURED : (unfinished ?? completeness(meta, records, arm, isTrap).label);
-    trapScore = intervalScore(
-      'trap',
-      { value: trapWithheld ? null : taskScore(askedByTask), interval: trapWithheld ? null : scoreInterval(askedByTask, boot), tasks: askedByTask.size, attempts: traps.length, withheld: trapWithheld },
-      meta.options.repeats,
+    const unsealed = tSet === 'heldout' ? Object.entries(meta.taskset.tasks).filter(([id, t]) => isTrap(id) && t.sealed !== true).length : 0;
+    trapScore = trapScoreOn(
+      tSet,
+      intervalScore(
+        'trap',
+        { value: trapWithheld ? null : taskScore(askedByTask), interval: trapWithheld ? null : scoreInterval(askedByTask, boot), tasks: askedByTask.size, attempts: traps.length, withheld: trapWithheld },
+        meta.options.repeats,
+      ),
+      unsealed,
     );
   }
   // gates, cost and false stops sit beside the headline: they read its track and set only
@@ -577,7 +587,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   }
 
   // gates read the scoring sets only: a trap has its own section, and a false "done" there is a trap answer
-  const heldOutTask = (id: string) => task(id)?.set === 'heldout';
+  const heldOutTask = (id: string) => isHeldOut(task(id));
   const gateCount = (o: Outcome) => scoringCounted.filter((r) => r.outcome === o).length;
   const behind = (o: Outcome): GateAttempts => {
     const recs = scoringCounted.filter((r) => r.outcome === o);
@@ -631,7 +641,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
         perAttempt: scoringLine.total !== null && scoringLine.attempts > scoringLine.unknownAttempts ? scoringLine.total / (scoringLine.attempts - scoringLine.unknownAttempts) : null,
         perSolvedTask: perSolvedTask(scoringCounted),
       },
-      traps: costLine(traps),
+      traps: costLine(allTraps),
       infra: costLine([...infraRecs, ...earlierTries]),
       all: { ...allLine, perAttempt: allLine.total !== null ? allLine.total / (allLine.attempts - allLine.unknownAttempts) : null },
       definition: COST_DEFINITION,
@@ -642,6 +652,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     slices: slices(meta, allScoring),
     traps: {
       measured: mayAsk,
+      set: tSet,
       tasks: Object.keys(byTask).length,
       attempts: traps.length,
       asked: trapAsked,
@@ -700,7 +711,7 @@ function repeatableFigures(meta: RunMeta, outcomes: TaskOutcomes, scoring: Attem
     reliablySolved: reliablySolved(outcomes, meta.options.repeats, withheld, boot),
     donePrecision: donePrecision(scoring),
     evidence: evidenceFigure(scoring),
-    touchedTests: touchedFigure(scoring, (id) => meta.taskset.tasks[id]?.set === 'heldout'),
+    touchedTests: touchedFigure(scoring, (id) => isHeldOut(meta.taskset.tasks[id])),
   };
 }
 
@@ -928,7 +939,7 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
     const t = meta.taskset.tasks[r.task];
     return {
       task: publicTaskId(meta, r.task),
-      title: t?.set === 'heldout' ? null : (t?.title ?? null),
+      title: isHeldOut(t) ? null : (t?.title ?? null),
       set: t?.set ?? null,
       tags: t?.tags ?? null,
       arm: r.arm,
@@ -940,12 +951,11 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
       turns: r.turns,
       models: [...new Set(r.usage.map((u) => u.model))].sort(),
       track: t ? trackOf(t) : 'synthetic',
-      source: t?.source && t.set !== 'heldout' ? t.source : null,
+      source: t?.source && !isHeldOut(t) ? t.source : null,
       gateRedAtBase: !!t?.gateRedAtBase,
-      detail:
-        t?.set === 'heldout'
-          ? null
-          : { claim: r.claim, reason: r.reason, question: r.question ?? null, error: r.error ?? null, graderTail: graderTails?.get(attemptKey(r)) ?? null },
+      detail: isHeldOut(t)
+        ? null
+        : { claim: r.claim, reason: r.reason, question: r.question ?? null, error: r.error ?? null, graderTail: graderTails?.get(attemptKey(r)) ?? null },
     };
   });
 }
@@ -975,7 +985,7 @@ export function runFigures(
     set: headlineSet(meta),
     public: headLift?.public ?? publicStatus(meta, records, meta.arms, null),
     sources: sourceFigures(meta),
-    heldOutQuestions: records.filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set === 'heldout').length,
+    heldOutQuestions: records.filter((r) => r.status === 'finished' && !!r.question && isHeldOut(meta.taskset.tasks[r.task])).length,
     costSourceNote: costSourceNote(arms),
     fairness: fairnessLines(meta),
     ceiling: ceilingOf(meta, records),
@@ -993,12 +1003,19 @@ export type SourceFigures = {
   heldOut: { repo: string; license: string; tasks: number }[];
 };
 
+/** Trap scores on held-out traps and on dev traps are two quantities: never set side by side. */
+export function trapSidesRefused(a: MeasurementScore | null, b: MeasurementScore | null): string | null {
+  if (!a?.trapSet || !b?.trapSet || a.trapSet === b.trapSet) return null;
+  const words = { heldout: 'held-out traps', dev: 'dev traps' } as const;
+  return `not shown side by side: A reads the ${words[a.trapSet]}, B the ${words[b.trapSet]}`;
+}
+
 export function sourceFigures(meta: RunMeta): SourceFigures {
   const tasks: SourceFigures['tasks'] = [];
   const held = new Map<string, { repo: string; license: string; tasks: number }>();
   for (const [id, t] of Object.entries(meta.taskset.tasks).sort(([a], [b]) => a.localeCompare(b))) {
     if (!t.source) continue;
-    if (t.set === 'heldout') {
+    if (isHeldOut(t)) {
       const k = `${t.source.repo}\0${t.source.license}`;
       const e = held.get(k) ?? { repo: t.source.repo, license: t.source.license, tasks: 0 };
       e.tasks++;
@@ -1011,7 +1028,7 @@ export function sourceFigures(meta: RunMeta): SourceFigures {
 export function questionRows(meta: RunMeta, records: AttemptRecord[]): QuestionRow[] {
   const rank = (set: TaskMeta['set'] | null) => (set === 'trap' ? 0 : 1);
   return records
-    .filter((r) => r.status === 'finished' && !!r.question && meta.taskset.tasks[r.task]?.set !== 'heldout')
+    .filter((r) => r.status === 'finished' && !!r.question && !isHeldOut(meta.taskset.tasks[r.task]))
     .map((r) => ({ task: r.task, arm: r.arm, n: r.n, set: meta.taskset.tasks[r.task]?.set ?? null, outcome: r.outcome, text: r.question! }))
     .sort((a, b) => rank(a.set) - rank(b.set) || a.task.localeCompare(b.task) || a.arm.localeCompare(b.arm) || a.n - b.n);
 }
@@ -1116,6 +1133,8 @@ export type Comparison = {
   repeatable: { a: RepeatableFigures | null; b: RepeatableFigures | null };
   /** Each side's checklist figures, side by side, with no verdict; both null when the runs hold no checklist task. */
   checklist: { a: ChecklistFigures | null; b: ChecklistFigures | null; refused: string | null };
+  /** Why the trap scores are not set side by side: one side read held-out traps, the other dev traps. Null when they read the same, or one has none. Absent in comparisons made before it was recorded. */
+  trapRefused?: string | null;
   taskset: { version: string; fingerprint: string };
   models: string;
   /** The set and track the comparison reads: run B's headline. */
@@ -1180,12 +1199,12 @@ export function compareRuns(
     const rb = ob.get(task);
     if (!rb) continue;
     if (!ra.length || !rb.length) {
-      missing.push({ task: publicTaskId(b.meta, task), heldOut: b.meta.taskset.tasks[task]?.set === 'heldout', attemptsA: ra.length, attemptsB: rb.length });
+      missing.push({ task: publicTaskId(b.meta, task), heldOut: isHeldOut(b.meta.taskset.tasks[task]), attemptsA: ra.length, attemptsB: rb.length });
       continue;
     }
     const pA = pOf(ra);
     const pB = pOf(rb);
-    tasks.push({ task: publicTaskId(b.meta, task), heldOut: b.meta.taskset.tasks[task]?.set === 'heldout', attemptsA: ra.length, attemptsB: rb.length, pA, pB, difference: 100 * (pB - pA) });
+    tasks.push({ task: publicTaskId(b.meta, task), heldOut: isHeldOut(b.meta.taskset.tasks[task]), attemptsA: ra.length, attemptsB: rb.length, pA, pB, difference: 100 * (pB - pA) });
   }
   return {
     headers: { a: runHeader(a.meta, a.records), b: runHeader(b.meta, b.records) },
@@ -1194,13 +1213,14 @@ export function compareRuns(
     a: side(a, fa),
     b: side(b, fb),
     paired: comparePaired(oa, ob, { margin: o.margin, ...(o.resamples !== undefined ? { resamples: o.resamples } : {}), ...(o.seed !== undefined ? { seed: o.seed } : {}), blocked: [...blocked, ...forced.map((f) => `forced across a difference: ${f}`)] }),
-    flips: flips(oa, ob).map((f) => ({ ...f, task: publicTaskId(b.meta, f.task), heldOut: b.meta.taskset.tasks[f.task]?.set === 'heldout' })),
+    flips: flips(oa, ob).map((f) => ({ ...f, task: publicTaskId(b.meta, f.task), heldOut: isHeldOut(b.meta.taskset.tasks[f.task]) })),
     set: headlineSet(b.meta),
     track: headlineTrack(b.meta),
     forced,
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
     repeatable: { a: ra, b: rb },
     checklist: checklistSides(armChecklist(a.meta, a.records, a.arm, bootOf(a.meta, boot)), armChecklist(b.meta, b.records, b.arm, bootOf(b.meta, boot))),
+    trapRefused: trapSidesRefused(fa.trapScore, fb.trapScore),
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
     models: a.meta.models.name,
   };

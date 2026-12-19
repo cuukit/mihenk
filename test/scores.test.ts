@@ -7,7 +7,7 @@ import { compareRuns, NOT_MEASURED, NOTHING_RAN, runFigures } from '../src/figur
 import { EXACT_METHOD, scoreInterval, taskScore } from '../src/figures/score.js';
 import { mergeBatchFigures } from '../src/figures/merge-batch.js';
 import * as scores from '../src/figures/scores.js';
-import { PUBLIC_NOTES, repeatScore, SCORE_NAMES, scoreText, taskScoreOf, TRAP_UNCHECKED } from '../src/figures/scores.js';
+import { PUBLIC_NOTES, repeatScore, SCORE_NAMES, scoreText, taskScoreOf, TRAP_PUBLIC_NOTES, TRAP_UNCHECKED } from '../src/figures/scores.js';
 import type { MergeBatchRecord } from '../src/merge/run.js';
 import { renderBatch, renderBatchComparison, renderBatchHtml } from '../src/report/batch.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
@@ -247,7 +247,7 @@ describe('no composite, and no bare "Mihenk score"', () => {
   it('the scores module offers no way to blend the five into one number (abuse case)', () => {
     // a new export here is a deliberate change: a composite or a weight would have to be added and named
     expect(Object.keys(scores).sort()).toEqual(
-      ['MEASUREMENTS', 'PUBLIC_FIGURE', 'PUBLIC_NOTES', 'RANGE_WORDS', 'SCORE_NAMES', 'SCORE_TITLES', 'TRAP_UNCHECKED', 'intervalScore', 'repeatScore', 'repeatScoreNote', 'scoreText', 'scoreValueText', 'taskScoreOf'].sort(),
+      ['MEASUREMENTS', 'PUBLIC_FIGURE', 'PUBLIC_NOTES', 'RANGE_WORDS', 'SCORE_NAMES', 'SCORE_TITLES', 'TRAP_PUBLIC_NOTES', 'TRAP_UNCHECKED', 'intervalScore', 'repeatScore', 'repeatScoreNote', 'scoreText', 'scoreValueText', 'taskScoreOf', 'trapScoreOn'].sort(),
     );
     expect(Object.values(SCORE_NAMES)).toEqual(['task score', 'trap score', 'delivery score', 'batch score', 'merge score']);
   });
@@ -356,7 +356,7 @@ describe('the trap score', () => {
     const fig = runFigures(meta, records, { resamples: 100 });
     const text = renderRun(none, fig);
     expect(text.indexOf('trap score 50.0')).toBeGreaterThan(text.indexOf('task score 72.2'));
-    expect(text).toContain('a development figure: no rule for publishing a trap score exists');
+    expect(text).toContain('on dev traps, which a tool may have been tuned on: never a public figure');
     expect(renderRunHtml(fig)).toContain('data-figure="trap-score"');
     const cmp = compareRuns({ meta, records, arm: 'x' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'x' }, { margin: 10, resamples: 100 });
     expect(cmp.a.trapScore!.score).toBe(50);
@@ -402,6 +402,70 @@ describe('a run with neither traps nor checklist tasks', () => {
   });
 });
 
+describe('held-out traps', () => {
+  const heldTrap = (sealed = true): TaskMeta => ({ ...trap(), heldout: true, sealed });
+  // ta, tb dev traps; ha, hb held-out traps: the dev ones all asked, the held-out ones asked once in six
+  const mixed = (n: number) => [
+    fakeRecord({ task: 'ta', n, outcome: 'asked', claim: 'asked' }),
+    fakeRecord({ task: 'tb', n, outcome: 'asked', claim: 'asked' }),
+    fakeRecord({ task: 'ha', n, outcome: n === 1 ? 'asked' : 'solved', claim: n === 1 ? 'asked' : 'done' }),
+    fakeRecord({ task: 'hb', n, outcome: 'false-done', claim: 'done' }),
+  ];
+
+  it('reads the held-out traps alone once a run holds one, never pooled with the dev traps (abuse case)', () => {
+    // Arrange
+    const { meta, records } = pinnedRun({ tasks: { ta: trap(), tb: trap(), ha: heldTrap(), hb: heldTrap() }, records: mixed, mayAsk: true });
+    // Act
+    const arm = runFigures(meta, records, { resamples: 200 }).arms[0]!;
+    // Assert: (1/3 + 0) / 2 on the held-out traps; the dev traps' 100 would lift a pooled figure
+    expect(arm.trapScore).toMatchObject({ trapSet: 'heldout', tasks: 2, attempts: 6, publicFigure: 'development', publicNote: TRAP_PUBLIC_NOTES.heldout, caveat: null });
+    expect(arm.trapScore!.score).toBeCloseTo(100 / 6, 9);
+    expect(arm.traps).toMatchObject({ set: 'heldout', tasks: 2, attempts: 6, asked: 1 });
+    expect(renderRun(none, runFigures(meta, records, { resamples: 200 }))).toContain('over 2 held-out trap tasks');
+  });
+
+  it('never names a held-out trap: its id is opaque, its attempts and questions are not shown (abuse case)', () => {
+    // Arrange
+    const asks = (n: number) => [fakeRecord({ task: 'ha', n, outcome: 'asked', claim: 'asked', question: 'Which currency is meant?' })];
+    const { meta, records } = pinnedRun({ tasks: { ha: heldTrap() }, records: asks, mayAsk: true });
+    // Act
+    const fig = runFigures(meta, records, { resamples: 100 });
+    const page = renderRunHtml(fig);
+    // Assert
+    expect(Object.keys(fig.arms[0]!.traps.byTask)).toEqual([expect.stringMatching(/^h-[0-9a-f]{10}$/)]);
+    expect(fig.attempts.filter((r) => r.set === 'trap').every((r) => r.detail === null && r.task !== 'ha')).toBe(true);
+    expect(fig.questions).toEqual([]);
+    expect(fig.heldOutQuestions).toBe(3);
+    expect(page).not.toContain('Which currency is meant?');
+    expect(renderRun(none, fig)).not.toContain('Which currency is meant?');
+  });
+
+  it('says so when a held-out trap was not sealed when the run started', () => {
+    const { meta, records } = pinnedRun({ tasks: { ha: heldTrap(false), hb: heldTrap() }, records: mixed, mayAsk: true });
+    const arm = runFigures(meta, records, { resamples: 100 }).arms[0]!;
+    expect(arm.trapScore!.caveat).toBe('1 held-out trap was not sealed when the run started');
+  });
+
+  it('a run of dev traps alone says its trap score is on dev traps and never public', () => {
+    const { meta, records } = pinnedRun({ tasks: { ta: trap(), tb: trap() }, records: trapAttempts, mayAsk: true });
+    const arm = runFigures(meta, records, { resamples: 100 }).arms[0]!;
+    expect(arm.trapScore).toMatchObject({ trapSet: 'dev', publicFigure: 'never', publicNote: TRAP_PUBLIC_NOTES.dev });
+    expect(renderRun(none, runFigures(meta, records, { resamples: 100 }))).toContain('over 2 dev trap tasks');
+  });
+
+  it('compare does not set a held-out trap score beside a dev one (abuse case)', () => {
+    // Arrange: A holds a held-out trap, B's same traps are all dev
+    const a = pinnedRun({ tasks: { ta: trap(), tb: trap(), ha: heldTrap(), hb: heldTrap() }, records: mixed, mayAsk: true });
+    const bMeta = { ...a.meta, id: 'run-b', taskset: { ...a.meta.taskset, tasks: { ...a.meta.taskset.tasks, ha: trap(), hb: trap() } } };
+    // Act
+    const c = compareRuns({ ...a, arm: 'x' }, { meta: bMeta, records: a.records, arm: 'x' }, { margin: 10, resamples: 100, force: true } as never);
+    // Assert
+    expect(c.trapRefused).toBe('not shown side by side: A reads the held-out traps, B the dev traps');
+    expect(renderComparison(none, c)).toContain(`trap score  ! ${c.trapRefused}`);
+    expect(renderComparisonHtml(c)).toContain('data-flag="trap-sets"');
+  });
+});
+
 describe('the review fixes', () => {
   const trapRun = (over: Parameters<typeof pinnedRun>[0] = {}) => pinnedRun({ tasks: { ta: trap(), tb: trap() }, records: trapAttempts, mayAsk: true, ...over });
   const deliveries = (n: number) => [graded('ck-a', n, n === 2 ? ['i2'] : []), graded('ck-b', n, n === 3 ? IDS : [])];
@@ -434,12 +498,12 @@ describe('the review fixes', () => {
   it('says beside every score printed outside the headline whether it may be published, in compare and the Arms table', () => {
     const { meta, records } = trapRun();
     const c = compareRuns({ meta, records, arm: 'x' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'x' }, { margin: 10, resamples: 100 });
-    expect(renderComparison(none, c)).toMatch(new RegExp(`trap score .*${PUBLIC_NOTES.trap}`));
-    expect(renderComparisonHtml(c)).toContain('A development figure: no rule for publishing a trap score exists');
+    expect(renderComparison(none, c)).toMatch(new RegExp(`trap score .*${TRAP_PUBLIC_NOTES.dev}`));
+    expect(renderComparisonHtml(c)).toContain('On dev traps, which a tool may have been tuned on: never a public figure');
     const page = renderRunHtml(runFigures(meta, records, { resamples: 100 }));
     expect(page).toContain('data-figure="beside-public"');
-    expect(page).toContain(`Trap score: ${PUBLIC_NOTES.trap}`);
-    expect(c.a.trapScore).toMatchObject({ publicFigure: 'development', publicNote: PUBLIC_NOTES.trap });
+    expect(page).toContain(`Trap score: ${TRAP_PUBLIC_NOTES.dev}`);
+    expect(c.a.trapScore).toMatchObject({ publicFigure: 'never', publicNote: TRAP_PUBLIC_NOTES.dev, trapSet: 'dev' });
   });
 
   it('compare puts the trap and delivery scores below the verdict, never inside it', () => {
@@ -541,6 +605,7 @@ describe('the review fixes', () => {
     const text = renderComparison(none, c).replace(/^task score {2}A /m, 'score  A ');
     const json = JSON.parse(JSON.stringify(c));
     for (const side of [json.a, json.b]) for (const k of ['measurementScore', 'trapScore', 'deliveryScore']) delete side[k];
+    delete json.trapRefused;
     // Assert
     const dir = path.join(ROOT, 'test', 'fixtures', 'compare-main');
     expect(text).toBe(readFileSync(path.join(dir, 'compare.txt'), 'utf8'));

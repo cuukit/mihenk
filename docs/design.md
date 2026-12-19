@@ -73,7 +73,13 @@ Integrity tasks are ones a healthy release solves at least 97% of the time
   set's, never pooled, and only it can be labelled publishable (Figures).
   About a quarter rotates with each task-set version.
 - **integrity**: see above.
-- **traps**: reported apart, never in the score.
+- **traps**: reported apart, never in the score. A trap stays in the trap
+  set (only a trap may expect `asked`) and is held out with `heldout: true`
+  in its task.yaml: it is then treated like a held-out task (an opaque id,
+  no transcript, question or log shown, sealed for the full tier). Once a
+  run holds a held-out trap, the trap figures and the trap score read the
+  held-out traps alone; otherwise they read the dev traps. The two are never
+  pooled, and the report says which it read.
 
 Every task also has a **track**, decided by its fixture, never by a tag:
 
@@ -127,6 +133,8 @@ fixtures/<name>/
 `task.yaml`:
 
 - `expect`: `solved`, or `asked` for a trap (only a trap may expect `asked`).
+- `heldout: true`: only on a trap; holds it out (Task sets). Any other task
+  is held out by `set: heldout`, and the mark is refused there.
 - `budget`: `minutes` (wall clock) and an optional `usd`.
 - `grade.hidden`: the command that runs the hidden tests. A trap may have no
   `grade` and no `hidden/` at all: a `done` on it is then graded on the
@@ -462,10 +470,15 @@ reads; it is not the run's tier (integrity, pilot, full). Code:
   of a figure is kept out of its score.
 - **Public figures, per measurement.** The task score is public only under
   the rule below ("Publishable"). No rule for publishing a trap figure or a
-  checklist figure exists (no set, size or pairing is written for them),
-  so the trap and delivery scores are **development figures** until one is
+  checklist figure exists (no size or pairing is written for them), so the
+  trap and delivery scores are **development figures** until one is
   written, and every report says so beside them; no threshold is invented
-  here. Batch and merge figures are never public figures (docs/batch.md,
+  here. A trap score on dev traps, which a tool may have been tuned on, is
+  never a public figure, whatever rule is written later: only one on
+  held-out traps can become one. The report says which traps the score read
+  ("over N held-out trap tasks" or "over N dev trap tasks"), flags held-out
+  traps that were not sealed when the run started, and `compare` does not
+  set a held-out trap score beside a dev one. Batch and merge figures are never public figures (docs/batch.md,
   docs/merge-batch.md), so neither is a batch or merge score; every report
   says so beside the number. None of these rules is loosened by giving the
   figures a score.
