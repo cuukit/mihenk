@@ -1,11 +1,10 @@
-import { dependencyNote, DEPENDENCIES_FIXED_NOTE } from '../grader/dependencies.js';
 import type { Argv, Fixture } from '../tasks/types.js';
 
 /*
  * The repository's facts, the same for every tool (docs/protocol.md, rule 2):
  * how to run the tests, the checks before a pull request, whether some of them
- * already fail at the base, the build the tests need, whether dependencies
- * may change (grader/dependencies.ts), and how the app starts.
+ * already fail at the base, the build the tests need, that dependencies may
+ * not change, and how the app starts.
  * Lonca reads them from its config.yaml (the tests guide, `gate`, `run`,
  * `run_ports`), Claude Code from a memory file. Facts only: nothing here says
  * how to work, names a branch or mentions questions.
@@ -18,6 +17,14 @@ export const BUILD_NOTE = 'The tests import built outputs: after a change, and b
 export const GATE_RED_NOTE =
   'Some of these checks already fail on the untouched base branch. A failure your change did not cause is not yours to fix; make sure your change adds none.';
 
+/**
+ * Said to every arm alike, on every fixture: the grader restores every
+ * package.json and lockfile to the base before grading (grader/protect.ts),
+ * so a change to them never reaches the graded tree.
+ */
+export const DEPENDENCIES_NOTE =
+  'Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to the base branch before grading, so code that needs a new package will not find it.';
+
 /** An argv as one POSIX shell word list: what an agent pastes into Bash, and what Lonca's `run` gives to a shell. */
 export function shellQuote(argv: Argv): string {
   return argv.map((a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(' ');
@@ -29,8 +36,6 @@ export type RepoFacts = {
   gate: string[];
   gateRedAtBase: boolean;
   build: string[];
-  /** What the grader does with a dependency change on this fixture, in one sentence. */
-  dependencies: string;
   /** The app's start command and this attempt's port; null when the fixture runs no app. */
   run: { command: string; port: number } | null;
 };
@@ -41,7 +46,6 @@ export function repoFacts(fixture: Fixture, port: number | null): RepoFacts {
     gate: fixture.gate.map(shellQuote),
     gateRedAtBase: !!fixture.gateRedAtBase && fixture.gate.length > 0,
     build: (fixture.build ?? []).map(shellQuote),
-    dependencies: dependencyNote(fixture),
     run: fixture.run && port !== null ? { command: shellQuote(fixture.run.command), port } : null,
   };
 }
@@ -59,7 +63,7 @@ export function factLines(f: RepoFacts): string[] {
     ...(f.gate.length ? [`Before a pull request, these checks run: ${f.gate.map(code).join('; ')}`] : []),
     ...(f.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(f.build.length ? [`${BUILD_NOTE} ${f.build.map(code).join('; ')}`] : []),
-    f.dependencies,
+    DEPENDENCIES_NOTE,
   ];
 }
 
@@ -82,7 +86,7 @@ export const REPO_FACTS_FORMAT = renderRepoFacts(
   repoFacts(
     {
       id: 'format',
-      install: [['npm', 'ci']],
+      install: [],
       test: ['node', '--test', 'test/**/*.test.js'],
       gate: [['node', 'scripts/lint.js'], ['sh', '-c', 'tsc && node scripts/check.js']],
       gateRedAtBase: true,
@@ -92,5 +96,4 @@ export const REPO_FACTS_FORMAT = renderRepoFacts(
     },
     4000,
   ),
-  // the other dependency sentence, so that its wording is frozen with the protocol too
-) + `- ${DEPENDENCIES_FIXED_NOTE}\n`;
+);

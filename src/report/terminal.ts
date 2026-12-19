@@ -123,6 +123,7 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
       }
     }
     L.push(`  human effort  ${p('quiet', humanEffortLine(f))}`);
+    if (f.dependencyChanges?.attempts) L.push(`  dependency files  ${p('quiet', dependencyChangesLine(f.dependencyChanges))}`);
     for (const [dim, list] of Object.entries(f.slices)) {
       if (!list.length) continue;
       L.push(`  by ${dim}  ${list.map((s) => (s.tooFew ? p('quiet', `${s.value}: too few (${s.tasks})`) : `${s.value}: ${s.score!.toFixed(1)} (${s.tasks})`)).join(' · ')}`);
@@ -191,6 +192,11 @@ export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'compl
 }
 
 /** The standing replies an arm needed, in one line (docs/protocol.md). */
+/** Attempts whose branch changed dependency files: a note beside the outcomes, never part of them. */
+export function dependencyChangesLine(d: NonNullable<ArmFigures['dependencyChanges']>): string {
+  return `${d.attempts} attempt(s) changed a package.json or lockfile, restored to the base before grading${d.unresolved ? `; in ${d.unresolved} the failing tests showed an added package's import unresolved` : ''}; a note, not an outcome`;
+}
+
 export function humanEffortLine(f: ArmFigures): string {
   const h = f.humanEffort;
   if (!h.measured) return 'not measured: a protocol-1 run gave no replies';

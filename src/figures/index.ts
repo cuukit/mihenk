@@ -7,6 +7,7 @@ import { isHeldOut, type Track } from '../tasks/types.js';
 import { comparePaired, flips, type Flip, type PairedComparison } from './compare.js';
 import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
+import { dependencyNote } from '../grader/manifests.js';
 import { intervalScore, taskScoreOf, trapScoreOn, type MeasurementScore } from './scores.js';
 import { consistency, taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
@@ -125,7 +126,8 @@ export type AttemptRow = {
   track: Track;
   source: TaskSource | null;
   gateRedAtBase: boolean;
-  detail: { claim: AttemptRecord['claim']; reason: string; question: string | null; error: string | null; graderTail: string | null } | null;
+  /** `dependencies`: the note on a branch that changed dependency files (restored before grading); null when it changed none. */
+  detail: { claim: AttemptRecord['claim']; reason: string; question: string | null; error: string | null; graderTail: string | null; dependencies?: string | null } | null;
 };
 
 /** The words for an arm whose trap and false-stop figures are not measured. */
@@ -224,6 +226,13 @@ export type ArmFigures = {
   /** Asked on a scoring task: after the reply limit, or on a question the tool keeps for the person. */
   falseStop: { measured: boolean; attempts: number; asked: number; rate: number | null };
   humanEffort: HumanEffort;
+  /**
+   * Finished attempts whose branch changed dependency files, all restored
+   * before grading (grader/manifests.ts), and of those the ones whose failing
+   * output showed an added package's import unresolved. A note, never part of
+   * an outcome. Absent in figures made before it was recorded.
+   */
+  dependencyChanges?: { attempts: number; unresolved: number };
   infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
   leaks: { count: number; attempts: string[] };
   profile: ProfileSummary;
@@ -661,6 +670,10 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       byOutcome: trapByOutcome,
     },
     falseStop: { measured: mayAsk, attempts: scoringCounted.length, asked: stops, rate: mayAsk && scoringCounted.length ? stops / scoringCounted.length : null },
+    dependencyChanges: {
+      attempts: finished.filter((r) => r.grader?.dependencies).length,
+      unresolved: finished.filter((r) => r.grader?.dependencies?.unresolved?.length).length,
+    },
     humanEffort: {
       measured: effortMeasured,
       attempts: scoringCounted.length,
@@ -955,7 +968,14 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
       gateRedAtBase: !!t?.gateRedAtBase,
       detail: isHeldOut(t)
         ? null
-        : { claim: r.claim, reason: r.reason, question: r.question ?? null, error: r.error ?? null, graderTail: graderTails?.get(attemptKey(r)) ?? null },
+        : {
+            claim: r.claim,
+            reason: r.reason,
+            question: r.question ?? null,
+            error: r.error ?? null,
+            graderTail: graderTails?.get(attemptKey(r)) ?? null,
+            dependencies: r.grader?.dependencies ? dependencyNote(r.grader.dependencies) : null,
+          },
     };
   });
 }

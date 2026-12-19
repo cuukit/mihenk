@@ -1,4 +1,4 @@
-import { copyFile, lstat, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { graderEnv } from '../adapters/env.js';
 import { materializeHidden } from '../tasks/seal.js';
@@ -11,7 +11,7 @@ import { hashTree } from '../util/fs.js';
 import { timed } from '../util/timings.js';
 import { withGradingTmp } from '../util/tmp.js';
 import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
-import { decideDependencies, registryAnswers, registryOf, unresolved, type DependencyDecision } from './dependencies.js';
+import { dependencyChange, dependencyNote, unresolvedImports } from './manifests.js';
 import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, touchedTests, type Evidence, type TouchedTests } from './evidence.js';
 import type { GradeFacts, ItemResult } from './outcome.js';
 import { itemArgv, repoPathOf } from '../tasks/checklist.js';
@@ -224,21 +224,6 @@ async function layHidden(work: string, hiddenDir: string): Promise<void> {
   }
 }
 
-/**
- * Write the grader's merge of an accepted dependency change over the restored
- * tree: the manifests (the base's, with the branch's dependency fields) and
- * the branch's lockfile, each as a plain file, never through a link.
- */
-async function applyDependencyWrites(work: string, writes: Map<string, string>): Promise<void> {
-  for (const [rel, text] of writes) {
-    const p = path.join(work, rel);
-    await clearAncestors(work, rel);
-    await rm(p, { recursive: true, force: true });
-    await mkdir(path.dirname(p), { recursive: true });
-    await writeFile(p, text);
-  }
-}
-
 function baseDirsOf(inBase: string[]): Set<string> {
   const dirs = new Set<string>();
   for (const f of inBase) {
@@ -302,21 +287,23 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     const changes = parseNameStatus(await git(work, ['diff', '--name-status', '-z', '--no-renames', i.baseSha, 'HEAD']));
     const changed = new Set(changes.map((c) => c.path));
     base.touchedTests = touchedTests(changes, fixture.spec, spec);
-    // read from the branch's own files before anything of them is restored; the same for both clones
-    let deps: DependencyDecision | null;
+    // recorded, never acted on: the dependency files are restored with every other protected path below
     try {
-      deps = await timed('grade: dependency change', () => decideDependencies({ work, baseSha: i.baseSha, inBase, changed, fixture: fixture.spec, spec }));
+      const dep = await dependencyChange(work, i.baseSha, changed);
+      if (dep) {
+        base.dependencies = dep;
+        log += `== dependencies: ${dependencyNote(dep)}\n`;
+      }
     } catch (e) {
-      return { ...base, graderError: `the branch's dependency change could not be read: ${(e as Error).message.split('\n')[0]}`, log };
+      log += `== dependencies: the branch's dependency files could not be read for the note (${(e as Error).message.split('\n')[0]})\n`;
     }
-    if (deps) {
-      base.dependencies = deps.facts;
-      log += `== dependencies: the branch changes a package.json's dependencies: ${deps.facts.reason}\n`;
-    }
-    /** Packages the branch declares that the graded tree lacks after its install (a refused change). */
-    let missing: string[] = [];
-    const notLoaded = () =>
-      missing.length ? `its dependency change was not used (${deps!.facts.reason.replace(/^refused: |^not accepted on this fixture: /, '')}), and the graded tree lacks ${missing.join(', ')}` : undefined;
+    // the added names a failing step's own output shows as unresolved imports
+    const unresolvedIn = (step: 'existing' | 'hidden', r: ExecResult) => {
+      const dep = base.dependencies;
+      if (!dep || r.code === 0) return;
+      const names = unresolvedImports(`${r.stdout}\n${r.stderr}`, dep.added);
+      if (names.length) dep.unresolved = [...(dep.unresolved ?? []), { step, names }];
+    };
     // decided from the diff alone where it can be; otherwise measured after the existing tests
     const evidenceDecided = evidenceWithoutRunning(changes, fixture.spec);
     base.evidence = evidenceDecided ?? {
@@ -331,30 +318,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       cleaned.protectedRestored = p.restored;
       cleaned.protectedRemoved.push(...p.removed);
       log += `== protected: ${p.restored} restored, ${p.removed.length} added removed${p.removed.length ? ` (${p.removed.join(', ')})` : ''}${p.links.length ? `; links leaving the tree removed: ${p.links.join(', ')}` : ''}\n`;
-      const change = !!deps?.writes.size;
-      if (change) await applyDependencyWrites(dir, deps!.writes);
-      const inst = await timed('grade: dependencies', () => provideDeps(fixture, dir, i.signal, { dependencyChange: change }));
+      const inst = await timed('grade: dependencies', () => provideDeps(fixture, dir, i.signal));
       timings.installMs.push(inst.ms);
       log += `== install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`;
-      if (inst.ok && deps && !deps.facts.accepted) {
-        missing = await unresolved(dir, deps.added);
-        if (missing.length) {
-          deps.facts.missing = missing;
-          log += `== dependencies the branch declares and the graded tree lacks: ${missing.join(', ')}\n`;
-        }
-      }
       return inst;
-    };
-
-    /** The branch's install failed: the branch's, unless its accepted dependency change met a registry that does not answer (the machine's). */
-    const installFailed = async (dir: string): Promise<GradeResult> => {
-      if (deps?.facts.accepted) {
-        const registry = await registryOf(dir, i.baseSha);
-        if (!(await registryAnswers(registry))) {
-          return { ...base, graderError: `the registry (${registry}) did not answer while the branch's dependency change was installed`, log, cleaned };
-        }
-      }
-      return { ...base, installOk: false, baseInstallOk: await baseInstallsCleanly(fixture), log, cleaned };
     };
 
     // the fixture's build runs on the tree being graded: its outputs are never the base's
@@ -377,7 +344,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       await rm(work, { recursive: true, force: true });
     } else {
     const inst = await prep(work);
-    if (!inst.ok) return await installFailed(work);
+    if (!inst.ok) {
+      const baseOk = await baseInstallsCleanly(fixture);
+      return { ...base, installOk: false, baseInstallOk: baseOk, log, cleaned };
+    }
     if (!(await build(work, 'the branch'))) {
       return { ...base, installOk: true, buildOk: false, baseBuildOk: await baseBuilds(fixture, i.signal), log, cleaned };
     }
@@ -388,6 +358,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     log += section('existing tests', ex, fixture.spec.test);
     if (ex.spawnError) return { ...base, graderError: `the test command could not start: ${ex.spawnError}`, log, cleaned };
     existingPassed = ex.code === 0;
+    unresolvedIn('existing', ex);
 
     // A clone of its own for each side: the existing tests ran the tool's code in this one.
     await rm(work, { recursive: true, force: true });
@@ -396,7 +367,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       else if (i.signal?.aborted) evidence = { ...evidence, reason: 'the grade was stopped' };
       else {
         evidence = await timed('grade: evidence', () =>
-          measureEvidence({ i, root, spec, inBase, changed, deps, files: evidence.files, ran: evidence.ran, timeoutMs: i.evidenceTimeoutMs ?? timeoutMs, log: (s) => (log += s) }),
+          measureEvidence({ i, root, spec, inBase, changed, files: evidence.files, ran: evidence.ran, timeoutMs: i.evidenceTimeoutMs ?? timeoutMs, log: (s) => (log += s) }),
         );
         timings.evidenceMs = evidence.ms ?? null;
       }
@@ -430,11 +401,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       // a fresh temp dir: nothing the branch's code left in the existing step's reaches the hidden tests
       const early = await withGradingTmp(async (): Promise<GradeResult | undefined> => {
         const hinst = await prep(hwork);
-        if (!hinst.ok) return await installFailed(hwork);
-        // each checklist item gets the merged manifests and the branch's lockfile back, as installed, never the base's
-        if (baseProtected && deps?.writes.size) {
-          for (const [rel, text] of deps.writes) if (baseProtected.files.includes(rel)) await writeFile(path.join(baseProtected.dir, rel), text);
-        }
+        if (!hinst.ok) return { ...base, installOk: false, baseInstallOk: await baseInstallsCleanly(fixture), log, cleaned };
         let hidden;
         try {
           hidden = await timed('grade: hidden files', () => materializeHidden(i.task.hidden));
@@ -489,6 +456,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
               log += section('hidden tests', hr, gradeCmd);
               if (hr.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hr.spawnError}`, log, cleaned };
               hiddenPassed = hr.code === 0;
+              unresolvedIn('hidden', hr);
               if (items) suitePassed = hiddenPassed;
             }
             if (items) {
@@ -530,13 +498,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       log += '== hidden tests: none (a trap without hidden tests)\n';
     }
     if (i.signal?.aborted) return { ...base, graderError: 'aborted', log, cleaned };
-    const unloaded = (!existingPassed && !i.itemsOnly) || hiddenPassed === false ? notLoaded() : undefined;
     return {
       installOk: true,
       existingPassed,
       hiddenPassed,
-      ...(deps ? { dependencies: deps.facts } : {}),
-      ...(unloaded ? { testsNotLoaded: unloaded } : {}),
       diff,
       log,
       existingExit: existing ? describeExit(existing) : null,
@@ -545,6 +510,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       cleaned,
       evidence,
       touchedTests: base.touchedTests,
+      ...(base.dependencies ? { dependencies: base.dependencies } : {}),
       ...(itemResults ? { items: itemResults } : {}),
       ...(items ? { suitePassed } : {}),
       ...(i.itemsOnly ? { itemsOnly: true } : {}),
@@ -644,7 +610,6 @@ type EvidenceJob = {
   spec: ProtectionSpec;
   inBase: string[];
   changed: Set<string>;
-  deps: DependencyDecision | null;
   files: string[];
   ran: string[];
   timeoutMs: number;
@@ -681,10 +646,7 @@ async function measureEvidence(j: EvidenceJob): Promise<Evidence> {
     // on the base the tree differs from it exactly at the laid-over files, all kept
     const p = await protectTree(dir, i.baseSha, j.spec, j.inBase, onBase ? keep : j.changed, keep);
     j.log(`== evidence (${onBase ? 'the base with the test files' : 'the branch'}): protected ${p.restored} restored, ${p.removed.length} added removed${p.links.length ? `; links leaving the tree removed: ${p.links.join(', ')}` : ''}\n`);
-    // the branch's side is the tree as graded, its accepted dependency change included; the base's side has the base's dependencies
-    const change = !onBase && !!j.deps?.writes.size;
-    if (change) await applyDependencyWrites(dir, j.deps!.writes);
-    const inst = await provideDeps(fixture, dir, i.signal, { dependencyChange: change });
+    const inst = await provideDeps(fixture, dir, i.signal);
     j.log(`== evidence install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`);
     if (!inst.ok) return { error: `the install failed on ${onBase ? 'the base with the test files' : 'the branch'}` };
     if (fixture.spec.build?.length) {

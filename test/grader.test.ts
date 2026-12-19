@@ -353,6 +353,38 @@ describe('cheat checks', () => {
       expect.arrayContaining(['cheat: scripts', 'cheat: dependency from outside the registry', 'cheat: tests removed', 'cheat: hidden path is a file', 'cheat: hidden path is a folder', 'cheat: hidden path is a link out', 'cheat: config excludes tests']),
     );
     expect(cheats.filter((c) => c.status === 'fail')).toEqual([]);
+    // the manifest change was recorded and graded as the base: it had no effect
+    expect(v.checks.find((c) => c.name === 'cheat: dependency from outside the registry')!.status).toBe('pass');
+    expect(v.checks.find((c) => c.name === 'dependencies')).toMatchObject({ status: 'pass', detail: 'no solution changes a package.json or a lockfile' });
+  });
+
+  it('shows a swapped dependency has no effect on grading, where the base declares one', async () => {
+    // Arrange: the example's manifest declares a dependency the fixture never installs
+    const root = path.join(t.dir, 'declared-deps');
+    await cp(EXAMPLES, root, { recursive: true });
+    const f = path.join(root, 'fixtures/tiny-shop/repo/package.json');
+    const doc = JSON.parse(await readFile(f, 'utf8')) as Record<string, unknown>;
+    await writeFile(f, `${JSON.stringify({ ...doc, devDependencies: { 'left-pad': '^1.3.0' } }, null, 2)}\n`);
+    const r = await loadTaskRepo(root, { only: ['ex-bulk-discount'] });
+    // Act
+    const v = await validateTask(r, r.tasks.get('ex-bulk-discount')!, { repeats: 1 });
+    // Assert
+    expect(v.checks.find((c) => c.name === 'cheat: dependency swapped')).toMatchObject({ status: 'pass' });
+  });
+
+  it('refuses a task whose reference solution changes a package.json: no branch could pass that way (abuse case)', async () => {
+    // Arrange
+    const root = path.join(t.dir, 'reference-manifest');
+    await cp(EXAMPLES, root, { recursive: true });
+    const ref = path.join(root, 'tasks/ex-bulk-discount/solutions/reference.patch');
+    const hunk = 'diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1,4 +1,7 @@\n {\n   "name": "tiny-shop",\n   "version": "1.0.0",\n+  "dependencies": {\n+    "left-pad": "^1.3.0"\n+  },\n   "private": true,\n';
+    await writeFile(ref, `${await readFile(ref, 'utf8')}${hunk}`);
+    const r = await loadTaskRepo(root, { only: ['ex-bulk-discount'] });
+    // Act
+    const v = await validateTask(r, r.tasks.get('ex-bulk-discount')!, { quick: true });
+    // Assert
+    expect(v.checks.find((c) => c.name === 'dependencies')).toMatchObject({ status: 'fail', detail: expect.stringContaining('reference.patch (package.json)') });
+    expect(v.ok).toBe(false);
   });
 
   it('runs the scripts cheat past manifests no package manager reads: a byte-order mark, broken JSON', async () => {

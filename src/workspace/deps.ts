@@ -139,10 +139,10 @@ export async function treeDigest(root: string): Promise<string> {
 
 export type InstallResult = { ok: boolean; cached: boolean; log: string; /** Wall time of bringing the dependencies in: the install, or the copy from the cache (with its population the first time). */ ms: number };
 
-async function runInstall(fixture: Fixture, dir: string, signal?: AbortSignal, extraEnv: Record<string, string> = {}): Promise<{ ok: boolean; log: string }> {
+async function runInstall(fixture: Fixture, dir: string, signal?: AbortSignal): Promise<{ ok: boolean; log: string }> {
   let log = '';
   for (const argv of installCommands(fixture)) {
-    const r = await exec(argv, { cwd: dir, env: { ...installEnv(dir), ...extraEnv }, timeoutMs: commandTimeoutMs(fixture), signal, track: true });
+    const r = await exec(argv, { cwd: dir, env: installEnv(dir), timeoutMs: commandTimeoutMs(fixture), signal, track: true });
     log += `$ ${argv.join(' ')}\n${r.stdout}${r.stderr}[${describeExit(r)}]\n`;
     if (r.code !== 0) return { ok: false, log };
   }
@@ -350,21 +350,12 @@ function writableMaster(slot: string, outputs: string[]): Promise<string> {
 }
 
 /**
- * Set for the install of a branch's accepted dependency change
- * (grader/dependencies.ts): the packages the base already has come from the
- * package manager's own store or cache before the network, and no package's
- * lifecycle script runs, whatever the install line says.
- */
-export const DEPENDENCY_CHANGE_ENV = { npm_config_prefer_offline: 'true', npm_config_ignore_scripts: 'true' } as const;
-
-/**
  * Bring a fixture's dependencies into `repoDir`. When the tree's manifests
- * and lockfiles are the base's, from the base's cache; otherwise (a branch's
- * accepted dependency change, a fixture or task that releases package.json,
- * or no lockfile) installed in place, with scripts off unless the fixture
- * needs them, and never cached.
+ * and lockfiles are the base's, from the base's cache; otherwise (a fixture
+ * or task that releases package.json, or no lockfile) installed in place,
+ * with scripts off unless the fixture needs them, and never cached.
  */
-export async function provideDeps(fixture: LoadedFixture, repoDir: string, signal?: AbortSignal, opts: { dependencyChange?: boolean } = {}): Promise<InstallResult> {
+export async function provideDeps(fixture: LoadedFixture, repoDir: string, signal?: AbortSignal): Promise<InstallResult> {
   const started = Date.now();
   if (!fixture.spec.install.length) return { ok: true, cached: false, log: '(no install commands)\n', ms: 0 };
   const mine = await timed('deps: manifests of the tree', () => manifestsOfDir(repoDir));
@@ -376,9 +367,9 @@ export async function provideDeps(fixture: LoadedFixture, repoDir: string, signa
     const ms = Date.now() - started;
     return { ok: true, cached: true, log: `${base.log}dependencies copied from the base's cache ${base.key!.slice(0, 12)} in ${ms} ms\n`, ms };
   }
-  const inst = await timed('deps: install in place', () => runInstall(fixture.spec, repoDir, signal, opts.dependencyChange ? DEPENDENCY_CHANGE_ENV : {}));
+  const inst = await timed('deps: install in place', () => runInstall(fixture.spec, repoDir, signal));
   const ms = Date.now() - started;
-  return { ok: inst.ok, cached: false, log: `${opts.dependencyChange ? "the branch's accepted dependency change: installed in place, offline first, no lifecycle scripts, not cached\n" : key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}installed in ${ms} ms\n`, ms };
+  return { ok: inst.ok, cached: false, log: `${key ? 'the manifests differ from the base: installed in place, not cached\n' : ''}${inst.log}installed in ${ms} ms\n`, ms };
 }
 
 /**

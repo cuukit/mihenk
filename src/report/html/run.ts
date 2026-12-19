@@ -1,4 +1,4 @@
-import { checklistLines, DETECTION_NOTE, falseStopBeside, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { checklistLines, dependencyChangesLine, DETECTION_NOTE, falseStopBeside, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
 import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
@@ -505,6 +505,7 @@ function detailRow(r: AttemptRow, id: string): Raw {
 <dt>Claim</dt><dd>${d.claim ?? 'none'}</dd>
 <dt>Why this outcome</dt><dd>${d.reason || '—'}</dd>
 <dt>Question asked</dt><dd>${d.question ?? html`<span class="quiet">none</span>`}</dd>
+${d.dependencies ? html`<dt>Dependency files</dt><dd>${d.dependencies}</dd>` : ''}
 ${d.error ? html`<dt>Error</dt><dd><pre class="log">${d.error}</pre></dd>` : ''}
 <dt>Models used</dt><dd>${r.models.length ? r.models.join(', ') : 'none recorded'}</dd>
 <dt>Grader log, last lines</dt><dd>${d.graderTail ? html`<pre class="log">${d.graderTail}</pre>` : html`<span class="quiet">not loaded</span>`}</dd>
@@ -534,6 +535,9 @@ ${detailRow(r, id)}
 <label>Task<input id="f-text" type="search" placeholder="id or title"></label>
 </div>
 <p id="attempts-status" class="quiet small" aria-live="polite">${visible.length} attempts.</p>
+${fig.arms
+  .filter((f) => f.dependencyChanges?.attempts)
+  .map((f) => html`<p class="quiet small" data-figure="dependency-changes"><span class="id">${f.arm}</span>: ${dependencyChangesLine(f.dependencyChanges!)}.</p>`)}
 <div class="scroll"><table id="attempts"><thead><tr>${sortTh('Task', 'task')}${sortTh('Arm', 'arm')}${sortTh('#', 'n', true, 'num')}${sortTh('Outcome', 'outcome')}${sortTh('Cost', 'cost', true, 'num')}${sortTh('Time', 'wall', true, 'num')}<th scope="col" class="num">Turns</th><th scope="col">Detail</th></tr></thead>
 ${groups}
 </table></div>

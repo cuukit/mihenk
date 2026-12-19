@@ -4,8 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
 import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
-import { factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
-import { DEPENDENCIES_FIXED_NOTE } from '../src/grader/dependencies.js';
+import { DEPENDENCIES_NOTE, factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -309,7 +308,18 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
 
   it('a fixture without a gate, build or app gives only the test line and the dependency sentence, to both (abuse case: no empty facts)', () => {
     const bare: Fixture = { ...fixture, gate: [], gateRedAtBase: true };
-    expect(renderRepoFacts(repoFacts(bare, 5000))).toBe(`# Repository facts\n\n- Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n- ${DEPENDENCIES_FIXED_NOTE}\n`);
-    expect(((configTemplate(bare, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide).toBe(`Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n${DEPENDENCIES_FIXED_NOTE}`);
+    expect(renderRepoFacts(repoFacts(bare, 5000))).toBe(`# Repository facts\n\n- Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n- ${DEPENDENCIES_NOTE}\n`);
+    expect(((configTemplate(bare, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide).toBe(`Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n${DEPENDENCIES_NOTE}`);
+  });
+
+  it('tells every fixture the same dependency sentence, whatever its install or package manager', () => {
+    const installs: Fixture['install'][] = [[], [['npm', 'ci']], [['sh', '-c', 'corepack pnpm install --frozen-lockfile']], [['yarn', 'install', '--immutable']], [['npm', 'install', '--no-package-lock']]];
+    for (const install of installs) {
+      const f: Fixture = { ...fixture, install };
+      expect(factLines(repoFacts(f, null)).filter((l) => l === DEPENDENCIES_NOTE)).toHaveLength(1);
+      expect(renderRepoFacts(repoFacts(f, 5000))).toContain(`- ${DEPENDENCIES_NOTE}\n`);
+      expect(((configTemplate(f, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
+    }
+    expect(DEPENDENCIES_NOTE).toBe('Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to the base branch before grading, so code that needs a new package will not find it.');
   });
 });

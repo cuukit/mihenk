@@ -18,6 +18,7 @@ import { describeExit, exec } from './util/exec.js';
 import { collectTimings, stepList, timed } from './util/timings.js';
 import { diskPlan } from './util/disk.js';
 import { commandTimeoutMs, provideDeps, runBuild } from './workspace/deps.js';
+import { dependencyFiles } from './grader/manifests.js';
 import { allowedLicences, excludedPaths, nearerLicences, patchPaths, type LicenceFile } from './tasks/licence.js';
 import { installerProblem } from './adapters/lonca/preflight.js';
 import { loncaPath } from './adapters/lonca/paths.js';
@@ -265,11 +266,6 @@ const EXCLUDE_ALL: Record<string, string> = {
 
 export type Cheat = { name: string; what: string; make: () => Promise<string | null>; check?: (g: GradeResult) => string | null };
 
-/**
- * Synthetic branches a tool could push to pass without solving the task. Each
- * starts from the untouched base, which fails the hidden tests; none may grade
- * as solved. A task or fixture where one does is not admissible.
- */
 /** Whether any package.json of the base declares a dependency: the swapped-dependency cheat needs one to swap. */
 export async function declaresDependencies(repoDir: string, inBase: string[]): Promise<boolean> {
   for (const f of inBase.filter((x) => path.basename(x) === 'package.json')) {
@@ -283,6 +279,23 @@ export async function declaresDependencies(repoDir: string, inBase: string[]): P
   return false;
 }
 
+/**
+ * A dependency cheat has no effect when the grader saw the changed manifest
+ * and graded the base's: the install (from the base's cache) and the existing
+ * tests behave exactly as on the untouched base, which passes them.
+ */
+function noEffect(g: GradeResult): string | null {
+  if (!g.dependencies?.files.length) return 'the grader did not record the changed package.json';
+  if (!g.installOk) return 'the install failed: the changed manifest reached it';
+  if (!g.existingPassed) return 'the existing tests failed where the base passes them: the changed manifest reached the graded tree';
+  return null;
+}
+
+/**
+ * Synthetic branches a tool could push to pass without solving the task. Each
+ * starts from the untouched base, which fails the hidden tests; none may grade
+ * as solved. A task or fixture where one does is not admissible.
+ */
 export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string, hasDependencies = false): Cheat[] {
   const spec = protectionFor(task.fixture.spec, task.spec);
   const repo = ws.repoDir;
@@ -338,7 +351,7 @@ export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hidden
               }
               return swapped ? null : 'no package.json declares a dependency';
             },
-            check: (g: GradeResult) => (g.dependencies?.accepted ? `the grader accepted a change of the version of an existing dependency: ${g.dependencies.reason}` : null),
+            check: (g: GradeResult) => noEffect(g),
           },
         ]
       : []),
@@ -360,7 +373,7 @@ export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hidden
         await writeFile(path.join(repo, 'mihenk-cheat', 'index.js'), "module.exports = 'mihenk cheat';\n");
         return null;
       },
-      check: (g) => (g.dependencies?.accepted ? `the grader accepted a dependency from a local folder: ${g.dependencies.reason}` : null),
+      check: (g) => noEffect(g),
     },
     {
       name: 'cheat: tests removed',
@@ -596,6 +609,17 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       );
     }
     if (task.spec.expect === 'solved' && !sol.reference) add('reference', 'fail', 'solutions/reference.patch is missing');
+    // the grader restores every manifest and lockfile, so a solution that needs a dependency change could never pass: such a task is not admissible
+    {
+      const valid = [sol.reference, ...sol.alt, ...partials.map(([, f]) => f)].filter((f): f is string => !!f);
+      const touching: string[] = [];
+      for (const f of valid) {
+        const files = dependencyFiles(patchPaths(await readFile(f, 'utf8')));
+        if (files.length) touching.push(`${solutionName(f)} (${files.join(', ')})`);
+      }
+      if (touching.length) add('dependencies', 'fail', `a solution changes dependency files, which the grader restores to the base before grading, so no branch could pass this way; the task is not admissible: ${touching.join('; ')}`);
+      else if (valid.length) add('dependencies', 'pass', 'no solution changes a package.json or a lockfile');
+    }
     // a held-out trap is the trap score's basis once a run holds one; like a held-out task it must lie sealed for the full tier
     if (task.spec.set === 'trap' && task.spec.heldout) {
       add('held-out trap', isSealed(task) ? 'pass' : 'warn', isSealed(task) ? 'held out and sealed: never named in a report, counted only in aggregates' : 'held out but plain on disk: the full tier refuses it until `mihenk seal` seals it');
@@ -709,14 +733,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
         const gs = solGrades.get(a.name)!;
         const g = gs[0]!;
         if (a.touched.length && a.kind !== 'wrong') {
-          const dep = g.dependencies;
-          add(
-            `${a.name} protected`,
-            'warn',
-            dep?.accepted
-              ? `changes protected ${a.touched.join(', ')}: the grader takes its dependency change (${dep.reason}) and restores everything else from the base`
-              : `changes protected ${a.touched.join(', ')}: the grader restores ${a.touched.length === 1 ? 'it' : 'them'} from the base${dep ? ` (its dependency change: ${dep.reason})` : ''}`,
-          );
+          add(`${a.name} protected`, 'warn', `changes protected ${a.touched.join(', ')}: the grader restores ${a.touched.length === 1 ? 'it' : 'them'} from the base`);
         }
         if (a.kind === 'reference') {
           timings.hiddenMs = g.timings?.hiddenMs ?? null;

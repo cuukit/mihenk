@@ -1,5 +1,5 @@
 import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
-import type { DependencyFacts } from '../grader/dependencies.js';
+import type { DependencyChange } from '../grader/manifests.js';
 import type { Evidence, TouchedTests } from '../grader/evidence.js';
 import type { ItemResult, Outcome } from '../grader/outcome.js';
 export type { ItemResult };
@@ -195,10 +195,8 @@ export type GraderSummary = {
   existingExit: string | null;
   hiddenExit: string | null;
   graderError?: string;
-  /** What the grader did with the branch's dependency change (grader/dependencies.ts); absent when it made none, and in records written before it was kept. */
-  dependencies?: DependencyFacts;
-  /** The tests could not load the branch's code because the graded tree lacks packages it declares; absent in older records. */
-  testsNotLoaded?: string;
+  /** The dependency files the branch changed, all restored before grading, and the names it added (grader/manifests.ts): a note, never the outcome. Absent when it changed none, and in records written before it was kept. */
+  dependencies?: DependencyChange;
   /**
    * Reported beside the outcome, never part of it (docs/figures.md): the
    * branch's own tests fail on the base and pass on the branch; the existing
