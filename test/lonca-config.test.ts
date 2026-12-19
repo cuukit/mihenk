@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
-import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { batchConfigTemplate, BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
 import { DEPENDENCIES_NOTE, factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
@@ -319,6 +319,9 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
       expect(factLines(repoFacts(f, null)).filter((l) => l === DEPENDENCIES_NOTE)).toHaveLength(1);
       expect(renderRepoFacts(repoFacts(f, 5000))).toContain(`- ${DEPENDENCIES_NOTE}\n`);
       expect(((configTemplate(f, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
+      // Lonca's batch config: every repository of the batch carries the same line
+      const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture }], low).doc as Doc;
+      for (const r of batch.workspaces[0]!.repos) expect((r.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
     }
     expect(DEPENDENCIES_NOTE).toBe('Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to the base branch before grading, so code that needs a new package will not find it.');
   });
