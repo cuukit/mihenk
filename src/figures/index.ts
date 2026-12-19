@@ -16,7 +16,7 @@ import { checklistFigures, type ChecklistFigures } from './checklist.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, type ScoringSet };
 
-/** A public figure needs at least this many paired tasks. */
+/** A public figure needs at least this many paired tasks of the headline's track and set (real held-out tasks, once the run holds any real scoring task). */
 export const PUBLIC_MIN_PAIRED = 20;
 
 /**
@@ -903,8 +903,21 @@ export function publicStatus(meta: RunMeta, records: AttemptRecord[], arms: stri
   const personal = arms.filter((a) => profileSummary(records.filter((r) => r.arm === a && r.status === 'finished')).kinds.includes('personal'));
   if (personal.length) reasons.push(`${personal.join(', ')} ran on the person's own Claude profile, not a dedicated one`);
   if (paired === null) reasons.push(`no paired comparison with the headline baseline (${HEADLINE_BASELINE})`);
-  else if (paired < PUBLIC_MIN_PAIRED) reasons.push(`${paired} paired tasks: a public figure needs at least ${PUBLIC_MIN_PAIRED}`);
+  else if (paired < PUBLIC_MIN_PAIRED) reasons.push(pairedShortfall(meta, paired));
   return { publishable: reasons.length === 0, reasons };
+}
+
+/**
+ * The paired-task condition in words, counted as the code counts it: on the
+ * headline's track and set alone. A run that holds any real scoring task
+ * pairs real tasks only, so synthetic held-out tasks never make up the
+ * twenty.
+ */
+export function pairedShortfall(meta: RunMeta, paired: number): string {
+  const track = headlineTrack(meta);
+  const set = headlineSet(meta) === 'heldout' ? 'held-out' : 'dev';
+  const why = track === 'real' ? ': the run holds real scoring tasks, so only real ones count, synthetic ones never make up the number' : '';
+  return `${paired} ${track} ${set} task${paired === 1 ? '' : 's'} paired: a public figure needs at least ${PUBLIC_MIN_PAIRED} ${track} ${set} tasks paired${why}`;
 }
 
 export const attemptKey = (r: { task: string; arm: string; n: number }): string => `${r.task}\0${r.arm}\0${r.n}`;

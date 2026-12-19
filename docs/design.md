@@ -494,7 +494,10 @@ Unit of analysis: the task. Repeats are not independent samples.
   per-task results and the reason.
 - **Publishable**: only a figure on the held-out set, at the full tier, of a
   complete run, on tasks all sealed when the run started, with a dedicated
-  Claude profile for every attempt, over at least 20 paired tasks, made
+  Claude profile for every attempt, over at least 20 paired tasks of the
+  headline's track and set (`headlinePredicate`: once the run holds any real
+  scoring task, real held-out tasks alone, so 20 real held-out tasks;
+  synthetic held-out tasks never count toward the 20), made
   under the current protocol, and paired against the headline baseline
   (`claude-code`); the pair against the reference arm never is. Any
   other figure is listed with each missing condition under "Not a public
@@ -634,7 +637,8 @@ Settled on 2026-12-10, where the design above left the behaviour open.
   retried at most 3 times in all, across resumes, and then stays infra.
 - **When there is no verdict.** `compare` and lift answer "inconclusive", with
   the reason, when a run is running or interrupted, ran a `--task`/`--set`
-  subset, or is incomplete; when fewer than 20 scoring tasks are paired
+  subset, or is incomplete; when fewer than 20 scoring tasks of the
+  headline's track and set are paired
   (`MIN_PAIRED_TASKS`; the 17-task pilot gets "too few tasks"); and when the
   interval has zero width (every paired difference the same). The difference
   and its interval are still shown, marked descriptive.

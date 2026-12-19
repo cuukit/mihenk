@@ -53,7 +53,10 @@ What is not there yet, said plainly:
 
 - **No public figure has been produced.** A figure is public only when it
   comes from the held-out set, at the full tier, on sealed tasks, with at
-  least 20 tasks paired against stock `claude-code`. Mihenk checks these conditions
+  least 20 tasks paired against stock `claude-code`. Those 20 are counted on
+  the headline's track: once a run holds any real scoring task, only real
+  held-out tasks count, so a public figure needs 20 real held-out tasks;
+  synthetic held-out tasks never make up the number. Mihenk checks these conditions
   itself and prints "Not a public figure because…" on every report that
   misses one.
 - **The real task set is small.** The open set has 14 real tasks from seven
@@ -257,7 +260,9 @@ A comparison is paired: it looks only at tasks both runs attempted, and at
 the difference per task. The repeatable and verifiable figures of both sides
 are shown beside it, with no verdict. The verdict is one of `better`, `not worse`, `worse`
 or `inconclusive`, against a margin (10 points unless the run declared
-another) fixed before the run. Fewer than 20 paired tasks give no verdict,
+another) fixed before the run. Fewer than 20 paired tasks give no verdict
+(each run counts only its headline's track and set: its real tasks alone
+once it holds a real scoring task),
 and a wide interval is never read as "no difference".
 
 `compare` refuses two runs that differ in the Mihenk build, the protocol, the

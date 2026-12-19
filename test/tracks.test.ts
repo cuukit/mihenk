@@ -97,12 +97,23 @@ describe('dev and held-out figures, apart', () => {
     expect(lonca.attempts.scoring).toMatchObject({ solved: 1, 'false-done': 0 });
   });
 
+  it('counts the twenty paired tasks of a public figure on the real held-out tasks alone: synthetic held-out ones never make up the number (abuse case)', () => {
+    // Arrange: 15 real and 10 synthetic held-out tasks, 25 in all
+    const ids = [...Array.from({ length: 15 }, (_, i) => real(`hr${i}`, 'heldout')), ...Array.from({ length: 10 }, (_, i): [string, TaskMeta] => [`hs${i}`, task({ set: 'heldout', track: 'synthetic' })])];
+    const m = fakeMeta({ arms: ['lonca', 'claude-code'], taskset: { version: '1', fingerprint: 'fp', tasks: Object.fromEntries(ids) }, plan: ids.flatMap(([t]) => ['lonca', 'claude-code'].map((arm) => ({ task: t, arm, n: 1 }))) });
+    // Act
+    const fig = runFigures(m, m.plan.map((p) => fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: 'solved' })), { resamples: 50 });
+    // Assert
+    expect(fig.lift[0]!.paired.tasks).toBe(15);
+    expect(fig.public.reasons).toContain('15 real held-out tasks paired: a public figure needs at least 20 real held-out tasks paired: the run holds real scoring tasks, so only real ones count, synthetic ones never make up the number');
+  });
+
   it('names the set in the headline, and lists why the figure is not public', () => {
     const fig = runFigures(meta, records, { resamples: 50 });
     expect(fig.public.publishable).toBe(false);
     expect(fig.public.reasons).toEqual([
       '1 of 1 tasks were not sealed when the run started (or the run did not record it)',
-      '1 paired tasks: a public figure needs at least 20',
+      '1 real held-out task paired: a public figure needs at least 20 real held-out tasks paired: the run holds real scoring tasks, so only real ones count, synthetic ones never make up the number',
     ]);
     const dev = runFigures(devMeta, devRecords, { resamples: 50 });
     expect(dev.public.reasons[0]).toMatch(/^it is a dev-set figure/);

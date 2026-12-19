@@ -214,7 +214,9 @@ per-task results and the reason.
 
 A figure is labelled publishable only when all of these hold: the held-out
 set, the full tier, a complete run, every task sealed when the run started,
-a dedicated Claude profile for every attempt, and at least 20 paired tasks.
+a dedicated Claude profile for every attempt, and at least 20 paired tasks
+of the headline's track: once the run holds a real scoring task, 20 real
+held-out tasks, with synthetic ones not counted.
 Otherwise the reports list each missing condition under "Not a public
 figure because…". In the reports a held-out task appears only by a stable
 opaque id (`h-` and ten hex digits).
