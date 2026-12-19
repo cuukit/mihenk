@@ -322,7 +322,7 @@ moves from `tasks:` to `quarantine:` in taskset.yaml, with the reason:
 
 ```yaml
 quarantine:
-  - { id: fe-real-09, reason: "the reference fails the hidden tests at the base" }
+  - { id: ex-some-task, reason: "the reference fails the hidden tests at the base" }
 ```
 
 A quarantined task is listed by `validate` and never loaded or run.
