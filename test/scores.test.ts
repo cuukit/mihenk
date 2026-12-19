@@ -208,6 +208,27 @@ describe('the batch and merge scores', () => {
     expect(renderMergeBatch(none, m)).toContain('a merge score is never a public figure');
     expect(renderMergeBatchHtml(m)).toContain('data-figure="merge-score"');
   });
+
+  it('a batch or merge batch run of a superseded protocol says so first, as a run report does; a current one says nothing', () => {
+    // Arrange
+    const old = (m: typeof batchMeta) => ({ ...m, provenance: { ...m.provenance!, protocol: 3 } });
+    const records = [batchRec({ repeat: 1, solved: 1 })];
+    // Act
+    const b = batchFigures(old(batchMeta), records, { resamples: 100 });
+    const mb = mergeBatchFigures(old(mergeMeta), [mergeRec({})], { resamples: 100 });
+    // Assert
+    expect(b.superseded).toMatch(/^protocol 3, superseded/);
+    expect(renderBatch(none, b).split('\n')[1]).toBe(`! ${b.superseded}`);
+    expect(renderBatchHtml(b)).toContain('data-flag="superseded"');
+    expect(renderBatchComparison(none, compareBatchRuns({ meta: old(batchMeta), records }, { meta: { ...old(batchMeta), id: 'run-b' }, records }, { resamples: 100 }))).toContain(`! ${b.superseded}`);
+    expect(mb.superseded).toMatch(/^protocol 3, superseded/);
+    expect(renderMergeBatch(none, mb).split('\n')[1]).toBe(`! ${mb.superseded}`);
+    expect(renderMergeBatchHtml(mb)).toContain('data-flag="superseded"');
+    const current = batchFigures(batchMeta, records, { resamples: 100 });
+    expect(current.superseded).toBeNull();
+    expect(renderBatch(none, current)).not.toContain('superseded');
+    expect(renderMergeBatchHtml(mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 }))).not.toContain('data-flag="superseded"');
+  });
 });
 
 describe('the task score', () => {

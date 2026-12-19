@@ -5,6 +5,7 @@ import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
 import { html, type Raw } from './html/html.js';
 import { page } from './html/page.js';
+import { supersededFlag } from './html/run.js';
 import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../figures/scores.js';
 
 /** One value of a merge batch figure, in its own unit. */
@@ -52,6 +53,7 @@ const integrityLine = (i: MergeArmFigures['integrity'][number]) =>
 export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number): string {
   const L: string[] = [];
   L.push(`${p.bold(`mihenk ${fig.run}`)}  merge batch ${fig.mergeBatch} · ${fig.tasks.length} tasks · models ${fig.models} · merge rules ${fig.mergeRules} · protocol ${fig.protocol}${fig.status !== 'finished' ? ` · ${fig.status}` : ''}`);
+  if (fig.superseded) L.push(p('warning', `! ${fig.superseded}`));
   L.push(p('quiet', `tasks, one repository, handed over at t0: ${fig.tasks.join(', ')}`));
   L.push(p('quiet', `budget: ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''} (the sum of the tasks' own) · a merge batch figure, never a public one`));
   L.push(p('brand', `headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}; solved on main of N is the headline merge batch figure`));
@@ -89,7 +91,7 @@ ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, n
 
 /** The merge batch report: the conditions, each arm's figures, the limits. */
 export function renderMergeBatchHtml(fig: MergeRunFigures): string {
-  const body = html`<section class="first" id="merge-batch"><h2>Merge batch</h2>
+  const body = html`${supersededFlag(fig)}<section class="first" id="merge-batch"><h2>Merge batch</h2>
 <p>Merge batch <span class="id">${fig.mergeBatch}</span>: ${fig.tasks.length} issues of one repository handed over once, at t0: ${fig.tasks.join(', ')}. Models ${fig.models}; merge rules ${fig.mergeRules}; protocol ${fig.protocol}; budget ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''}.</p>
 <p>Headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}. Solved on main of N is the headline merge batch figure, never blended with anything. A merge batch figure is never a public one.</p>
 ${fig.arms.map(armTable)}

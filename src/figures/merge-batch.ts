@@ -1,5 +1,5 @@
 import { MERGE_HEADLINE_ARMS, type MergeBatchRecord } from '../merge/run.js';
-import { protocolOf } from '../runner/protocol.js';
+import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
 import { figureOver, type BatchFigure } from './batch.js';
 import { repeatScore, type MeasurementScore } from './scores.js';
@@ -73,6 +73,8 @@ export type MergeRunFigures = {
   mergeBatch: string;
   mergeRules: number;
   protocol: number;
+  /** The banner a run of a superseded protocol carries first (docs/protocol.md); null under the current one. */
+  superseded: string | null;
   tasks: string[];
   models: string;
   budget: { minutes: number; usd?: number };
@@ -159,6 +161,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     mergeBatch: meta.mergeBatch.name,
     mergeRules: meta.mergeBatch.mergeRules,
     protocol: protocolOf(meta),
+    superseded: supersededBanner(protocolOf(meta)),
     tasks: meta.mergeBatch.tasks,
     models: meta.models.name,
     budget: meta.mergeBatch.budget,

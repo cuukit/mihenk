@@ -3,6 +3,7 @@ import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
 import { html, type Raw } from './html/html.js';
 import { page } from './html/page.js';
+import { supersededFlag } from './html/run.js';
 import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../figures/scores.js';
 
 /** One value of a figure, in its own unit. */
@@ -42,6 +43,7 @@ function roleOf(a: BatchArmFigures): string {
 export function renderBatch(p: Paint, fig: BatchRunFigures, width?: number): string {
   const L: string[] = [];
   L.push(`${p.bold(`mihenk ${fig.run}`)}  batch ${fig.batch} · ${fig.tasks.length} tasks · models ${fig.models} · batch rules ${fig.batchRules} · protocol ${fig.protocol}${fig.status !== 'finished' ? ` · ${fig.status}` : ''}`);
+  if (fig.superseded) L.push(p('warning', `! ${fig.superseded}`));
   L.push(p('quiet', `tasks, in the order handed over: ${fig.tasks.join(', ')}`));
   L.push(p('quiet', `budget: ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''} (the sum of the tasks' own) · a batch figure, never a public one`));
   L.push(p('brand', `headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}; solved of N is the headline batch figure`));
@@ -69,6 +71,7 @@ export function renderBatchComparison(p: Paint, c: { a: BatchRunFigures; b: Batc
   const L: string[] = [];
   L.push(`${p.bold('mihenk compare')}  batch ${c.a.batch} · ${c.a.tasks.length} tasks · models ${c.a.models} · batch rules ${c.a.batchRules}`);
   L.push(p('quiet', `${c.a.run} beside ${c.b.run}: the figures side by side, no verdict`));
+  for (const banner of new Set([c.a.superseded, c.b.superseded].filter((x): x is string => !!x))) L.push(p('warning', `! ${banner}`));
   const arms = c.a.arms.filter((x) => c.b.arms.some((y) => y.arm === x.arm));
   for (const a of arms) {
     const b = c.b.arms.find((y) => y.arm === a.arm)!;
@@ -92,7 +95,7 @@ ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, n
 
 /** The batch section of the HTML report: the conditions, each arm's figures, the limits. */
 export function renderBatchHtml(fig: BatchRunFigures): string {
-  const body = html`<section class="first" id="batch"><h2>Batch</h2>
+  const body = html`${supersededFlag(fig)}<section class="first" id="batch"><h2>Batch</h2>
 <p>Batch <span class="id">${fig.batch}</span>: ${fig.tasks.length} tasks handed over once, at t0, in this order: ${fig.tasks.join(', ')}. Models ${fig.models}; batch rules ${fig.batchRules}; protocol ${fig.protocol}; budget ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''}.</p>
 <p>Headline: ${fig.headline.length ? fig.headline.join(' against ') : 'none in this run'}. Solved of N is the headline batch figure, never blended with anything. A batch figure is never a public one.</p>
 ${fig.arms.map(armTable)}

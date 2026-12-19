@@ -1,5 +1,5 @@
 import { BATCH_HEADLINE_ARMS, type BatchRecord } from '../runner/batch.js';
-import { protocolOf } from '../runner/protocol.js';
+import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
 import { repeatScore, type MeasurementScore } from './scores.js';
 import { DEFAULT_RESAMPLES, DEFAULT_SEED, mean, percentileInterval, rng, type Interval } from './stats.js';
@@ -80,6 +80,8 @@ export type BatchRunFigures = {
   batch: string;
   batchRules: number;
   protocol: number;
+  /** The banner a run of a superseded protocol carries first (docs/protocol.md); null under the current one. */
+  superseded: string | null;
   tasks: string[];
   models: string;
   budget: { minutes: number; usd?: number };
@@ -175,6 +177,7 @@ export function batchFigures(meta: RunMeta, records: BatchRecord[], o: { seed?: 
     batch: meta.batch.name,
     batchRules: meta.batch.batchRules,
     protocol: protocolOf(meta),
+    superseded: supersededBanner(protocolOf(meta)),
     tasks: meta.batch.tasks,
     models: meta.models.name,
     budget: meta.batch.budget,
