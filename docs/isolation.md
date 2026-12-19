@@ -90,7 +90,8 @@ and every report says so in its footer.
 - **A task's licence.** A fixture's `license_excludes` names the paths of
   its repository under another licence (Strapi's Enterprise folders, say);
   `validate` refuses a hidden file or a solution hunk under one, and warns
-  of a nearer LICENSE file that reads like another licence.
+  of a nearer LICENSE file that is not a permissive licence the task
+  repository's README allows, or that sits in a folder the task touches.
 - **The Claude profile.** Both arms run Claude Code without the person's
   plugins, hooks, MCP servers, user memory or settings
   (`--setting-sources project,local --strict-mcp-config`,

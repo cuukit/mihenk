@@ -5,6 +5,7 @@ import { gradeBranch } from '../src/grader/grade.js';
 import { decideOutcome } from '../src/grader/outcome.js';
 import { TaskFormatError } from '../src/tasks/check.js';
 import { loadTaskRepo, parseFixture, parseSourceFrontMatter, parseTask } from '../src/tasks/loader.js';
+import { allowedLicences, identifyLicence, nearerLicences } from '../src/tasks/licence.js';
 import { exists } from '../src/util/fs.js';
 import { git, gitTry } from '../src/util/git.js';
 import { cacheRoot, provideDeps } from '../src/workspace/deps.js';
@@ -369,13 +370,51 @@ describe('licence excludes', () => {
     expect(bad.errors.join('\n')).toMatch(/license_excludes: goes with source:/);
   });
 
+  const MIT_TEXT = 'MIT License\n\nCopyright (c) 2024 Acme\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software, to deal in the Software without restriction.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n';
+  const BSD3_TEXT = 'Copyright (c) 2024 Acme. All rights reserved.\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met. Neither the name of the copyright holder nor the names of its contributors may be used to endorse products.\n';
+
+  it('recognises the permissive licences by their text, and nothing with words of another licence beside it', () => {
+    expect(identifyLicence(MIT_TEXT)).toBe('MIT');
+    // BSD's "All rights reserved" is not a sign of another licence
+    expect(identifyLicence(BSD3_TEXT)).toBe('BSD-3-Clause');
+    expect(identifyLicence('Apache License\nVersion 2.0, January 2004\n'.replace('\nVersion', ', Version'))).toBe('Apache-2.0');
+    expect(identifyLicence(`${MIT_TEXT}\nThe ee/ folder is under the Enterprise licence.\n`)).toBeNull();
+    expect(identifyLicence('Business Source License 1.1\n')).toBeNull();
+    expect(allowedLicences('| repo | MIT | t1 |\n', 'MIT')).toEqual(new Set(['MIT']));
+    expect(allowedLicences('Licences: MIT, BSD-3-Clause, Apache License 2.0.', 'ISC')).toEqual(new Set(['ISC', 'MIT', 'BSD-3-Clause', 'Apache-2.0']));
+  });
+
+  it('says nothing of an ordinary per-package licence file the task repository allows, away from the touched folders', async () => {
+    // Arrange: a root licence, a package's own MIT licence above the touched files, one in a touched folder, a BSD one, an unrecognised one
+    const other = await makeUpstream(path.join(t.dir, 'lic-pkg'), {
+      base: { LICENSE: 'root\n', 'packages/a/LICENSE': MIT_TEXT, 'packages/b/LICENSE': MIT_TEXT, 'packages/c/LICENSE': BSD3_TEXT, 'packages/d/LICENSE': 'Some licence of its own.\n' },
+    });
+    const allowed = allowedLicences('MIT only', 'MIT');
+    // Act
+    const files = await nearerLicences(other.url, other.base, ['packages/a/src/x.js', 'packages/b/y.js', 'packages/c/src/z.js', 'packages/d/src/w.js'], allowed);
+    // Assert
+    const by = Object.fromEntries(files.map((f) => [f.file, f]));
+    expect(by['packages/a/LICENSE']).toMatchObject({ licence: 'MIT', verdict: 'allowed' });
+    expect(by['packages/b/LICENSE']).toMatchObject({ licence: 'MIT', verdict: 'touched' });
+    expect(by['packages/c/LICENSE']).toMatchObject({ licence: 'BSD-3-Clause', verdict: 'other' });
+    expect(by['packages/d/LICENSE']).toMatchObject({ licence: null, verdict: 'other' });
+  });
+
+  it('warns about a permissive licence file in a folder the task touches', async () => {
+    const other = await makeUpstream(path.join(t.dir, 'lic-touched'), { base: { 'test/LICENSE': MIT_TEXT, LICENSE: 'MIT\n' } });
+    const { root, id } = await makeRealTaskRepo(fresh(), other);
+    const repo = await loadTaskRepo(root);
+    const v = await validateTask(repo, repo.tasks.get(id)!, { quick: true });
+    expect(byName(v)['licence files']).toMatchObject({ status: 'warn', detail: expect.stringContaining('test/LICENSE governs test/calc.test.js: MIT, which the task repository allows, but it sits in a folder the task touches') });
+  });
+
   it('warns about a nearer licence file that reads like another licence', async () => {
     const other = await makeUpstream(path.join(t.dir, 'lic'), { base: { 'test/LICENSE': 'Enterprise License. All software within this directory is licensed under the Enterprise terms.\n', LICENSE: 'MIT\n' } });
     const { root, id } = await makeRealTaskRepo(fresh(), other);
     const repo = await loadTaskRepo(root);
     const v = await validateTask(repo, repo.tasks.get(id)!, { quick: true });
     expect(byName(v)['licence files']!.status).toBe('warn');
-    expect(byName(v)['licence files']!.detail).toMatch(/test\/LICENSE governs test\/calc\.test\.js/);
+    expect(byName(v)['licence files']!.detail).toMatch(/test\/LICENSE governs test\/calc\.test\.js: not a licence the task repository allows/);
   });
 });
 

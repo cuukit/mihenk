@@ -8,7 +8,7 @@ import { materializeHidden, materializeSolutions, patchHasCanary } from './tasks
 import type { ChecklistItem, Complexity, LoadedTask, TaskRepo, TaskSet, Track } from './tasks/types.js';
 import { isSealed } from './runner/run.js';
 import { itemFileProblems, PARTIAL_DIR } from './tasks/checklist.js';
-import { listFiles } from './util/fs.js';
+import { exists, listFiles } from './util/fs.js';
 import { matchesAny } from './util/glob.js';
 import { git, gitTry } from './util/git.js';
 import { privateDir, removalsDone } from './util/private.js';
@@ -18,7 +18,7 @@ import { describeExit, exec } from './util/exec.js';
 import { collectTimings, stepList, timed } from './util/timings.js';
 import { diskPlan } from './util/disk.js';
 import { commandTimeoutMs, provideDeps, runBuild } from './workspace/deps.js';
-import { excludedPaths, nearerLicences, patchPaths } from './tasks/licence.js';
+import { allowedLicences, excludedPaths, nearerLicences, patchPaths, type LicenceFile } from './tasks/licence.js';
 import { installerProblem } from './adapters/lonca/preflight.js';
 import { loncaPath } from './adapters/lonca/paths.js';
 import { FIXED_ENV } from './adapters/env.js';
@@ -609,7 +609,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     if (task.track === 'real') {
       const touched: { file: string; paths: string[] }[] = hiddenEntries.filter((e) => e.kind === 'file').map((e) => ({ file: `hidden/${e.rel}`, paths: [e.rel] }));
       for (const f of all) touched.push({ file: `solutions/${path.basename(f)}`, paths: patchPaths(await readFile(f, 'utf8')) });
-      await timed('validate: licence checks', () => licenceChecks(task, touched, add));
+      await timed('validate: licence checks', () => licenceChecks(task, repo.root, touched, add));
     }
 
     try {
@@ -837,10 +837,12 @@ async function sourceChecks(task: LoadedTask, add: (name: string, status: Check[
  * Nothing from a part of the repository under another licence: every hidden
  * file and every path a solution patch touches is checked against the
  * fixture's `license_excludes` (a failure), and against the base tree's
- * nearer licence files that read like another licence (a warning to read
- * them, naming the file).
+ * nearer licence files (a warning to read them, naming the file) unless the
+ * file is a permissive licence the task repository's README allows and sits
+ * away from the folders the task touches: an ordinary per-package licence
+ * file is not a finding.
  */
-async function licenceChecks(task: LoadedTask, touched: { file: string; paths: string[] }[], add: (name: string, status: Check['status'], detail: string) => void): Promise<void> {
+async function licenceChecks(task: LoadedTask, repoRoot: string, touched: { file: string; paths: string[] }[], add: (name: string, status: Check['status'], detail: string) => void): Promise<void> {
   const globs = task.fixture.spec.licenseExcludes ?? [];
   const bad: string[] = [];
   for (const t of touched) for (const x of excludedPaths(t.paths, globs)) bad.push(`${t.file}: ${x.path} (${x.glob})`);
@@ -848,14 +850,24 @@ async function licenceChecks(task: LoadedTask, touched: { file: string; paths: s
   else add('licence', 'pass', globs.length ? `no hidden file or patch hunk under ${globs.join(', ')}` : 'the fixture names no part under another licence');
   try {
     const paths = [...new Set(touched.flatMap((t) => t.paths))].filter((p) => !excludedPaths([p], globs).length);
-    const nearer = await nearerLicences(task.fixture.spec.source!.git, task.fixture.base!, paths);
-    if (nearer.size) {
+    const readmeFile = path.join(repoRoot, 'README.md');
+    const allowed = allowedLicences(exists(readmeFile) ? await readFile(readmeFile, 'utf8') : null, task.fixture.spec.source!.license);
+    const files = await nearerLicences(task.fixture.spec.source!.git, task.fixture.base!, paths, allowed);
+    const governs = (f: LicenceFile) => `${f.file} governs ${f.governs.slice(0, 3).join(', ')}${f.governs.length > 3 ? ', …' : ''}`;
+    const loud = files.filter((f) => f.verdict !== 'allowed');
+    if (loud.length) {
       add(
         'licence files',
         'warn',
-        [...nearer].map(([f, ps]) => `${f} governs ${ps.slice(0, 3).join(', ')}${ps.length > 3 ? ', …' : ''}`).join('; ') + ': each reads like another licence; read it, and add what it covers to license_excludes unless it is the repository\'s own',
+        loud
+          .map((f) =>
+            f.verdict === 'touched'
+              ? `${governs(f)}: ${f.licence}, which the task repository allows, but it sits in a folder the task touches; read it and keep its notice`
+              : `${governs(f)}: ${f.licence ? `${f.licence}, a licence the task repository's README does not allow` : 'not a licence the task repository allows (unrecognised, or with words of another licence)'}; read it, and add what it covers to license_excludes unless it is the repository's own`,
+          )
+          .join('; '),
       );
-    }
+    } else if (files.length) add('licence files', 'pass', `${files.length} nearer licence file${files.length === 1 ? '' : 's'}, each a licence the task repository allows (${[...new Set(files.map((f) => f.licence))].join(', ')}), none in a folder the task touches`);
   } catch (e) {
     add('licence files', 'warn', `the base tree's licence files could not be read: ${(e as Error).message}`);
   }

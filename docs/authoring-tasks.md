@@ -134,8 +134,16 @@ line: it is kept out of the fixture's hash.
 `license_excludes` lists globs of paths under a licence other than
 `license` (an enterprise edition's folders, say). Check every LICENSE file
 of the repository at the base commit: `validate` refuses a hidden file or a
-solution hunk under an excluded path, and warns of a nearer LICENSE file
-that reads like another licence on a path the task touches.
+solution hunk under an excluded path. Of the nearer LICENSE files (one
+below the root, other than the root's, governing a path the task touches)
+it warns of each whose text is not a permissive licence the task
+repository's README names (MIT, ISC, BSD-2-Clause, BSD-3-Clause,
+Apache-2.0, recognised by their text; the fixture's own `license` always
+counts), or that carries words of another licence (enterprise, commercial,
+proprietary, source-available), and of an allowed one that sits in a folder
+the task touches directly. An ordinary per-package licence file of an
+allowed licence, above the touched folders, is not a finding. Keep the
+README's licence table current: a licence it does not name is warned of.
 
 ### task.yaml
 
