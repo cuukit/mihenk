@@ -120,7 +120,7 @@ the task's `gate_red_at_base` and the attempt's port:
   there and a failure the change did not cause is not the tool's to fix;
 - when the fixture has a build, the note that the tests import built
   outputs, with the build commands;
-- when the fixture installs anything, one of two sentences about
+- one of two sentences about
   dependencies (`src/grader/dependencies.ts`): that they may be added, moved
   or removed in any package.json with the lockfile updated to match, new
   packages from the npm registry or the repository's own workspace

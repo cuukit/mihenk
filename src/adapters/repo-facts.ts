@@ -29,8 +29,8 @@ export type RepoFacts = {
   gate: string[];
   gateRedAtBase: boolean;
   build: string[];
-  /** What the grader does with a dependency change on this fixture, in one sentence; null when the fixture installs nothing. */
-  dependencies: string | null;
+  /** What the grader does with a dependency change on this fixture, in one sentence. */
+  dependencies: string;
   /** The app's start command and this attempt's port; null when the fixture runs no app. */
   run: { command: string; port: number } | null;
 };
@@ -59,7 +59,7 @@ export function factLines(f: RepoFacts): string[] {
     ...(f.gate.length ? [`Before a pull request, these checks run: ${f.gate.map(code).join('; ')}`] : []),
     ...(f.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(f.build.length ? [`${BUILD_NOTE} ${f.build.map(code).join('; ')}`] : []),
-    ...(f.dependencies ? [f.dependencies] : []),
+    f.dependencies,
   ];
 }
 

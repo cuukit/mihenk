@@ -102,8 +102,8 @@ export const DEPENDENCIES_ACCEPTED_NOTE =
 export const DEPENDENCIES_FIXED_NOTE =
   'Dependencies cannot change here: every package.json and lockfile is graded as it is at the base, so a change that needs a package the base does not declare will not load.';
 
-export function dependencyNote(fixture: Pick<Fixture, 'install' | 'installScripts'>): string | null {
-  if (!fixture.install.length) return null;
+/** Said on every fixture: one that installs nothing still fails a branch whose code needs a package the base does not declare. */
+export function dependencyNote(fixture: Pick<Fixture, 'install' | 'installScripts'>): string {
   return dependencyPolicy(fixture).accept ? DEPENDENCIES_ACCEPTED_NOTE : DEPENDENCIES_FIXED_NOTE;
 }
 

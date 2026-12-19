@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
 import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
 import { factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
+import { DEPENDENCIES_FIXED_NOTE } from '../src/grader/dependencies.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -306,9 +307,9 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
     expect(guide.guide.split('\n').filter((l) => !memoryLines.includes(l))).toEqual(['Prepare the worktree first with: make deps']);
   });
 
-  it('a fixture without a gate, build or app gives only the test line, to both (abuse case: no empty facts)', () => {
+  it('a fixture without a gate, build or app gives only the test line and the dependency sentence, to both (abuse case: no empty facts)', () => {
     const bare: Fixture = { ...fixture, gate: [], gateRedAtBase: true };
-    expect(renderRepoFacts(repoFacts(bare, 5000))).toBe("# Repository facts\n\n- Run this repository's tests with: `node --test 'test/**/*.test.js'`\n");
-    expect(((configTemplate(bare, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide).toBe("Run this repository's tests with: `node --test 'test/**/*.test.js'`");
+    expect(renderRepoFacts(repoFacts(bare, 5000))).toBe(`# Repository facts\n\n- Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n- ${DEPENDENCIES_FIXED_NOTE}\n`);
+    expect(((configTemplate(bare, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide).toBe(`Run this repository's tests with: \`node --test 'test/**/*.test.js'\`\n${DEPENDENCIES_FIXED_NOTE}`);
   });
 });

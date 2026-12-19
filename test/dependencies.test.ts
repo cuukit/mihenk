@@ -49,7 +49,8 @@ describe('which fixtures accept a dependency change', () => {
     const facts = (install: string[][]) => factLines(repoFacts({ id: 'f', install, test: ['npm', 'test'], gate: [], protected: [] }, null));
     expect(facts([['npm', 'ci']])).toContain(DEPENDENCIES_ACCEPTED_NOTE);
     expect(facts([['sh', '-c', 'corepack yarn install --immutable']])).toContain(DEPENDENCIES_FIXED_NOTE);
-    expect(facts([]).join('\n')).not.toMatch(/Dependencies/);
+    // a fixture that installs nothing still cannot take a new package
+    expect(facts([])).toContain(DEPENDENCIES_FIXED_NOTE);
   });
 });
 
