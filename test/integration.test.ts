@@ -353,9 +353,9 @@ describe('resume', () => {
 
     it('refuses a run made under another infra rule version', async () => {
       await doctor((m) => (m.provenance!.infraRuleVersion = 1));
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 3\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 4\)/);
       await doctor((m) => delete m.provenance!.infraRuleVersion);
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 3\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 4\)/);
     });
 
     it('refuses a changed model setting', async () => {
@@ -373,12 +373,12 @@ describe('resume', () => {
         delete m.provenance!.protocol;
         delete m.provenance!.protocolHash;
       });
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 1 and Mihenk now runs protocol 3/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 1 and Mihenk now runs protocol 4/);
     });
 
     it('refuses a protocol-2 run, even with --force-resume (abuse case)', async () => {
       await doctor((m) => (m.provenance!.protocol = 2));
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 2 and Mihenk now runs protocol 3/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir, forceResume: true })).rejects.toThrow(/made under protocol 2 and Mihenk now runs protocol 4/);
     });
 
     it('refuses a changed standing reply, reply limit or repository facts format', async () => {
