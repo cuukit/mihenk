@@ -145,6 +145,28 @@ describe('stamp and seal from the command line', () => {
     expect((await withEnv({ MIHENK_TASKS: root }, () => call(['stamp', 'ex-bulk-discount']))).out).toMatch(/already carries the canary header/);
   });
 
+  it('fetch of named tasks goes on while other listed tasks have no folder yet, and names them', async () => {
+    // Arrange
+    const root = path.join(t.dir, 'unwritten');
+    await cp(EXAMPLES, root, { recursive: true });
+    const f = path.join(root, 'taskset.yaml');
+    await writeFile(f, (await readFile(f, 'utf8')).replace('  - ex-trap-currency\n', '  - ex-trap-currency\n  - ex-not-yet\n'));
+    let err = '';
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((s: string) => ((err += s), true)) as typeof process.stderr.write;
+    try {
+      // Act
+      const r = await withEnv({ MIHENK_TASKS: root }, () => call(['fetch', 'ex-trap-currency']));
+      // Assert
+      expect(r.code).toBe(0);
+      expect(err).toContain('not written yet (listed in taskset.yaml, no folder): ex-not-yet');
+    } finally {
+      process.stderr.write = write;
+    }
+    // a full fetch still needs every folder
+    await expect(withEnv({ MIHENK_TASKS: root }, () => call(['fetch']))).rejects.toThrow(/no directory for listed task "ex-not-yet"/);
+  });
+
   it('unseal refuses a sealed file that does not match its recorded hash, and keeps it (abuse case)', async () => {
     // Arrange
     const root = path.join(t.dir, 'tampered');

@@ -181,8 +181,10 @@ export type TaskRepo = {
   tasks: Map<string, LoadedTask>;
   /** The fixtures as loaded from fixture.yaml. */
   fixtures: Map<string, LoadedFixture>;
-  /** Hash of the version and every task's id and hash. */
+  /** Hash of the version and every task's id and hash. Empty when `unwritten` is set: a set with unwritten tasks has no fingerprint yet. */
   fingerprint: string;
+  /** Listed tasks with no folder yet, tolerated only by a load of named other tasks with `allowUnwritten` (validate and fetch of some ids); absent otherwise. */
+  unwritten?: string[];
   /** Tasks held out of the set for a reason of substance (taskset.yaml `quarantine:`): listed, never loaded or run. */
   quarantine: { id: string; reason: string }[];
   /** Named, ordered task lists for `mihenk batch` (taskset.yaml `batches:`, docs/batch.md). */

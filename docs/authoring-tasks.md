@@ -256,6 +256,12 @@ mihenk fetch <task-id>        # fetches the base commit alone, once; later runs 
 mihenk validate <task-id>     # add --offline to be sure nothing is fetched
 ```
 
+While a task set is being written, `taskset.yaml` may list ids whose folders
+do not exist yet. `validate` and `fetch` with task ids then go on for the
+named tasks and print a warning naming the unwritten ones; a named task with
+no folder is still refused. `validate` with no ids, `run` and `batch` need
+every listed task written: the set's fingerprint covers all of them.
+
 It builds a fresh history-free export of the base commit, installs, builds, and
 checks:
 

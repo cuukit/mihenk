@@ -39,7 +39,10 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk validate [task...] [--tasks <root>] [--offline] [--json] [--timings]
                   [--jobs n] [--min-free GB] [--quick]
                                                     prove tasks before they are admitted (merge tasks
-                                                    are proven only with their merge batch)
+                                                    are proven only with their merge batch); named tasks
+                                                    go on while other listed ones have no folder yet,
+                                                    with a warning naming those; with no task, every
+                                                    listed task needs its folder
                                                     --jobs: gradings at once (default 2), lowered when the
                                                     disk has less than --min-free GB (default 5) per job;
                                                     refuses to start a task below one job's worth
@@ -50,7 +53,8 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     admit a merge batch: rules 1-7 of docs/merge-batch.md,
                                                     each with its verdict and every check under it
   mihenk fetch [task...] [--tasks <root>]           fetch each real task's base commit alone (no history),
-                                                    so that runs and validate need no network
+                                                    so that runs and validate need no network (named
+                                                    tasks, like validate, tolerate unwritten others)
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>]] [--offline]
@@ -254,7 +258,9 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         out(v.json ? JSON.stringify(r, null, 2) + '\n' : renderMergeValidation(paint, r));
         return r.ok ? 0 : 1;
       }
-      const repo = await loadTaskRepo(v.tasks, { only: pos });
+      // named tasks are validated while other listed ones are still unwritten; a full validate still needs every folder
+      const repo = await loadTaskRepo(v.tasks, { only: pos, allowUnwritten: true });
+      if (repo.unwritten?.length) process.stderr.write(paint('warning', `! not written yet (listed in taskset.yaml, no folder): ${repo.unwritten.join(', ')}; the named tasks are validated, a full validate still needs every folder\n`));
       await prefetch(repo, !!v.offline, paint);
       // no tool runs in validate: a dependency slot checked once stays good for the process
       trustCheckedSlots(true);
@@ -274,7 +280,8 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       return results.every((r) => r.ok) ? 0 : 1;
     }
     case 'fetch': {
-      const repo = await loadTaskRepo(v.tasks, { only: pos });
+      const repo = await loadTaskRepo(v.tasks, { only: pos, allowUnwritten: true });
+      if (repo.unwritten?.length) process.stderr.write(paint('warning', `! not written yet (listed in taskset.yaml, no folder): ${repo.unwritten.join(', ')}; the named tasks are fetched\n`));
       const fixtures = repo.taskIds.map((id) => repo.tasks.get(id)!.fixture);
       const lines = await fetchAll(fixtures);
       if (!lines.length) out('no task of this selection is fetched from git: nothing to do\n');

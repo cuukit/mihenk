@@ -265,6 +265,7 @@ function newRunId(): string {
 export async function runBatchBenchmark(o: BatchRunOptions): Promise<{ dir: string; meta: RunMeta; batches: BatchRecord[] }> {
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
+  if (o.repo.unwritten?.length) throw new BatchRefused(`the task set is not complete (no folder for ${o.repo.unwritten.join(', ')}): a batch needs every listed task written`);
   for (const arm of o.arms) if (!o.adapters.get(arm)) throw new BatchRefused(`no batch adapter for arm "${arm}"`);
   const repeats = o.repeats ?? 1;
   const tasks = o.plan.tasks.map((id) => o.repo.tasks.get(id)!);

@@ -672,6 +672,8 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   if (o.retryInfra && !o.resumeDir) throw new Error('--retry-infra goes with --resume');
+  // a run's fingerprint covers the whole listed set: a set with unwritten tasks has none
+  if (o.repo.unwritten?.length) throw new Error(`the task set is not complete (no folder for ${o.repo.unwritten.join(', ')}): a run needs every listed task written`);
   // the caps are fixed when a run starts; a resume keeps the ones it recorded
   if (o.matchBudget && o.resumeDir) throw new Error('--match-budget goes with a new run, not with --resume: the run keeps the caps it started with');
   let meta: RunMeta;

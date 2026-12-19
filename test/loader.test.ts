@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadModelSetting, parseModelSetting, settingHash } from '../src/models/settings.js';
 import { TaskFormatError } from '../src/tasks/check.js';
+import { runBenchmark } from '../src/runner/run.js';
 import { loadTaskRepo, parseFixture, parseTask } from '../src/tasks/loader.js';
 import { complexityFor, complexitySources } from '../src/validate.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
@@ -162,6 +163,38 @@ describe('loading a task repository', () => {
     expect(problems).toContain(`${path.join(root, 'tasks')}: no directory for listed task "ex-missing"`);
     expect(problems).toContain(`${path.join(root, 'tasks/ex-bulk-discount/issue.md')}: the file is missing`);
     expect(problems).toContain(`${path.join(root, 'fixtures/tiny-shop/repo')}: must be a plain source tree without .git`);
+  });
+
+  describe('a set with tasks not written yet', () => {
+    beforeEach(async () => {
+      const f = path.join(root, 'taskset.yaml');
+      await writeFile(f, (await readFile(f, 'utf8')).replace('  - ex-trap-currency\n', '  - ex-trap-currency\n  - ex-unwritten-1\n  - ex-unwritten-2\n'));
+    });
+
+    it('loads named tasks when only other listed ids have no folder, and names those', async () => {
+      // Act
+      const repo = await loadTaskRepo(root, { only: ['ex-trap-currency'], allowUnwritten: true });
+      // Assert
+      expect(repo.taskIds).toEqual(['ex-trap-currency']);
+      expect(repo.unwritten).toEqual(['ex-unwritten-1', 'ex-unwritten-2']);
+      expect(repo.fingerprint).toBe('');
+    });
+
+    it('still refuses a named task with no folder (abuse case)', async () => {
+      const err = (await loadTaskRepo(root, { only: ['ex-trap-currency', 'ex-unwritten-1'], allowUnwritten: true }).catch((e: unknown) => e)) as TaskFormatError;
+      expect(err).toBeInstanceOf(TaskFormatError);
+      expect(err.problems).toContain(`${path.join(root, 'tasks')}: no directory for listed task "ex-unwritten-1"`);
+    });
+
+    it('still refuses a full load, and a partial one that did not ask to tolerate them (abuse case)', async () => {
+      await expect(loadTaskRepo(root, { allowUnwritten: true })).rejects.toThrow(/no directory for listed task "ex-unwritten-1"/);
+      await expect(loadTaskRepo(root, { only: ['ex-trap-currency'] })).rejects.toThrow(/no directory for listed task "ex-unwritten-1"/);
+    });
+
+    it('a run refuses a set with unwritten tasks: it has no fingerprint (abuse case)', async () => {
+      const repo = await loadTaskRepo(root, { only: ['ex-trap-currency'], allowUnwritten: true });
+      await expect(runBenchmark({ repo } as never)).rejects.toThrow('the task set is not complete (no folder for ex-unwritten-1, ex-unwritten-2): a run needs every listed task written');
+    });
   });
 
   it('reports invalid YAML with the file name', async () => {

@@ -394,6 +394,13 @@ async function listPatches(dir: string): Promise<LoadedTask['solutions']> {
 export type LoadOptions = {
   /** Load only these tasks (they must be listed in taskset.yaml). */
   only?: string[];
+  /**
+   * With `only`: other listed tasks that have no folder yet do not refuse the
+   * load; they are returned in `unwritten` and the set gets no fingerprint.
+   * For validating or fetching the tasks written so far; never for a run,
+   * whose fingerprint must cover the whole set.
+   */
+  allowUnwritten?: boolean;
 };
 
 /**
@@ -535,6 +542,9 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   if (problems.length) throw new TaskFormatError(problems);
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
   // the fingerprint always covers the whole listed set, even for a partial load
+  // a partial load may tolerate other listed tasks not written yet, never a named one (that was refused above)
+  const unwritten = opts.only?.length && opts.allowUnwritten ? await unwrittenOf(root, ids.filter((id) => !tasks.has(id))) : [];
+  if (unwritten.length) return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint: '', unwritten, quarantine, batches, mergeBatches };
   const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
   return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, batches, mergeBatches };
 }
@@ -714,6 +724,12 @@ function parseQuarantine(v: unknown, c: Checker): { id: string; reason: string }
 export function fingerprintOf(version: string, entries: [string, string][]): string {
   const lines = entries.map(([id, h]) => `${id} ${h}`).sort();
   return sha256(`mihenk-taskset\0${version}\0${lines.join('\n')}`);
+}
+
+async function unwrittenOf(root: string, ids: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const id of ids) if (!(await isDir(path.join(root, 'tasks', id)))) out.push(id);
+  return out;
 }
 
 async function fullFingerprint(root: string, version: string, ids: string[], loaded: Map<string, LoadedTask>): Promise<string> {
