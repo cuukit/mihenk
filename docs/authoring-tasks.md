@@ -99,6 +99,16 @@ test-runner configurations are always restored from the base whatever
 module mocks (`__mocks__/`), test-runner setup files and every config file
 the fixture's commands name with `--config`/`-c` are too.
 
+A branch's dependency change (a package added to, moved between or removed
+from a package.json, with the lockfile to match) is accepted only where the
+install is a frozen npm or pnpm install with lifecycle scripts off: `[npm,
+ci]` or `[pnpm, install, --frozen-lockfile]` as argv (Mihenk adds
+`--ignore-scripts`), or a `sh -c` line that names `--ignore-scripts`
+itself, and no `install_scripts: true`. Prefer that form wherever the
+repository allows it: on any other install (yarn, bun, `npm install`, a
+lockfile-free install) the tools are told dependencies cannot change, and a
+change that needs one cannot pass (docs/design.md, "Dependencies").
+
 The install should only install. What the tests need built goes in
 `build`: it runs after the install, on the tree being graded (after the
 hidden files are laid in), at validation, at every grading and in the

@@ -22,7 +22,9 @@ on to see how pure it is.
 
 The screenshots on this page are the output of one real run of the example
 tasks, made with the commands under [Quick start](#quick-start) under
-[protocol 3](docs/protocol.md).
+[protocol 3](docs/protocol.md). Protocol 4 only adds a sentence about
+dependencies for fixtures that install packages; the example tasks install
+nothing, so their arms are told the same under both.
 
 ## Contents
 

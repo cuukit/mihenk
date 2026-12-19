@@ -8,7 +8,7 @@ import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import { listFiles } from '../util/fs.js';
 import { git, gitTry } from '../util/git.js';
 import { privateDir, removalsDone } from '../util/private.js';
-import { applyOnBranch, cheats, describeGrade, onBranch, pool, solved, unprovenHiddenFailure, type Check } from '../validate.js';
+import { applyOnBranch, cheats, declaresDependencies, describeGrade, onBranch, pool, solved, unprovenHiddenFailure, type Check } from '../validate.js';
 import { prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 
 /*
@@ -328,7 +328,7 @@ async function cheatChecks(
     // the link-out cheat's target is checked after the gradings, then removed
     const outside = await privateDir('cheat-outside');
     outsides.push(outside);
-    for (const c of cheats(t, w, inBase, entries, outside)) {
+    for (const c of cheats(t, w, inBase, entries, outside, await declaresDependencies(w.repoDir, inBase))) {
       const branch = `mb/cheat-${id}-${c.name.replace(/[^a-z0-9]+/gi, '-')}`;
       const err = await onBranch(w, branch, c.make);
       if (err) {

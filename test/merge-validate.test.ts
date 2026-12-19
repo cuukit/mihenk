@@ -46,7 +46,7 @@ describe('validate --merge-batch', () => {
     expect(v.ok).toBe(true);
     expect(v.rules.find((r) => r.rule === 4)!.checks[0]!.detail).toBe('rebuilt alone on the base, the two do not merge (unmerged paths)');
     expect(v.rules.find((r) => r.rule === 5)!.checks.filter((c) => c.name.endsWith('made alone')).map((c) => c.status)).toEqual(['pass', 'pass', 'pass']);
-    expect(v.rules.find((r) => r.rule === 7)!.checks.filter((c) => c.name.includes('cheat'))).toHaveLength(18);
+    expect(v.rules.find((r) => r.rule === 7)!.checks.filter((c) => c.name.includes('cheat'))).toHaveLength(21);
   }, 120_000);
 
   it('reads the needs closure both ways', () => {

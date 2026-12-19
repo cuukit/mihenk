@@ -3,11 +3,23 @@
 What every arm is given, how a question is answered, and which pair makes the
 headline. Mihenk measures harnesses, not models: each tool runs as a person
 would use it, and no arm is handed what another tool sells. The protocol is
-frozen and numbered; this page is **protocol 3**. Code: `src/runner/protocol.ts`,
+frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`,
 `src/adapters/repo-facts.ts`.
 
 The batch measurement, N tasks handed over at once, runs under this
 protocol. It adds its own frozen rules (batch rules 1, docs/batch.md).
+
+## What changed from protocol 3
+
+One sentence was added to the repository facts: what the grader does with a
+dependency change on this fixture (docs/design.md, "Dependencies"). Where the
+fixture's install is a frozen npm or pnpm install without lifecycle scripts,
+every arm is told that dependencies may be added, moved or removed with the
+lockfile updated to match; everywhere else, that every package.json and
+lockfile is graded as it is at the base. Under protocol 3 the grader restored
+every manifest, a branch that needed a new dependency could not load, and no
+arm had been told so. The grader's change goes with it (infra rule version
+4): runs of protocol 3 are not comparable with protocol 4's.
 
 ## What changed from protocol 2
 
@@ -108,6 +120,14 @@ the task's `gate_red_at_base` and the attempt's port:
   there and a failure the change did not cause is not the tool's to fix;
 - when the fixture has a build, the note that the tests import built
   outputs, with the build commands;
+- when the fixture installs anything, one of two sentences about
+  dependencies (`src/grader/dependencies.ts`): that they may be added, moved
+  or removed in any package.json with the lockfile updated to match, new
+  packages from the npm registry or the repository's own workspace
+  packages, packages already locked keeping their versions and everything
+  else in a package.json graded as at the base; or that they cannot change,
+  every package.json and lockfile graded as at the base. Which one follows
+  from the fixture alone, the same for every arm;
 - when the fixture runs an app, its start command with the attempt's port
   (Claude Code's file only: Lonca has the command in `run` and the port in
   `run_ports`).
@@ -154,21 +174,21 @@ Nothing in `prompts/`, the standing reply, its limit, or the repository
 facts' wording and layout changes once a held-out run under this protocol
 has been seen. A change is a new protocol number.
 
-`run.json` records `provenance.protocol` (3) and `provenance.protocolHash`, a
+`run.json` records `provenance.protocol` (4) and `provenance.protocolHash`, a
 hash of the reply text, the limit and the renderer's output on a fixture
-that has every fact; the prompt files are hashed on their own
+that has every fact (and the other dependency sentence); the prompt files are hashed on their own
 (`provenance.prompts`). A run stored without a protocol number is protocol 1.
 
 - `compare` refuses two runs of different protocols, or of one protocol
   whose hashes differ; `--force` compares them anyway, flagged, with no
   verdict.
-- `mihenk run --resume` refuses a run of an earlier protocol (1 or 2), with
+- `mihenk run --resume` refuses a run of an earlier protocol (1 to 3), with
   or without `--force-resume`: its arms no longer run as they did.
 - `mihenk run` refuses protocol 1's arm names (`claude-code/naive`,
   `claude-code/strong`) and names the arms that replace them.
-- `mihenk report` still reads a run of protocol 1 or 2. Its first line says
-  the run was made under a superseded protocol and that its figures are not
-  comparable with protocol-3 runs; it never makes a public figure.
+- `mihenk report` still reads a run of protocol 1, 2 or 3. Its first line
+  says the run was made under a superseded protocol and that its figures are
+  not comparable with protocol-4 runs; it never makes a public figure.
 
 ## Differences that remain
 

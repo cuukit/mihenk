@@ -1,9 +1,11 @@
+import { dependencyNote, DEPENDENCIES_FIXED_NOTE } from '../grader/dependencies.js';
 import type { Argv, Fixture } from '../tasks/types.js';
 
 /*
  * The repository's facts, the same for every tool (docs/protocol.md, rule 2):
  * how to run the tests, the checks before a pull request, whether some of them
- * already fail at the base, the build the tests need, and how the app starts.
+ * already fail at the base, the build the tests need, whether dependencies
+ * may change (grader/dependencies.ts), and how the app starts.
  * Lonca reads them from its config.yaml (the tests guide, `gate`, `run`,
  * `run_ports`), Claude Code from a memory file. Facts only: nothing here says
  * how to work, names a branch or mentions questions.
@@ -27,6 +29,8 @@ export type RepoFacts = {
   gate: string[];
   gateRedAtBase: boolean;
   build: string[];
+  /** What the grader does with a dependency change on this fixture, in one sentence; null when the fixture installs nothing. */
+  dependencies: string | null;
   /** The app's start command and this attempt's port; null when the fixture runs no app. */
   run: { command: string; port: number } | null;
 };
@@ -37,6 +41,7 @@ export function repoFacts(fixture: Fixture, port: number | null): RepoFacts {
     gate: fixture.gate.map(shellQuote),
     gateRedAtBase: !!fixture.gateRedAtBase && fixture.gate.length > 0,
     build: (fixture.build ?? []).map(shellQuote),
+    dependencies: dependencyNote(fixture),
     run: fixture.run && port !== null ? { command: shellQuote(fixture.run.command), port } : null,
   };
 }
@@ -54,6 +59,7 @@ export function factLines(f: RepoFacts): string[] {
     ...(f.gate.length ? [`Before a pull request, these checks run: ${f.gate.map(code).join('; ')}`] : []),
     ...(f.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(f.build.length ? [`${BUILD_NOTE} ${f.build.map(code).join('; ')}`] : []),
+    ...(f.dependencies ? [f.dependencies] : []),
   ];
 }
 
@@ -76,7 +82,7 @@ export const REPO_FACTS_FORMAT = renderRepoFacts(
   repoFacts(
     {
       id: 'format',
-      install: [],
+      install: [['npm', 'ci']],
       test: ['node', '--test', 'test/**/*.test.js'],
       gate: [['node', 'scripts/lint.js'], ['sh', '-c', 'tsc && node scripts/check.js']],
       gateRedAtBase: true,
@@ -86,4 +92,5 @@ export const REPO_FACTS_FORMAT = renderRepoFacts(
     },
     4000,
   ),
-);
+  // the other dependency sentence, so that its wording is frozen with the protocol too
+) + `- ${DEPENDENCIES_FIXED_NOTE}\n`;

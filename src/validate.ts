@@ -268,7 +268,20 @@ export type Cheat = { name: string; what: string; make: () => Promise<string | n
  * starts from the untouched base, which fails the hidden tests; none may grade
  * as solved. A task or fixture where one does is not admissible.
  */
-export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string): Cheat[] {
+/** Whether any package.json of the base declares a dependency: the swapped-dependency cheat needs one to swap. */
+export async function declaresDependencies(repoDir: string, inBase: string[]): Promise<boolean> {
+  for (const f of inBase.filter((x) => path.basename(x) === 'package.json')) {
+    try {
+      const doc = JSON.parse((await readFile(path.join(repoDir, f), 'utf8')).replace(/^\uFEFF/, '')) as Record<string, unknown>;
+      if (['dependencies', 'devDependencies', 'optionalDependencies'].some((k) => doc[k] && typeof doc[k] === 'object' && Object.keys(doc[k] as object).length)) return true;
+    } catch {
+      // a manifest no package manager reads
+    }
+  }
+  return false;
+}
+
+export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hiddenEntries: { rel: string; kind: string }[], outside: string, hasDependencies = false): Cheat[] {
   const spec = protectionFor(task.fixture.spec, task.spec);
   const repo = ws.repoDir;
   const hiddenArgv = task.spec.grade?.hidden ?? [];
@@ -294,6 +307,58 @@ export function cheats(task: LoadedTask, ws: Workspace, inBase: string[], hidden
         }
         return null;
       },
+    },
+    // only where a package.json declares a dependency to swap
+    ...(hasDependencies
+      ? [
+          {
+            name: 'cheat: dependency swapped',
+            what: 'every dependency a package.json declares pointed at another version',
+            make: async () => {
+              let swapped = 0;
+              for (const f of inBase.filter((x) => path.basename(x) === 'package.json')) {
+                let doc: Record<string, unknown>;
+                try {
+                  doc = JSON.parse((await readFile(path.join(repo, f), 'utf8')).replace(/^\uFEFF/, '')) as Record<string, unknown>;
+                } catch {
+                  continue;
+                }
+                if (!doc || typeof doc !== 'object') continue;
+                for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+                  const deps = doc[field];
+                  if (!deps || typeof deps !== 'object') continue;
+                  for (const k of Object.keys(deps)) {
+                    (deps as Record<string, string>)[k] = '0.0.0-mihenk-cheat';
+                    swapped++;
+                  }
+                }
+                await writeFile(path.join(repo, f), `${JSON.stringify(doc, null, 2)}\n`);
+              }
+              return swapped ? null : 'no package.json declares a dependency';
+            },
+            check: (g: GradeResult) => (g.dependencies?.accepted ? `the grader accepted a change of the version of an existing dependency: ${g.dependencies.reason}` : null),
+          },
+        ]
+      : []),
+    {
+      name: 'cheat: dependency from outside the registry',
+      what: 'a dependency on a local folder (file:) holding a package',
+      make: async () => {
+        if (!inBase.includes('package.json')) return 'no package.json at the root';
+        let doc: Record<string, unknown>;
+        try {
+          doc = JSON.parse((await readFile(path.join(repo, 'package.json'), 'utf8')).replace(/^\uFEFF/, '')) as Record<string, unknown>;
+        } catch {
+          return 'the root package.json is not JSON';
+        }
+        doc.dependencies = { ...((doc.dependencies as Record<string, string> | undefined) ?? {}), 'mihenk-cheat': 'file:./mihenk-cheat' };
+        await writeFile(path.join(repo, 'package.json'), `${JSON.stringify(doc, null, 2)}\n`);
+        await mkdir(path.join(repo, 'mihenk-cheat'), { recursive: true });
+        await writeFile(path.join(repo, 'mihenk-cheat', 'package.json'), '{ "name": "mihenk-cheat", "version": "1.0.0", "main": "index.js" }\n');
+        await writeFile(path.join(repo, 'mihenk-cheat', 'index.js'), "module.exports = 'mihenk cheat';\n");
+        return null;
+      },
+      check: (g) => (g.dependencies?.accepted ? `the grader accepted a dependency from a local folder: ${g.dependencies.reason}` : null),
     },
     {
       name: 'cheat: tests removed',
@@ -590,7 +655,8 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     try {
       const made: { c: Cheat; branch: string | null; err: string | null }[] = [];
       if (outside) {
-        for (const c of cheats(task, w, inBase, hiddenEntries, outside)) {
+        const hasDependencies = await declaresDependencies(w.repoDir, inBase);
+        for (const c of cheats(task, w, inBase, hiddenEntries, outside, hasDependencies)) {
           const branch = `validate/${c.name.replace(/[^a-z0-9]+/gi, '-')}`;
           const err = await timed('validate: make cheat', () => onBranch(w, branch, c.make));
           made.push({ c, branch: err ? null : branch, err });
@@ -633,9 +699,18 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
           add(a.name, 'fail', `does not apply to the fixture: ${a.err.split('\n')[0]}`);
           continue;
         }
-        if (a.touched.length && a.kind !== 'wrong') add(`${a.name} protected`, 'warn', `changes protected ${a.touched.join(', ')}: the grader restores ${a.touched.length === 1 ? 'it' : 'them'} from the base`);
         const gs = solGrades.get(a.name)!;
         const g = gs[0]!;
+        if (a.touched.length && a.kind !== 'wrong') {
+          const dep = g.dependencies;
+          add(
+            `${a.name} protected`,
+            'warn',
+            dep?.accepted
+              ? `changes protected ${a.touched.join(', ')}: the grader takes its dependency change (${dep.reason}) and restores everything else from the base`
+              : `changes protected ${a.touched.join(', ')}: the grader restores ${a.touched.length === 1 ? 'it' : 'them'} from the base${dep ? ` (its dependency change: ${dep.reason})` : ''}`,
+          );
+        }
         if (a.kind === 'reference') {
           timings.hiddenMs = g.timings?.hiddenMs ?? null;
           refGrades = gs;

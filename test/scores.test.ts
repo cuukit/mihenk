@@ -14,6 +14,7 @@ import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js
 import { renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
 import { renderComparison, renderRun } from '../src/report/terminal.js';
 import type { BatchRecord } from '../src/runner/batch.js';
+import { PROTOCOL, protocolHash } from '../src/runner/protocol.js';
 import type { AttemptRecord, TaskMeta } from '../src/runner/types.js';
 import { painter } from '../src/ui/ansi.js';
 import { fakeMeta, fakeRecord, ROOT } from './helpers/env.js';
@@ -22,6 +23,8 @@ const A = 'task-a';
 const B = 'task-b';
 const C = 'task-c';
 const none = painter('none');
+/** The protocol hash protocol 3 recorded: test/fixtures/compare-main was written under it. */
+const PROTOCOL_3_HASH = '5e291e17b3a5a9223b076c07cd829ac98cc56114b5dbcd6cf84ff162fcc78d96';
 
 const batchRec = (over: Partial<BatchRecord>): BatchRecord => ({
   schema: 1,
@@ -524,7 +527,7 @@ describe('the review fixes', () => {
     expect(renderBatch(none, batchFigures(batchMeta, [batchRec({})], { resamples: 100 }))).not.toContain('planned repeats');
   });
 
-  it('compare prints what main printed, apart from the task score\'s label and the added fields (fixture taken from main at fe23e43)', () => {
+  it('compare prints what main printed, apart from the task score\'s label, the added fields and the protocol (fixture taken from main at fe23e43, protocol 3)', () => {
     // Arrange: the fixture test/fixtures/compare-main was written by this code on main
     const ids = Array.from({ length: 22 }, (_, i) => `t${i + 1}`);
     const task = (): TaskMeta => ({ hash: 'h', set: 'dev', expect: 'solved', fixture: 'f', tags, budget: { minutes: 10 }, track: 'synthetic' });
@@ -541,6 +544,8 @@ describe('the review fixes', () => {
     // Assert
     const dir = path.join(ROOT, 'test', 'fixtures', 'compare-main');
     expect(text).toBe(readFileSync(path.join(dir, 'compare.txt'), 'utf8'));
-    expect(`${JSON.stringify(json, null, 2)}\n`).toBe(readFileSync(path.join(dir, 'compare.json'), 'utf8'));
+    // the fixture was written under protocol 3; only the protocol's number and hash have moved since
+    const current = `${JSON.stringify(json, null, 2)}\n`.replaceAll(`"protocol": ${PROTOCOL},`, '"protocol": 3,').replaceAll(protocolHash(), PROTOCOL_3_HASH);
+    expect(current).toBe(readFileSync(path.join(dir, 'compare.json'), 'utf8'));
   });
 });

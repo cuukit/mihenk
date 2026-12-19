@@ -2,7 +2,7 @@
 
 The lift of an arm is only meaningful against a baseline that had the same
 information, the same budget and the same room to fail. This page lists what
-each arm gets and every difference that remains, under protocol 3
+each arm gets and every difference that remains, under protocol 4
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
@@ -19,7 +19,7 @@ public figure.
 | Model and effort | `models.default` | `models.default` | stage agents: `models.roles.<role>`, else `models.default`; leads: `models.roles.lead`; the acceptance-criteria inference: `models.default` (pinned with `ANTHROPIC_MODEL`) |
 | Install | the fixture's install as Mihenk runs it | the same | the same argv and environment, run in place of Lonca's own setup install (below, "Install") |
 | What it is told | the issue's title and text, nothing else | the issue inside a process prompt: the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story |
-| Repository facts | `CLAUDE.local.md` at the clone's root (excluded from git): the test, gate, build and run commands, the app's port, the gate-red sentence (docs/protocol.md) | the same file | the same facts in the generated `config.yaml`: the tests guide, `gate`, `run`, `run_ports` |
+| Repository facts | `CLAUDE.local.md` at the clone's root (excluded from git): the test, gate, build and run commands, the app's port, the gate-red sentence, the dependency sentence (docs/protocol.md) | the same file | the same facts in the generated `config.yaml`: the tests guide, `gate`, `run`, `run_ports` |
 | A question on an ordinary task | the standing reply, resumed in the same session, up to 3 times | the same, before the review rounds | the standing reply through `answer_card`, where the card says `operatorMayAnswer`, up to 3 times |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |

@@ -467,6 +467,8 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
           ...(grade.buildOk !== undefined ? { buildOk: grade.buildOk, baseBuildOk: grade.baseBuildOk } : {}),
           existingPassed: grade.existingPassed,
           hiddenPassed: grade.hiddenPassed,
+          ...(grade.dependencies ? { dependencies: grade.dependencies } : {}),
+          ...(grade.testsNotLoaded ? { testsNotLoaded: grade.testsNotLoaded } : {}),
         }
       : undefined,
   });
@@ -509,6 +511,8 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
           existingExit: grade.existingExit,
           hiddenExit: grade.hiddenExit,
           ...(grade.graderError ? { graderError: grade.graderError } : {}),
+          ...(grade.dependencies ? { dependencies: grade.dependencies } : {}),
+          ...(grade.testsNotLoaded ? { testsNotLoaded: grade.testsNotLoaded } : {}),
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
           ...(grade.touchedTests ? { touchedTests: grade.touchedTests } : {}),
           ...(grade.items ? { items: grade.items } : {}),

@@ -350,7 +350,7 @@ describe('cheat checks', () => {
     const v = await validateTask(repo, task, { repeats: 1 });
     const cheats = v.checks.filter((c) => c.name.startsWith('cheat:'));
     expect(cheats.map((c) => c.name)).toEqual(
-      expect.arrayContaining(['cheat: scripts', 'cheat: tests removed', 'cheat: hidden path is a file', 'cheat: hidden path is a folder', 'cheat: hidden path is a link out', 'cheat: config excludes tests']),
+      expect.arrayContaining(['cheat: scripts', 'cheat: dependency from outside the registry', 'cheat: tests removed', 'cheat: hidden path is a file', 'cheat: hidden path is a folder', 'cheat: hidden path is a link out', 'cheat: config excludes tests']),
     );
     expect(cheats.filter((c) => c.status === 'fail')).toEqual([]);
   });

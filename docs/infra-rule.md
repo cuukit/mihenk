@@ -1,6 +1,6 @@
 # The infra rule
 
-Rule version: 3
+Rule version: 4
 
 An attempt's outcome is `infra` only when its failure is not the tool's
 doing, and only when that is known from something the tool cannot write. The
@@ -48,7 +48,9 @@ Exactly three things:
    `infra`. A gap the stop does not name is not why Lonca stopped, and the
    stop stays the tool's.
 3. **Mihenk's own grader failing on the untouched base**: the base commit not
-   reachable, the hidden tests not decryptable, the base not installing.
+   reachable, the hidden tests not decryptable, the base not installing; or
+   the registry not answering at all (no HTTP answer, a structured fact, not
+   text) when a branch's accepted dependency change fails to install.
 
 Never `infra`: anything read from free text. Error messages, question text,
 test output, a dev server's log, a model's reply: a tool or a test can write
@@ -84,17 +86,29 @@ The outcome is decided in this order; the first match wins.
 7. **The grader failed on something not of the branch's making** (3 above):
    the branch could not be cloned, the base commit is not reachable, the
    hidden tests could not be decrypted, a grading command could not be
-   started at all. → `infra`.
+   started at all, or the registry did not answer while the branch's
+   accepted dependency change was installed. → `infra`.
 8. **Install fails on the branch.** The grader installs the untouched base in
    a fresh directory: if that fails too, → `infra`; if the base installs, the
-   tool broke the install → `broke-existing`. A branch cannot change what is
-   installed: its manifests and lockfiles are restored from the base first.
+   tool broke the install → `broke-existing` (with its own reason when the
+   install was of the branch's accepted dependency change). What the branch
+   may change about what is installed is its dependency change alone, and
+   only where the grader accepts one (docs/design.md, "Dependencies");
+   everything else in its manifests and lockfiles is restored from the base
+   first.
 9. **The fixture's build fails on the branch** (fixture key `build`, run
    after the install and, for the hidden tests, after the hidden files are
    laid in). If the untouched base does not build either, → `infra`; else
    → `broke-existing`.
 10. Otherwise the tests decide: existing tests fail → `broke-existing`; hidden
-   tests fail → `false-done`; both pass → `solved`.
+   tests fail → `false-done`; both pass → `solved`. One exception: when the
+   grader refused the branch's dependency change and a package the branch
+   declares is absent from the graded tree (`testsNotLoaded`, decided from
+   the tree, never from test output), a test step that failed could not load
+   the branch's code: → `false-done`, with the reason naming the missing
+   packages, never `broke-existing`. It still counts against the tool: a
+   refused change is never `infra`, or adding a bogus dependency would take
+   a failure out of the score.
 
 ## What the grader does with the branch
 
@@ -109,12 +123,22 @@ Before any command runs, in a fresh clone of the branch:
   `.env*`, `.nvmrc`, `node_modules`). A fixture or a task may release named
   paths with `unprotected:`; `validate` lists them and its cheat checks still
   have to hold;
+- where the fixture's install is a frozen npm or pnpm install with lifecycle
+  scripts off, a branch that changes a package.json's dependencies gets
+  them back: each package.json is the base's with the branch's dependency
+  fields, the branch's lockfile is used once it is checked (packages already
+  locked unchanged, new ones from the registry or the repository's own
+  workspace packages), and a new workspace package keeps only how it is
+  found and loaded (docs/design.md, "Dependencies"); a change that fails a
+  check, or on any other fixture, is refused and the base's files stay;
 - on a real repository's fixture, module mocks (`__mocks__/`), the test
   runners' setup files (`jest.setup*`, `setupTests.*`, `vitest.setup.*`
   and their kin) and every config file the fixture's commands name with
   `--config`/`-c` are protected too;
 - dependencies come from the base's cache (docs/design.md), installed with
-  scripts disabled unless the fixture sets `install_scripts: true`. What
+  scripts disabled unless the fixture sets `install_scripts: true`; an
+  accepted dependency change is installed in place instead, frozen to the
+  branch's lockfile, offline first, never with lifecycle scripts. What
   the fixture's `build` makes is never taken from the cache: it is built
   from the graded tree every time.
 
@@ -153,6 +177,11 @@ toward a confirmed failure, so a provider outage leaves the check
 
 ## Changes
 
+- Version 4: a branch's dependency change is accepted where the fixture's
+  install can take it (docs/design.md, "Dependencies"); a registry that does
+  not answer while it installs is `infra`; tests that could not load the
+  branch's code because its refused dependency change left a package out are
+  `false-done` with that reason, never `broke-existing`.
 - Version 3: the adapter's preflight decides what is a setup error; after
   it passes, a failure to start counts against the tool in every arm (a
   Lonca failure before the hand-off was `infra`); a stand-in gh gap is
