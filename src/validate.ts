@@ -622,7 +622,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
     }
     // a held-out trap is the trap score's basis once a run holds one; like a held-out task it must lie sealed for the full tier
     if (task.spec.set === 'trap' && task.spec.heldout) {
-      add('held-out trap', isSealed(task) ? 'pass' : 'warn', isSealed(task) ? 'held out and sealed: never named in a report, counted only in aggregates' : 'held out but plain on disk: the full tier refuses it until `mihenk seal` seals it');
+      add('held-out trap', isSealed(task) ? 'pass' : 'warn', isSealed(task) ? (hasHidden ? 'held out and sealed: never named in a report, counted only in aggregates' : 'held out, with no hidden files or solutions to seal: never named in a report, counted only in aggregates; it stays private only while its task set does') : 'held out but plain on disk: the full tier refuses it until `mihenk seal` seals it');
     }
     if (task.track === 'real' && hasHidden) {
       // the upstream fix is the reference and a second valid solution rarely exists; a wrong one shows the hidden tests can fail a change
