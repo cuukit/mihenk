@@ -22,9 +22,21 @@ on to see how pure it is.
 
 The screenshots on this page are the output of one real run of the example
 tasks, made with the commands under [Quick start](#quick-start) under
-[protocol 3](docs/protocol.md). Protocol 4 adds one sentence about
-dependencies to what every arm is told; a run of the examples today would
-differ from the screenshots by that sentence and the protocol number.
+[protocol 3](docs/protocol.md), before the five scores were named. All four
+are stale in their wording, and a run today differs from them:
+
+- `assets/screenshots/example-run.svg` and
+  `assets/screenshots/example-report.svg` label the headline "Mihenk score";
+  today it is the **task score**, and a run that holds traps prints the
+  **trap score** right after it (on dev traps here, so never public).
+- `assets/screenshots/example-report-html.png` titles its headline panel
+  "Mihenk score of …"; today's page says "Task score".
+- `assets/screenshots/example-compare.svg` prints the line `score  A … B …`;
+  today it reads `task score  A … B …`.
+
+Protocol 4 also adds one sentence about dependencies to what every arm is
+told. The figures in the screenshots are the run's own and are unchanged by
+any of this.
 
 ## Contents
 
