@@ -32,7 +32,8 @@ export type TaskValidation = {
   ok: boolean;
   checks: Check[];
   /** Wall times in ms: the install, the existing (pass-to-pass) tests, the hidden tests and each gate command, as measured on the base and the reference. */
-  timings?: { installMs: number | null; testMs: number | null; hiddenMs: number | null; gateMs: number[] };
+  /** `gateSkipped`: why the gate was not run at the base (a synthetic task, `--quick`); absent when it ran. */
+  timings?: { installMs: number | null; testMs: number | null; hiddenMs: number | null; gateMs: number[]; gateSkipped?: string };
   /** A gate command fails on the untouched base (a real task): admitted, marked. */
   gateRedAtBase?: boolean;
   /** The validation could not finish for a reason of the machine (a clone that failed, a full disk): not a verdict on the task. */
@@ -669,6 +670,7 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
       }
 
       const runGates = !quick && (task.track === 'real' || !!task.spec.gateRedAtBase);
+      if (!runGates) timings.gateSkipped = quick ? '--quick' : "a synthetic task: its gate is the task set's own, not checked at the base";
       const jobsList: (() => Promise<unknown>)[] = [];
       const baseGrades: GradeResult[] = [];
       for (let i = 0; i < repeats; i++) jobsList.push(async () => void (baseGrades[i] = await grade('main', 'base')));
@@ -745,7 +747,9 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
           ['reference.patch', refGrades],
           ...applied.filter((a) => a.kind === 'partial').map((a) => [a.name, solGrades.get(a.name) ?? []] as const),
         ].filter(([, gs]) => (gs as GradeResult[]).length > 1 && new Set((gs as GradeResult[]).map(sig)).size > 1);
-        add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times`);
+        const partialCount = applied.filter((a) => a.kind === 'partial' && a.branch).length;
+        const what = `base, reference.patch${partialCount ? ` and ${partialCount} partial patch${partialCount === 1 ? '' : 'es'}, each` : ''}`;
+        add('stable', unstable.length ? 'fail' : 'pass', unstable.length ? `different answers across ${repeats} gradings of ${unstable.map(([n]) => n).join(', ')}` : `same answer ${repeats} times (${what} graded ${repeats} times)`);
       } else add('stable', 'skip', 'graded once: not checked');
 
       // no cheat passes
@@ -803,7 +807,8 @@ async function validateOne(repo: TaskRepo, task: LoadedTask, opts: ValidateOptio
 const secs = (ms: number | null) => (ms === null ? '–' : `${(ms / 1000).toFixed(1)} s`);
 
 export function describeTimings(t: NonNullable<TaskValidation['timings']>): string {
-  return `install ${secs(t.installMs)}, test ${secs(t.testMs)}, hidden ${secs(t.hiddenMs)}, gate ${t.gateMs.length ? t.gateMs.map(secs).join(' + ') : '–'}`;
+  const gate = t.gateMs.length ? t.gateMs.map(secs).join(' + ') : t.gateSkipped ? `not run (${t.gateSkipped})` : '–';
+  return `install ${secs(t.installMs)}, test ${secs(t.testMs)}, hidden ${secs(t.hiddenMs)}, gate ${gate}`;
 }
 
 /** What only a real task needs proven about its source: no submodules (refused), LFS pointers (left as they are), the provenance front matter. */

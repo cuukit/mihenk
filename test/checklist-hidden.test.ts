@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gradeBranch, type GradeResult } from '../src/grader/grade.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
-import { validateTask } from '../src/validate.js';
+import { describeTimings, validateTask } from '../src/validate.js';
 import type { LoadedTask } from '../src/tasks/types.js';
 import { gitTry } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
@@ -247,9 +247,20 @@ describe('validate', () => {
     const count = (name: string) => hook.graded.filter((b) => b.includes(name)).length;
     expect(count('reference')).toBe(2);
     for (const id of IDS) expect(count(`without-${id}`)).toBe(2);
-    expect(v.checks.find((c) => c.name === 'stable')).toMatchObject({ status: 'pass', detail: 'same answer 2 times' });
+    expect(v.checks.find((c) => c.name === 'stable')).toMatchObject({ status: 'pass', detail: `same answer 2 times (base, reference.patch and ${IDS.length} partial patches, each graded 2 times)` });
+    // a synthetic task's gate is not run at the base, and the timing line says so rather than a bare dash
+    expect(v.checks.find((c) => c.name === 'timing')!.detail).toMatch(/gate not run \(a synthetic task: its gate is the task set's own, not checked at the base\)$/);
     expect(v.ok).toBe(true);
   }, 120_000);
+});
+
+describe('the timing line', () => {
+  it('says why the gate did not run, and keeps a dash only where nothing says why', () => {
+    const t = { installMs: 1000, testMs: 2000, hiddenMs: 500, gateMs: [] as number[] };
+    expect(describeTimings({ ...t, gateSkipped: '--quick' })).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate not run (--quick)');
+    expect(describeTimings({ ...t, gateMs: [1500, 2500] })).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate 1.5 s + 2.5 s');
+    expect(describeTimings(t)).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate –');
+  });
 });
 
 describe('putting the protected paths back for the items', () => {

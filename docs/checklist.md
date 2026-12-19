@@ -283,7 +283,8 @@ an ordinary task:
   names why;
 - the base, the reference and every partial give the same results, item
   by item, in every repeat (each partial is graded as often as the
-  reference).
+  reference; the `stable` line names how many partial patches were graded
+  and how often).
 
 ## Limits
 

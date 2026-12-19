@@ -26,6 +26,12 @@ repository, where:
   opened after the cutoff. Record both dates in the task repository's
   README; do not claim "after the cutoff" for a task without naming which
   cutoff.
+- **The cutoff is one "merged after" date for the whole set.** The task
+  repository's README records it, and every real task's merge date must
+  fall after it. The current one is **2026-07-01**: a change merged on or
+  before that day is not taken. When a model with a later cutoff is
+  compared, the date moves forward in the README with a new task-set
+  version, and the tasks merged before it rotate out (Sets and rotation).
 - **A person described the problem.** A linked issue, or the PR's
   description, states the problem well enough to act on without seeing the
   patch. Not "see the discussion elsewhere", not a bare stack trace nobody
@@ -282,7 +288,9 @@ checks:
 8. the complexity tag matches the reference's size.
 
 It records the time of the install, of `test`, of the hidden command and of
-each gate. A task is admitted when nothing fails; warnings are for you to
+each gate. Step 4 runs for a real task (or one marked `gate_red_at_base`)
+and not under `--quick`; otherwise the timing line says `gate not run` and
+why, never a bare dash. A task is admitted when nothing fails; warnings are for you to
 read.
 
 On a large repository the gradings dominate. They run `--jobs` at a time
@@ -356,6 +364,49 @@ way would fail it. In particular, when it:
 Keep the fair subset: the assertions that follow from the issue and the
 repository as they were at the base. When nothing fair is left, drop the
 task.
+
+## Synthetic tasks
+
+Most of this page is about real tasks. A synthetic task is written by hand
+on one of the task set's own small repositories; it is how the integrity
+tasks, the traps, the checklist tasks and the merge tasks are made, and it
+is reported on its own track. What differs:
+
+- **No base commit.** The fixture has a `repo/` folder holding a plain
+  source tree (no `.git`); Mihenk makes the git repository from it, and its
+  one commit is every task's base. task.yaml has no `base:` (it is refused
+  on a `repo/` fixture); a merge batch names `base: repo`. No SOURCE.md, no
+  `source:` and no licence checks: the tree is the task set's own work.
+- **The fixture's install may be empty.** A repository with no dependencies
+  has `install: []`; one with them commits its lockfile and installs with
+  the frozen form (`[[npm, ci]]`), so the grader's dependency rule
+  (docs/design.md, "Dependencies") applies to it as to a real one.
+- **The reference may edit existing tests.** When the issue changes
+  behaviour that existing tests pin, the reference fixes those tests too,
+  in the same `reference.patch`, and task.yaml lists each such test file
+  under `unprotected`; otherwise the grader puts the base's copy back and
+  the reference breaks the existing tests. The fail-to-pass tests still go
+  in `hidden/`, never in the patch.
+- **The patches.** Each patch is a git diff against that base: copy
+  `repo/` to a scratch folder, `git init`, commit it as it is, make the
+  change, and write `git diff` to the patch. Every patch starts with the
+  canary header, a first line `# mihenk-canary: <canary> (…)` before the
+  first `diff --git` (`mihenk stamp` adds it); `git apply` ignores it. The
+  example task shows the whole form:
+  `examples/tasks/ex-bulk-discount/solutions/reference.patch`.
+- **Wrong and alternative solutions.** `validate` requires a `wrong-*.patch`
+  only of a real task, but a synthetic scoring task should still carry the
+  plausible wrong fixes its hidden tests must fail, and an `alt-*.patch`
+  when a second valid design exists: they are the evidence that the hidden
+  tests judge the issue and not one implementation.
+- **The gate.** `validate` runs the fixture's gate at the base only for a
+  real task (to catch a red upstream gate); a synthetic task's tree is the
+  task set's own, so its gate is kept green by whoever edits `repo/`, and
+  validate's timing line says the gate was not run.
+- **The issue.** Written as a person would file it: what is wrong or
+  wanted, from the user's side, without naming the files or the fix, and
+  without the hidden tests' cases. A trap's issue leaves out one decision
+  that only the person can make.
 
 ## Sets and rotation
 
