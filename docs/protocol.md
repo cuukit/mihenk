@@ -16,8 +16,8 @@ Two things, and nothing about how outcomes are decided:
 - **One sentence in the repository facts**, the same on every fixture and
   for every arm (`DEPENDENCIES_NOTE` in `src/adapters/repo-facts.ts`):
   "Dependencies may not be added, removed or changed: every package.json
-  file and lockfile is restored to the base branch before grading, so code
-  that needs a new package will not find it." The grader restored every
+  file and lockfile is restored to its original content before grading, so
+  code that needs a new package will not find it." The grader restored every
   manifest under protocol 3 too; no arm had been told.
 - **A note on the attempt** (`grader.dependencies`): the dependency files
   the branch changed and the names it added, shown in the report beside the

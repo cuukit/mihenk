@@ -23,7 +23,7 @@ export const GATE_RED_NOTE =
  * so a change to them never reaches the graded tree.
  */
 export const DEPENDENCIES_NOTE =
-  'Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to the base branch before grading, so code that needs a new package will not find it.';
+  'Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to its original content before grading, so code that needs a new package will not find it.';
 
 /** An argv as one POSIX shell word list: what an agent pastes into Bash, and what Lonca's `run` gives to a shell. */
 export function shellQuote(argv: Argv): string {

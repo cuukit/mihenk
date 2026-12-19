@@ -323,6 +323,6 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
       const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture }], low).doc as Doc;
       for (const r of batch.workspaces[0]!.repos) expect((r.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
     }
-    expect(DEPENDENCIES_NOTE).toBe('Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to the base branch before grading, so code that needs a new package will not find it.');
+    expect(DEPENDENCIES_NOTE).toBe('Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to its original content before grading, so code that needs a new package will not find it.');
   });
 });
