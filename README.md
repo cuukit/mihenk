@@ -40,8 +40,10 @@ submitted code can find the grade through the process list, and a detached
 participant process can outlive its invocation and act during grading and
 later trials. It is for trusted scripts only and not comparable with isolated
 runs. Docker mode runs the participant, the verdict and each exercise in
-containers with no network and removes them after each invocation, so it is
-for offline participants only for now. Symlinks, FIFOs, sockets, device files
+containers with no network and removes them after each invocation, so on its
+own it is for offline participants only. With `--gateway FILE` the participant
+reaches only a runner-owned, metered gateway to allow-listed upstreams, which
+injects the credential itself; see [Gateway](docs/standard.md#gateway). Symlinks, FIFOs, sockets, device files
 and `.git` directories left in a workspace are not graded, though they count
 toward its budget.
 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { prepareDockerIsolation, type DockerIsolation, type DockerLimits } from './docker.js';
 import { evaluateTrial } from './engine.js';
+import { loadGateway, type LoadedGateway } from './gateway.js';
 import { checkComplete, checkRevision, incompatibility, lift, operationalDelta, operationalMetrics, score } from './scoring.js';
 import { label, loadSuite, type LoadedSuite } from './suite.js';
 import { REVISION, STANDARD, type ParticipantPayload, type Run, type Task } from './types.js';
@@ -21,9 +22,12 @@ Local mode (the default) runs commands as host processes. It isolates
 Docker mode: add --docker-image IMAGE --judge-image IMAGE [--memory-mib N]
   [--cpus N] [--pids N] to check, run or pair; pair also takes
   --baseline-image IMAGE for the reference (default: --docker-image).
-  Containers have no network, so a participant cannot reach a model: Docker
-  mode is for offline participants only. Paths in the command refer to the
-  participant image. Default limits: 1024 MiB, one CPU, 128 PIDs.
+  Containers have no network, so a participant cannot reach a model unless
+  --gateway FILE is given: the participant then reaches only a runner-owned
+  gateway at $MIHENK_GATEWAY_URL that forwards allow-listed requests to the
+  file's upstreams with credentials read from the named host variables, within
+  its limits, and meters them (docs/standard.md, Gateway). Paths in the command
+  refer to the participant image. Default limits: 1024 MiB, one CPU, 128 PIDs.
 The working directory is a fresh checkout. --out never overwrites a file; an
 attempt that stops early is kept there as a void attempt, with its reason.
 Runs of another method revision, and void attempts, are never scored. No
@@ -41,7 +45,8 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
     checkComplete(run);
     const { participant, modelId, environmentId, payload } = run;
     const mihenkScore = score(set.suite, run);
-    if (run.trials.some(trial => (trial.resources !== undefined) !== (runtime.execution.mode === 'docker'))) {
+    if (run.trials.some(trial => (trial.resources !== undefined) !== (runtime.execution.mode !== 'trusted-local') ||
+        (trial.resources?.gateway !== undefined) !== (runtime.execution.mode === 'docker-gateway'))) {
       throw new Error('Trial resource evidence does not match runtime mode');
     }
     return { participant, modelId, environmentId, payload, mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
@@ -52,7 +57,9 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
     standard: STANDARD, revision: REVISION, mode,
     isolation: mode === 'docker'
       ? 'Docker: participant, verdict and exercises in separate containers without network; offline participants only'
-      : 'Local: runs isolate nothing, trusted scripts only; not comparable with isolated (Docker) runs',
+      : mode === 'docker-gateway'
+        ? 'Docker with a gateway: participant, verdict and exercises in separate containers; the participant reaches only the metered gateway, verdict and exercises no network; upstream answers are not reproducible'
+        : 'Local: runs isolate nothing, trusted scripts only; not comparable with isolated (Docker) runs',
     suite: set.suite.name, suiteHash: set.suiteHash,
     status: 'experimental', publishable: false, results,
     ...(a && b ? {
@@ -65,9 +72,12 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
 /** Where a run happened, never what ran: the participant image is in the payload, so two images can be compared. */
 function executionIdentity(isolation?: DockerIsolation) {
   if (!isolation) return { mode: 'trusted-local' as const };
-  const { judgeImageId, limits, platform, dockerVersion, uid, gid } = isolation;
+  const { judgeImageId, limits, platform, dockerVersion, uid, gid, gateway } = isolation;
   const { memoryBytes, cpuLimit, pidsLimit } = limits;
-  return { mode: 'docker' as const, judgeImageId, limits: { memoryBytes, cpuLimit, pidsLimit }, platform, dockerVersion, uid, gid };
+  const docker = { judgeImageId, limits: { memoryBytes, cpuLimit, pidsLimit }, platform, dockerVersion, uid, gid };
+  // A gateway run is another environment: never compared with an offline one, nor with another gateway configuration.
+  if (gateway) return { mode: 'docker-gateway' as const, ...docker, gateway };
+  return { mode: 'docker' as const, ...docker };
 }
 
 /** Every module of the runner, so a file added to it cannot escape the build hash. */
@@ -113,7 +123,10 @@ function validateRuntime(runtime: any): asserts runtime is RuntimeIdentity {
     !Number.isSafeInteger(runtime.cpus) || runtime.cpus < 1) throw new Error('Invalid runtime identity');
   const e = runtime.execution;
   if (e?.mode === 'trusted-local' && exactFields(e, ['mode'])) return;
-  if (e?.mode !== 'docker' || !exactFields(e, ['mode', 'judgeImageId', 'limits', 'platform', 'dockerVersion', 'uid', 'gid']) ||
+  const dockerFields = ['mode', 'judgeImageId', 'limits', 'platform', 'dockerVersion', 'uid', 'gid'];
+  const shape = e?.mode === 'docker' ? exactFields(e, dockerFields)
+    : e?.mode === 'docker-gateway' && exactFields(e, [...dockerFields, 'gateway']) && typeof e.gateway === 'string' && /^[a-f0-9]{64}$/.test(e.gateway);
+  if (!shape ||
     !Number.isSafeInteger(e.uid) || e.uid < 0 || !Number.isSafeInteger(e.gid) || e.gid < 0 ||
     typeof e.judgeImageId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(e.judgeImageId) ||
     typeof e.platform !== 'string' || !e.platform || typeof e.dockerVersion !== 'string' || !e.dockerVersion ||
@@ -169,16 +182,17 @@ const isolationOptions = {
   'memory-mib': { type: 'string' },
   cpus: { type: 'string' },
   pids: { type: 'string' },
+  gateway: { type: 'string' },
 } as const;
 
 /** One isolation per slot (one, or two for a pair), sharing one environment identity. Each probes its slot's command in its image. */
-async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>, commands: string[][]): Promise<(DockerIsolation | undefined)[]> {
+async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>, commands: string[][]): Promise<{ isolations: (DockerIsolation | undefined)[]; gateway?: LoadedGateway }> {
   const slots = commands.length;
   if (!v['docker-image']) {
     if (Object.keys(isolationOptions).some(key => v[key as keyof typeof isolationOptions] !== undefined)) {
       throw new Error('Docker settings require --docker-image');
     }
-    return Array(slots).fill(undefined);
+    return { isolations: Array(slots).fill(undefined) };
   }
   // The verdict never runs in an image the participant chose.
   if (!v['judge-image']) throw new Error('Docker mode requires --judge-image');
@@ -194,15 +208,17 @@ async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>
     if (flag === 'cpus') limits.cpuLimit = Number(raw);
     if (flag === 'pids') limits.pidsLimit = Number(raw);
   }
+  // Before any container or trial: a credential that is not set refuses the run here.
+  const gateway = v.gateway !== undefined ? await loadGateway(v.gateway) : undefined;
   const images = slots === 2 ? [v['baseline-image'] ?? v['docker-image'], v['docker-image']] : [v['docker-image']];
   const isolations: DockerIsolation[] = [];
   for (const [slot, image] of images.entries()) {
-    isolations.push(await prepareDockerIsolation(image!, limits, v['judge-image'], { participant: commands[slot] }));
+    isolations.push(await prepareDockerIsolation(image!, limits, v['judge-image'], { participant: commands[slot], ...(gateway ? { gateway } : {}) }));
   }
   if (isolations.some(i => !isDeepStrictEqual(executionIdentity(i), executionIdentity(isolations[0])))) {
     throw new Error('The participant images need the same environment (platform, judge, limits, daemon, user)');
   }
-  return isolations;
+  return { isolations, ...(gateway ? { gateway } : {}) };
 }
 
 async function sha256File(file: string) {
@@ -222,10 +238,10 @@ export async function participantPayload(argv: string[], isolation?: DockerIsola
 }
 
 /** Resolve the images and the daemon again, and hash the participant files again: a run whose runtime or payload moved under it is void. */
-async function unchangedRuntime(initial: RuntimeIdentity, payloads: ParticipantPayload[], commands: string[][], isolations: (DockerIsolation | undefined)[]) {
+async function unchangedRuntime(initial: RuntimeIdentity, payloads: ParticipantPayload[], commands: string[][], isolations: (DockerIsolation | undefined)[], gateway?: LoadedGateway) {
   const again: (DockerIsolation | undefined)[] = [];
   for (const isolation of isolations) {
-    again.push(isolation ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId, { participant: commands[again.length] }) : undefined);
+    again.push(isolation ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId, { participant: commands[again.length], ...(gateway ? { gateway } : {}) }) : undefined);
   }
   const final = await runtimeIdentity(again[0]);
   const changed = runtimeDifferences(initial, final);
@@ -276,11 +292,11 @@ export async function standardMain(args: string[], write: (s: string) => unknown
   try {
     if (action === 'check') {
       const { values } = parseArgs({ args: rest.slice(0, split), options: isolationOptions });
-      const [isolation] = await prepare(values, [argv]);
+      const { isolations: [isolation], gateway } = await prepare(values, [argv]);
       const initial = await runtimeIdentity(isolation);
       for (const task of suite.tasks) await check(task, root, argv, ac.signal, isolation);
       await unchanged(set);
-      const runtime = await unchangedRuntime(initial, [await participantPayload(argv, isolation)], [argv], [isolation]);
+      const runtime = await unchangedRuntime(initial, [await participantPayload(argv, isolation)], [argv], [isolation], gateway);
       print({ suiteHash, revision: REVISION, checked: suite.tasks.length, status: 'experimental', publishable: false, runtime });
       return 0;
     }
@@ -299,7 +315,7 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (participants[0] === participants[1]) throw new Error('Use distinct participant labels');
     const modelId = label(v.model, 'model');
     const environmentId = label(v.environment, 'environment');
-    const isolations = await prepare(v, commands);
+    const { isolations, gateway } = await prepare(v, commands);
     const payloads = await Promise.all(commands.map((command, slot) => participantPayload(command, isolations[slot])));
     const runs = participants.map((participant, slot) => ({
       version: STANDARD, revision: REVISION, suiteHash, participant, modelId, environmentId, payload: payloads[slot]!, trials: [] as Run['trials'],
@@ -318,7 +334,7 @@ export async function standardMain(args: string[], write: (s: string) => unknown
         }
       }
       await unchanged(set);
-      const runtime = await unchangedRuntime(build, payloads, commands, isolations);
+      const runtime = await unchangedRuntime(build, payloads, commands, isolations, gateway);
       const complete: Run[] = runs.map(run => ({ ...run, status: 'complete' }));
       const result = { ...report(set, complete, runtime), runtime };
       await out.writeFile(JSON.stringify({ status: 'complete', startedAt, endedAt: new Date().toISOString(), runtime, runs: complete, report: result }, null, 2) + '\n');

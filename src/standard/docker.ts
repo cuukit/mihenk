@@ -7,7 +7,8 @@ import path from 'node:path';
 import { exec, settleAfterExit, type ExecResult } from '../util/exec.js';
 import { privateDir, registerSensitive } from '../util/private.js';
 import { killTree, ProcSet } from '../util/procs.js';
-import type { StageResources } from './types.js';
+import { GATEWAY_ALIAS, GATEWAY_PORT, GATEWAY_SCRIPT, parseMeter, type LoadedGateway } from './gateway.js';
+import type { GatewayMeter, StageResources } from './types.js';
 
 export type DockerLimits = { memoryBytes: number; cpuLimit: number; pidsLimit: number };
 export type DockerIsolation = {
@@ -19,13 +20,21 @@ export type DockerIsolation = {
   readonly gid: number;
   readonly dockerVersion: string;
   readonly limits: Readonly<DockerLimits>;
+  /** With a gateway: the hash of its non-secret configuration and program (gateway.ts). Absent without one. */
+  readonly gateway?: string;
 };
 /**
  * `participant`: the participant argv, probed in the participant image before
  * any run. `docker`, `uid`, `gid`: another client executable (tests) or another
  * non-root workload identity.
  */
-export type DockerSettings = { docker?: string; uid?: number; gid?: number; participant?: string[] };
+export type DockerSettings = {
+  docker?: string; uid?: number; gid?: number; participant?: string[];
+  /** The inference gateway: the participant then runs on an internal network whose only other member is the gateway. */
+  gateway?: LoadedGateway;
+  /** Tests only, never from the CLI: called with each trial's egress network once it exists, before the gateway starts. */
+  onGatewayEgress?: (network: string) => Promise<void>;
+};
 
 /** Anything Docker itself failed to do. Never the participant's result. */
 export class DockerFailure extends Error {}
@@ -42,7 +51,10 @@ export const PARTICIPANT_HOME = '/home/participant';
 export const EXERCISE_WORKDIR = '/work';
 
 type Images = { participant: string; judge: string; timeout: { participant: string | null; judge: string | null }; path: string[] };
-type DockerHost = { binary: string; endpoint: string; config: string; uid: number; gid: number; images: Images };
+type DockerHost = {
+  binary: string; endpoint: string; config: string; uid: number; gid: number; images: Images;
+  gateway?: LoadedGateway; onGatewayEgress?: (network: string) => Promise<void>;
+};
 const prepared = new WeakMap<DockerIsolation, DockerHost>();
 const CONTROL_MS = 15_000;
 const PROBE_MS = 60_000;
@@ -188,10 +200,10 @@ export function talk(argv: string[], opts: TalkOptions): Talk {
   return handle;
 }
 
-type RunOptions = { signal?: AbortSignal; input?: string; timeoutMs?: number; maxCapture?: number; onStdoutLine?: (line: string) => void };
+type RunOptions = { signal?: AbortSignal; input?: string; timeoutMs?: number; maxCapture?: number; onStdoutLine?: (line: string) => void; env?: NodeJS.ProcessEnv };
 function run(host: Pick<DockerHost, 'binary' | 'endpoint' | 'config'>, args: string[], opts: RunOptions = {}): Promise<ExecResult> {
   return exec([host.binary, '--host', host.endpoint, '--config', host.config, ...args], {
-    cwd: host.config, env: dockerEnv(), timeoutMs: CONTROL_MS, maxCapture: CONTROL_CAPTURE, ...opts,
+    cwd: host.config, timeoutMs: CONTROL_MS, maxCapture: CONTROL_CAPTURE, ...opts, env: opts.env ?? dockerEnv(),
   });
 }
 
@@ -312,7 +324,38 @@ export async function sweepContainers(host: Pick<DockerHost, 'binary' | 'endpoin
     if (gone || expired || runner === '') stale.push(id);
   }
   if (stale.length) await run(host, ['container', 'rm', '--force', '--volumes', ...stale]);
-  return stale.length;
+  return stale.length + await sweepNetworks(host);
+}
+
+/** Networks of a gateway topology left behind, by the same rule as containers. */
+async function sweepNetworks(host: Pick<DockerHost, 'binary' | 'endpoint' | 'config'>): Promise<number> {
+  const list = await run(host, ['network', 'ls', '--filter', `label=${CONTAINER_LABEL}`, '--format',
+    `{{.ID}}\t{{.Label "${RUNNER_LABEL}"}}\t{{.Label "${DEADLINE_LABEL}"}}`]);
+  if (list.code !== 0) return 0;
+  let removed = 0;
+  for (const line of list.stdout.split('\n')) {
+    const [id, runner = '', deadline = ''] = line.split('\t');
+    if (!id || !/^[a-f0-9]+$/.test(id)) continue;
+    const [hostName, pid] = runner.split(':');
+    const gone = hostName === os.hostname() && /^\d+$/.test(pid ?? '') && Number(pid) !== process.pid && !alive(Number(pid));
+    const expired = /^\d+$/.test(deadline) && Number(deadline) + DEADLINE_GRACE_S * 1000 < Date.now();
+    if ((gone || expired || runner === '') && await removeNetwork(host, id)) removed++;
+  }
+  return removed;
+}
+
+/** Detach whatever is still attached, then remove. Never throws; false when the network is still there. */
+async function removeNetwork(host: Pick<DockerHost, 'binary' | 'endpoint' | 'config'>, network: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const attached = await run(host, ['network', 'inspect', '--format', '{{range $id, $c := .Containers}}{{$id}} {{end}}', network]).catch(() => undefined);
+    if (attached && attached.code !== 0 && /not found|no such network/i.test(attached.stderr)) return true;
+    for (const id of (attached?.stdout ?? '').split(/\s+/).filter(id => /^[a-f0-9]{12,64}$/.test(id))) {
+      await run(host, ['network', 'disconnect', '--force', network, id]).catch(() => undefined);
+    }
+    const rm = await run(host, ['network', 'rm', network]).catch(() => undefined);
+    if (rm?.code === 0 || (rm && /not found|no such network/i.test(rm.stderr))) return true;
+  }
+  return false;
 }
 
 let exitHook: { binary: string; endpoint: string } | undefined;
@@ -325,6 +368,9 @@ function hookExit(host: DockerHost): void {
     const list = spawnSync(binary, ['--host', endpoint, 'container', 'ls', '--all', '--quiet', '--filter', `label=${RUNNER_LABEL}=${RUNNER}`], { encoding: 'utf8', env: dockerEnv(), timeout: CONTROL_MS });
     const ids = (list.stdout ?? '').split('\n').filter(id => /^[a-f0-9]+$/.test(id));
     if (ids.length) spawnSync(binary, ['--host', endpoint, 'container', 'rm', '--force', '--volumes', ...ids], { env: dockerEnv(), timeout: CONTROL_MS });
+    const networks = spawnSync(binary, ['--host', endpoint, 'network', 'ls', '--quiet', '--filter', `label=${RUNNER_LABEL}=${RUNNER}`], { encoding: 'utf8', env: dockerEnv(), timeout: CONTROL_MS });
+    const nets = (networks.stdout ?? '').split('\n').filter(id => /^[a-f0-9]+$/.test(id));
+    if (nets.length) spawnSync(binary, ['--host', endpoint, 'network', 'rm', ...nets], { env: dockerEnv(), timeout: CONTROL_MS });
   });
 }
 
@@ -367,8 +413,18 @@ export async function prepareDockerIsolation(image: string, options: Partial<Doc
   const participant = await inspectImage(base, image);
   const judge = await inspectImage(base, judgeImage);
   if (participant.platform !== judge.platform) throw new DockerFailure('Participant and judge image platforms differ');
+  if (settings.gateway) {
+    // Older engines forward an internal network's DNS queries out, or cannot leave the bridge without a host address.
+    if (!gatewayCapable(info.ServerVersion)) {
+      throw new DockerFailure(`--gateway needs Docker Engine ${GATEWAY_MIN_ENGINE.join('.')} or newer (an isolated internal bridge with no host address, no DNS forwarding); this daemon is ${info.ServerVersion}`);
+    }
+    // The program is the runner's own: it must be a regular file here, mounted read-only.
+    const program = await lstat(GATEWAY_SCRIPT).catch(() => undefined);
+    if (!program?.isFile()) throw new DockerFailure('The gateway program is missing from this installation');
+  }
   const host: DockerHost = {
     ...base, uid, gid,
+    ...(settings.gateway ? { gateway: settings.gateway } : {}), ...(settings.onGatewayEgress ? { onGatewayEgress: settings.onGatewayEgress } : {}),
     images: {
       participant: participant.id, judge: judge.id, path: participant.path,
       timeout: { participant: await findExecutable(base, participant, 'timeout'), judge: await findExecutable(base, judge, 'timeout') },
@@ -394,6 +450,7 @@ export async function prepareDockerIsolation(image: string, options: Partial<Doc
   }
   const isolation: DockerIsolation = Object.freeze({
     imageId: participant.id, judgeImageId: judge.id, platform: participant.platform, dockerVersion: info.ServerVersion, uid, gid, limits,
+    ...(settings.gateway ? { gateway: settings.gateway.hash } : {}),
   });
   prepared.set(isolation, host);
   return isolation;
@@ -497,6 +554,10 @@ type ContainerSpec = {
   signal?: AbortSignal;
   maxCapture: number;
   sample: boolean;
+  /** The one network the container joins; default none. */
+  network?: string;
+  /** More --env values, after the fixed ones. */
+  env?: string[];
 };
 
 /** Never throws: a container that cannot be removed now is logged, carries its labels and goes in a later sweep. */
@@ -517,13 +578,14 @@ function createArgs(host: DockerHost, limits: DockerLimits, name: string, spec: 
   const [entrypoint, ...args] = spec.timeout ? [spec.timeout, '-s', 'KILL', String(seconds), ...spec.command] : spec.command;
   return ['container', 'create', '--name', name,
     '--label', `${CONTAINER_LABEL}=true`, '--label', `${RUNNER_LABEL}=${RUNNER}`, '--label', `${DEADLINE_LABEL}=${Date.now() + seconds * 1000}`,
-    '--interactive', '--init', '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
+    '--interactive', '--init', '--pull=never', `--network=${spec.network ?? 'none'}`, '--read-only', '--cap-drop=ALL',
     '--security-opt=no-new-privileges=true', '--ipc=none', '--log-driver=none', '--user', `${host.uid}:${host.gid}`,
     '--memory', String(limits.memoryBytes), '--memory-swap', String(limits.memoryBytes),
     '--cpus', String(limits.cpuLimit), '--pids-limit', String(limits.pidsLimit),
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m,mode=1777',
     '--workdir', spec.workdir, '--env', `HOME=${spec.home}`, '--env', 'TMPDIR=/tmp', '--env', 'TMP=/tmp', '--env', 'TEMP=/tmp',
     '--env', `PWD=${spec.workdir}`, '--env', 'TZ=UTC', '--env', 'LANG=C', '--env', 'LC_ALL=C',
+    ...(spec.env ?? []).flatMap(value => ['--env', value]),
     ...spec.mounts.flatMap(mount => ['--mount', mount]),
     `--entrypoint=${entrypoint}`, spec.image, ...args];
 }
@@ -594,9 +656,164 @@ async function runContainer(host: DockerHost, limits: DockerLimits, spec: Contai
   }
 }
 
+/**
+ * The oldest engine a gateway runs on: 28.0 brought the bridge option that
+ * gives an internal network no address on the host (`gateway_mode_ipv4=isolated`),
+ * and every 28.x line already keeps external DNS off internal networks (fixed
+ * in 23.0.11, 25.0.5 and 26.0.0).
+ */
+export const GATEWAY_MIN_ENGINE = [28, 0, 0] as const;
+export function gatewayCapable(version: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [a, b, c] = GATEWAY_MIN_ENGINE;
+  return major !== a ? major > a : minor !== b ? minor > b : patch >= c;
+}
+
+/** Seconds the gateway may take to listen; past them the trial is `infra`, before the participant ever ran. */
+const GATEWAY_READY_MS = 30_000;
+const GATEWAY_METER_MS = 10_000;
+const GATEWAY_DIR = '/opt/mihenk-gateway';
+
+/**
+ * One trial's gateway topology: an internal network holding the participant
+ * and the gateway, and an ordinary network the gateway alone uses for egress.
+ * `read` and `close` never throw: a meter that cannot be read is null.
+ */
+export type GatewaySession = {
+  readonly network: string;
+  readonly url: string;
+  read(): Promise<GatewayMeter | null>;
+  close(): Promise<void>;
+};
+const sessions = new WeakMap<GatewaySession, DockerHost>();
+
+/**
+ * Start a trial's gateway, for at most `lifetimeMs`. Anything that keeps it
+ * from listening is a DockerFailure, after everything made so far is removed.
+ */
+export async function startGateway(isolation: DockerIsolation, lifetimeMs: number, signal?: AbortSignal): Promise<GatewaySession> {
+  const host = prepared.get(isolation);
+  if (!host) throw new DockerFailure('Docker isolation was not prepared');
+  const gateway = host.gateway;
+  if (!gateway) throw new DockerFailure('This isolation has no gateway');
+  if (!Number.isFinite(lifetimeMs) || lifetimeMs <= 0) throw new DockerFailure('Invalid gateway lifetime');
+  signal?.throwIfAborted();
+  const id = randomBytes(12).toString('hex');
+  const internal = `${CONTAINER_PREFIX}net-${id}`;
+  const egress = `${CONTAINER_PREFIX}egress-${id}`;
+  const name = `${CONTAINER_PREFIX}gateway-${id}`;
+  const seconds = Math.ceil(lifetimeMs / 1000) + DEADLINE_GRACE_S;
+  const labels = ['--label', `${CONTAINER_LABEL}=true`, '--label', `${RUNNER_LABEL}=${RUNNER}`, '--label', `${DEADLINE_LABEL}=${Date.now() + seconds * 1000}`];
+  const networks: string[] = [];
+  let attach: Talk | undefined;
+  let closed = false;
+  const waiting: ((line: string | null) => void)[] = [];
+  let ready: (ok: boolean) => void = () => undefined;
+  const listening = new Promise<boolean>((resolve) => { ready = resolve; });
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await removeContainer(host, name);
+    attach?.end();
+    if (attach) await Promise.race([attach.done, new Promise(r => setTimeout(r, CONTROL_MS).unref())]);
+    for (const waiter of waiting.splice(0)) waiter(null);
+    for (const network of networks.reverse()) {
+      if (!await removeNetwork(host, network)) process.stderr.write(`mihenk: Docker network ${network} could not be removed now; a later sweep removes it\n`);
+    }
+  };
+  try {
+    for (const [network, internalOnly] of [[internal, true], [egress, false]] as const) {
+      // The internal bridge gets no address on the host: a participant cannot reach a host service through it.
+      const options = internalOnly ? ['--internal', '--ipv6=false', '--opt', 'com.docker.network.bridge.gateway_mode_ipv4=isolated'] : [];
+      const created = await run(host, ['network', 'create', '--driver', 'bridge', ...options, ...labels, network]);
+      if (created.code !== 0 || created.timedOut || created.spawnError) throw new DockerFailure(`Docker could not create a gateway network: ${describe(created)}`);
+      networks.push(network);
+    }
+    // Checked, not assumed: an engine that ignored the option would leave a host address on the bridge.
+    const shape = json((await control(host, ['network', 'inspect', '--format', '{{json .}}', internal], 'Docker could not inspect the gateway network')).stdout, 'Docker network');
+    const ipam = Array.isArray(shape?.IPAM?.Config) ? shape.IPAM.Config : [];
+    if (shape?.Internal !== true || shape?.EnableIPv6 === true || shape?.Options?.['com.docker.network.bridge.gateway_mode_ipv4'] !== 'isolated' || ipam.some((c: any) => c?.Gateway)) {
+      throw new DockerFailure('Docker did not isolate the gateway network from the host');
+    }
+    await host.onGatewayEgress?.(egress);
+    signal?.throwIfAborted();
+    const config = JSON.stringify(gateway.config);
+    const args = createArgs(host, isolation.limits, name, {
+      image: host.images.judge, timeout: host.images.timeout.judge, command: ['node', `${GATEWAY_DIR}/gateway.cjs`], workdir: '/tmp', home: '/tmp',
+      mounts: [await bind(GATEWAY_SCRIPT, `${GATEWAY_DIR}/gateway.cjs`, true)], timeoutMs: lifetimeMs, maxCapture: CONTROL_CAPTURE, sample: false,
+      network: internal,
+      // `--env NAME` without a value: the credential comes from the client's environment, never from an argument.
+      env: [`MIHENK_GATEWAY_CONFIG=${config}`, `MIHENK_GATEWAY_PORT=${GATEWAY_PORT}`, ...[...gateway.secrets.keys()]],
+    });
+    // The alias is the participant's only name for it.
+    args.splice(args.indexOf(`--network=${internal}`) + 1, 0, '--network-alias', GATEWAY_ALIAS);
+    const clientEnv = { ...dockerEnv(), ...Object.fromEntries(gateway.secrets) };
+    const create = await run(host, args, { env: clientEnv });
+    if (create.code !== 0 || create.timedOut || create.spawnError || !/^[a-f0-9]{64}$/.test(create.stdout.trim())) {
+      throw new DockerFailure(`Docker could not create the gateway container: ${describe(create)}`);
+    }
+    const connected = await run(host, ['network', 'connect', egress, name]);
+    if (connected.code !== 0) throw new DockerFailure(`Docker could not connect the gateway to its egress network: ${describe(connected)}`);
+    attach = talk([host.binary, '--host', host.endpoint, '--config', host.config, 'container', 'start', '--attach', '--interactive', name], {
+      cwd: host.config, env: dockerEnv(), maxCapture: CONTROL_CAPTURE,
+      onLine: (line) => {
+        let message: any;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (message?.mihenk === 'ready' && message.port === GATEWAY_PORT) ready(true);
+        else if (message?.mihenk === 'meter') waiting.shift()?.(line);
+      },
+    });
+    void attach.done.then(() => {
+      ready(false);
+      for (const waiter of waiting.splice(0)) waiter(null);
+    });
+    const timer = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), GATEWAY_READY_MS).unref());
+    if (!await Promise.race([listening, timer])) {
+      const result = await Promise.race([attach.done, Promise.resolve(undefined)]);
+      throw new DockerFailure(`The gateway did not start${result ? ': ' + describe(result) : ''}`);
+    }
+    signal?.throwIfAborted();
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  const session: GatewaySession = {
+    network: internal,
+    url: `http://${GATEWAY_ALIAS}:${GATEWAY_PORT}`,
+    async read() {
+      if (closed || !attach) return null;
+      const line = new Promise<string | null>((resolve) => {
+        waiting.push(resolve);
+        setTimeout(() => {
+          const at = waiting.indexOf(resolve);
+          if (at >= 0) waiting.splice(at, 1);
+          resolve(null);
+        }, GATEWAY_METER_MS).unref();
+      });
+      attach.send('meter');
+      const text = await line;
+      if (text === null) return null;
+      try {
+        return parseMeter(JSON.parse(text));
+      } catch {
+        return null;
+      }
+    },
+    close,
+  };
+  sessions.set(session, host);
+  return session;
+}
+
 export type DockerWorkload =
   /** The participant: its checkout writable at /workspace and its home writable at /home/participant. */
-  | { role: 'participant'; command: string[]; workspace: string; home: string; input?: string; timeoutMs: number; signal?: AbortSignal; maxCapture: number }
+  | { role: 'participant'; command: string[]; workspace: string; home: string; input?: string; timeoutMs: number; signal?: AbortSignal; maxCapture: number; gateway?: GatewaySession }
   /** The verdict process: judge image, the task directory read-only at /task, nothing of the submission. */
   | { role: 'verdict'; command: string[]; task: string; onLine: (line: string, talk: Talk) => void; timeoutMs: number; wallLimitMs: number; signal?: AbortSignal; maxCapture: number }
   /** An exercise: judge image, only a fresh copy of the submission writable at /work. */
@@ -613,7 +830,12 @@ export async function dockerExecute(isolation: DockerIsolation, workload: Docker
   const { timeoutMs, signal, maxCapture } = workload;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new DockerFailure('Invalid Docker deadline');
   if (workload.role === 'participant') {
+    // With a gateway the participant joins its internal network and nothing else; without one, no network at all.
+    if (!!host.gateway !== !!workload.gateway || (workload.gateway && sessions.get(workload.gateway) !== host)) {
+      throw new DockerFailure('The participant needs this isolation\'s own gateway session');
+    }
     return runContainer(host, isolation.limits, {
+      ...(workload.gateway ? { network: workload.gateway.network, env: [`MIHENK_GATEWAY_URL=${workload.gateway.url}`] } : {}),
       image: host.images.participant, timeout: host.images.timeout.participant, command: workload.command,
       workdir: PARTICIPANT_WORKDIR, home: PARTICIPANT_HOME,
       mounts: [await bind(workload.workspace, PARTICIPANT_WORKDIR, false), await bind(workload.home, PARTICIPANT_HOME, false)],

@@ -5,11 +5,12 @@ import path from 'node:path';
 import { exec, type ExecResult } from '../util/exec.js';
 import { privateDir } from '../util/private.js';
 import {
-  allowDockerWork, DockerFailure, dockerExecute, dockerWorkDir, JUDGE_TASK_DIR, participantCommandExists, talk,
-  type DockerIsolation, type DockerUsage, type Talk,
+  allowDockerWork, DockerFailure, dockerExecute, dockerWorkDir, JUDGE_TASK_DIR, participantCommandExists, startGateway, talk,
+  type DockerIsolation, type DockerUsage, type GatewaySession, type Talk,
 } from './docker.js';
+import { addMeters, EMPTY_METER } from './gateway.js';
 import { answerQuestion, parseParticipantResponse } from './scenarios.js';
-import { STAGE_TURNS, STANDARD, type Request, type StageResources, type Suite, type Task, type Trial } from './types.js';
+import { STAGE_TURNS, STANDARD, type GatewayMeter, type Request, type StageResources, type Suite, type Task, type Trial } from './types.js';
 
 /** Host credentials, home profiles and the launcher environment stay outside the trial. */
 function environment(cwd: string, home: string, tmp: string): NodeJS.ProcessEnv {
@@ -441,8 +442,16 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
   let elapsedMs = 0;
   let started = false;
   const resources: StageResources[] = [];
+  // Null until the gateway runs, and for good once a read fails: an unmeasured trial is never reported as zero.
+  let meter: GatewayMeter | null = null;
+  let meterLost = false;
+  let meterStarted = false;
+  let gateway: GatewaySession | undefined;
+  const gatewayRecord = (): Pick<NonNullable<Trial['resources']>, 'gateway' | 'gatewayUnmeasured'> =>
+    !meterStarted ? { gateway: null, gatewayUnmeasured: 'not-started' } : meterLost || !meter ? { gateway: null, gatewayUnmeasured: 'meter-unreadable' } : { gateway: meter };
   const finish = (outcome: Trial['outcome']): Trial => ({
-    task: task.id, repeat, outcome, help, clarifications, elapsedMs, ...(isolation ? { resources: { stages: resources } } : {}),
+    task: task.id, repeat, outcome, help, clarifications, elapsedMs,
+    ...(isolation ? { resources: { stages: resources, ...(isolation.gateway ? gatewayRecord() : {}) } } : {}),
   });
   const workDir = isolation ? dockerWorkDir : privateDir;
   const owned: string[] = [];
@@ -477,11 +486,24 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
     const invoke = async (request: Request, timeoutMs: number): Promise<Invocation> => {
       const input = JSON.stringify(request) + '\n';
       if (isolation) {
+        // Before the participant's first invocation: a gateway that cannot start is the runner's failure (infra).
+        if (isolation.gateway && !gateway) {
+          // Its own deadline outlasts every invocation and the runner's work between them.
+          gateway = await startGateway(isolation, 2 * limit + 600_000, signal);
+          meter = { ...EMPTY_METER, byStatus: {} };
+          meterStarted = true;
+        }
         // From here on the participant may run: whatever goes wrong may be its doing. Docker's own failures stay infra.
         started = true;
         const { result, resources: usage } = await dockerExecute(isolation, {
           role: 'participant', command, workspace: cwd, home, input, timeoutMs, signal, maxCapture: RESPONSE_LIMIT + 1,
+          ...(gateway ? { gateway } : {}),
         });
+        if (gateway && !meterLost) {
+          const delta = await gateway.read();
+          if (delta && meter) meter = addMeters(meter, delta);
+          else meterLost = true;
+        }
         return { result, usage };
       }
       // /tmp is private to one invocation.
@@ -566,6 +588,8 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       // Keep every milestone. A late fix cannot retroactively satisfy an earlier hand-off.
       await snapshot(cwd, path.join(grading, String(stage)));
     }
+    // The participant is done: nothing of the grading can reach the gateway, and it holds no resources while grading runs.
+    await gateway?.close();
     // No hidden feedback, time signal or judge modifications reach the next stage.
     for (let stage = 1; stage <= task.stages.length; stage++) {
       const verdict = await grade(path.join(grading, String(stage)), stage);
@@ -730,6 +754,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
     signal?.throwIfAborted();
     return finish(boundary(error, started));
   } finally {
+    await gateway?.close();
     await reclaimOwned().catch(() => undefined);
     for (const dir of owned.reverse()) await discard(dir);
   }

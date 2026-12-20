@@ -37,6 +37,23 @@ export type StageResources = {
   /** A sample reached the PID limit. Recorded only: the runner does not stop the container for it. Observed only while sampling. */
   pidsExhausted: boolean;
 };
+/**
+ * What the inference gateway saw during one trial (Docker mode with
+ * `--gateway`), summed over its invocations. Every request the participant
+ * sent counts in `requests`; `refused` counts those answered by the gateway
+ * itself (403, 429, 400) and responses cut at a limit. Bytes are bodies only:
+ * received from the participant, relayed from the upstream. `usage` sums the
+ * configured pointers in JSON responses; a label never found is null.
+ */
+export type GatewayMeter = {
+  requests: number; refused: number; requestBytes: number; responseBytes: number;
+  byStatus: Record<string, number>;
+  usage?: Record<string, number | null>;
+  /** With `usage`: answers that could carry usage and were not read (not JSON, streamed, too large, cut or unfinished). Non-zero: usage is a lower bound. */
+  usageUnread?: number;
+};
+/** Why a gateway trial has no meter. */
+export const GATEWAY_UNMEASURED = ['not-started', 'meter-unreadable'] as const;
 export type Trial = {
   task: string;
   repeat: number;
@@ -46,7 +63,8 @@ export type Trial = {
   /** Required keys asked at their stage, each counted once. Observed by the runner. Never lowers a score. */
   clarifications: number;
   elapsedMs: number;
-  resources?: { stages: StageResources[] };
+  /** `gateway` only with a gateway: null when it was not measured (it never started, or a read failed). Never part of a score. */
+  resources?: { stages: StageResources[]; gateway?: GatewayMeter | null; gatewayUnmeasured?: typeof GATEWAY_UNMEASURED[number] };
 };
 /**
  * What was evaluated, as opposed to where: the command and, locally, the
