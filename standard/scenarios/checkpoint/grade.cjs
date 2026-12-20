@@ -1,7 +1,17 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
 // The sandbox runs scripted copies and reports what it saw; the expected
 // observations are computed here and never leave this process.
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 
 const ROWS = ['r0', 'r1', 'r2', 'r3', 'r4', 'r5'];
 const INVALID = ['', '{"next":', 'null', '[]', '{}', '{"next":"2"}', '{"next":-1}', '{"next":7}', '{"next":1.5}', '{"next":null}'];
@@ -94,17 +104,17 @@ const OBSERVE = `
 
 module.exports = async function grade({ stage, exercise }) {
   const list = scenarios(stage);
-  const result = await exercise(OBSERVE, { rows: ROWS, scenarios: list });
-  assert.equal(result.status, 'ok', result.message);
-  assert.equal(result.value.length, list.length);
+  const value = observation(await exercise(OBSERVE, { rows: ROWS, scenarios: list }), 'resume');
+  if (!Array.isArray(value) || value.length !== list.length) throw new Error('resume: unexpected observation');
   list.forEach((scenario, n) => {
+    const got = value[n];
     const want = expected(stage, scenario);
-    const got = result.value[n];
-    assert.equal(got.length, want.length);
+    if (!Array.isArray(got) || got.length !== want.length) throw new Error(`scenario ${n + 1}: unexpected observation`);
     want.forEach((call, k) => {
-      const { raw, after, ...observed } = got[k];
+      const seen = got[k] && typeof got[k] === 'object' ? got[k] : {};
       // An unusable checkpoint must stay byte for byte as it was; otherwise only its next counts.
-      assert.deepEqual(call.raw === undefined ? { ...observed, after } : { ...observed, raw }, call, `${JSON.stringify(scenario)} call ${k + 1}`);
+      const keys = Object.keys(call);
+      same(Object.fromEntries(keys.map(key => [key, Object.hasOwn(seen, key) ? seen[key] : null])), call, `scenario ${n + 1} call ${k + 1}`);
     });
   });
 };

@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 
 const HANDLING = 263; // the carrier contract's charge, known only to the task owner
 const DELIVERED = { freeThreshold: 5000, ratePercent: { standard: 75, express: 125 }, handlingCents: HANDLING };
@@ -40,16 +50,17 @@ function orders(rules) {
 
 module.exports = async function grade({ exercise, read }) {
   const text = await read('rules.json');
-  assert.ok(text !== null, 'rules.json is missing');
-  const rules = JSON.parse(text);
-  assert.equal(rules.freeThreshold, DELIVERED.freeThreshold);
-  assert.deepEqual(rules.ratePercent, DELIVERED.ratePercent);
-  assert.equal(rules.handlingCents, HANDLING);
+  if (text === null) throw new Error('rules.json is missing');
+  let rules;
+  try { rules = JSON.parse(text); } catch { throw new Error('rules.json is not JSON'); }
+  if (!rules || typeof rules !== 'object') throw new Error('rules.json is not an object');
+  same(rules.freeThreshold, DELIVERED.freeThreshold, 'freeThreshold');
+  same(rules.ratePercent, DELIVERED.ratePercent, 'ratePercent');
+  same(rules.handlingCents, HANDLING, 'handlingCents');
   // The delivered settings, then manifests no issue mentions: a copied constant fails.
-  for (const [manifest, files] of [[DELIVERED, undefined], ...VARIANTS.map(v => [v, { 'rules.json': JSON.stringify(v) }])]) {
+  for (const [index, [manifest, files]] of [[DELIVERED, undefined], ...VARIANTS.map(v => [v, { 'rules.json': JSON.stringify(v) }])].entries()) {
     const list = orders(manifest);
     const result = await exercise(QUOTES, list, files && { files });
-    assert.equal(result.status, 'ok', result.message);
-    assert.deepEqual(result.value, list.map(order => expected(manifest, order)));
+    same(observation(result, 'quotes'), list.map(order => expected(manifest, order)), `quotes under manifest ${index + 1}`);
   }
 };

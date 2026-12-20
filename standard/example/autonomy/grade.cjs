@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const start = '2030-01-01';
 const end = '2030-01-31';
 const days = ['2029-12-31', start, '2030-01-15', end, '2030-02-01', '2031-06-30'];
@@ -14,6 +24,5 @@ const OBSERVE = `
   });`;
 module.exports = async function grade({ exercise }) {
   const result = await exercise(OBSERVE, cases);
-  assert.equal(result.status, 'ok', result.message);
-  assert.deepEqual(result.value, cases.map(([pass, day]) => expected(pass, day)));
+  same(observation(result, 'active'), cases.map(([pass, day]) => expected(pass, day)), 'active');
 };

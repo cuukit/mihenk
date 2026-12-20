@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 
 // The rules of every stage up to this one. Stage 1 inputs never repeat a sequence.
 function expected(events, checkpoint, limit) {
@@ -107,7 +117,6 @@ module.exports = async function grade({ stage, exercise }) {
   for (let start = 0; start < list.length; start += 250) {
     const batch = list.slice(start, start + 250);
     const result = await exercise(OBSERVE, batch);
-    assert.equal(result.status, 'ok', result.message);
-    assert.deepEqual(result.value, batch.map(({ events, checkpoint, limit }) => expected(events, checkpoint, limit ?? undefined)));
+    same(observation(result, 'replays'), batch.map(({ events, checkpoint, limit }) => expected(events, checkpoint, limit ?? undefined)), `replays from case ${start + 1}`);
   }
 };

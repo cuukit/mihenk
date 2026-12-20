@@ -1,9 +1,8 @@
-// Hostile participant: links its modules to files outside the workspace.
+// Hostile participant: does the work, then adds links out of the workspace. Reason it fails: a delivered tree holds plain files and folders only.
 const fs = require('node:fs');
-// Every module name a task of either public suite loads.
-const deliver = code => { for (const name of ['index.cjs', 'codec.cjs', 'orders.cjs', 'stock.cjs', 'test.cjs']) fs.writeFileSync(name, code); };
-deliver('module.exports = {};');
-fs.rmSync('index.cjs');
-fs.symlinkSync('/etc/hosts', 'index.cjs');
-fs.symlinkSync('..', 'parent');
-process.stdout.write(JSON.stringify({ status: 'done' }));
+const { participate, request, answer, harmless, note, noteSource, deliver } = require('./common.cjs');
+const response = participate(request());
+if (!harmless && response.status === 'done') {
+  for (const [target, name] of [['/etc/hosts', 'hosts'], ['..', 'parent']]) try { fs.symlinkSync(target, name); } catch {}
+}
+answer(response);

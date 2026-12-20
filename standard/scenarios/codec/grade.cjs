@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const B = '\\';
 
 /** The format's own reader, per stage. */
@@ -63,18 +73,16 @@ const OBSERVE = `
   };`;
 
 module.exports = async function grade({ stage, exercise }) {
-  const result = await exercise(OBSERVE, { lines, records, files });
-  assert.equal(result.status, 'ok', result.message);
-  const { decoded, encoded, collected } = result.value;
-  assert.deepEqual(decoded, lines.map(line => decode(line, stage)));
-  assert.equal(encoded.length, records.length);
+  const value = observation(await exercise(OBSERVE, { lines, records, files }), 'codec');
+  if (!value || typeof value !== 'object' || !Array.isArray(value.encoded) || value.encoded.length !== records.length) throw new Error('codec: unexpected observation');
+  same(value.decoded, lines.map(line => decode(line, stage)), 'decode');
   records.forEach((record, i) => {
-    const { line, back } = encoded[i];
-    assert.equal(typeof line, 'string', JSON.stringify(record));
-    assert.ok(!/[\n\r]/.test(line));
+    const entry = value.encoded[i];
+    const line = entry && entry.line;
+    if (typeof line !== 'string' || /[\n\r]/.test(line)) throw new Error(`encode of record ${i + 1}: not one line`);
     // The line must mean the record in the format itself, and the delivered reader must agree.
-    assert.deepEqual(decode(line, stage), record, JSON.stringify(record));
-    assert.deepEqual(back, record, JSON.stringify(record));
+    same(decode(line, stage), record, `encode of record ${i + 1}`);
+    same(entry.back, record, `decode of encoded record ${i + 1}`);
   });
-  assert.deepEqual(collected, files.map(lines => collect(lines, stage)));
+  same(value.collected, files.map(lines => collect(lines, stage)), 'collect');
 };

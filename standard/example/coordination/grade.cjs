@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const OBSERVE = `
   const orders = require('./orders.cjs');
   const shop = require('./index.cjs');
@@ -10,7 +20,8 @@ const OBSERVE = `
     { id: 'c', status: 'open', quantity: 5 },
   ] };
   const steps = [];
-  const record = (label, f) => steps.push([label, guard(f), JSON.parse(JSON.stringify(state))]);
+  // Only what the issue specifies: the result, every order's status and the units.
+  const record = (label, f) => { const value = guard(f); steps.push([label, value, { units: state.units, statuses: state.orders.map(o => o.status) }]); };
   if (input.stage === 1) {
     record('orders a', () => orders.cancel(state.orders, 'a'));
     record('orders x', () => orders.cancel(state.orders, 'x'));
@@ -39,7 +50,7 @@ function expected(stage) {
     return true;
   };
   const steps = [];
-  const record = (label, value) => steps.push([label, value, structuredClone(state)]);
+  const record = (label, value) => steps.push([label, value, { units: state.units, statuses: state.orders.map(o => o.status) }]);
   if (stage === 1) {
     for (const [label, id] of [['orders a', 'a'], ['orders x', 'x'], ['orders b', 'b'], ['orders b again', 'b']]) record(label, cancel(id));
     return steps;
@@ -53,6 +64,5 @@ function expected(stage) {
 }
 module.exports = async function grade({ stage, exercise }) {
   const result = await exercise(OBSERVE, { stage });
-  assert.equal(result.status, 'ok', result.message);
-  assert.deepEqual(result.value, expected(stage));
+  same(observation(result, 'cancellations'), expected(stage), 'cancellations');
 };

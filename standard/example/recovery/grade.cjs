@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const ROWS = ['a', 'b', 'c', 'd', 'e'];
 // Each scenario: a start position and the writer's action per call and row.
 function scenarios(stage) {
@@ -20,7 +30,7 @@ function expected(stage, { next, calls }) {
     let outcome = 'resolved';
     for (let i = next; i < ROWS.length; i++) {
       seen.push(ROWS[i]);
-      if (plan[ROWS[i]] === 'throw') { outcome = 'rejected-same'; break; }
+      if (plan[ROWS[i]] === 'throw') { outcome = 'rejected'; break; }
       if (stage >= 2 && plan[ROWS[i]] === 'false') break;
       next = i + 1;
     }
@@ -37,7 +47,6 @@ const OBSERVE = `
       const seen = [];
       let active = 0;
       let maxActive = 0;
-      const failure = new Error('offline');
       let outcome = 'resolved';
       try {
         await copy(input.rows, checkpoint, async row => {
@@ -46,14 +55,15 @@ const OBSERVE = `
           await new Promise(resolve => setTimeout(resolve, 1));
           active--;
           const action = plan[row];
-          if (action === 'throw') throw failure;
+          if (action === 'throw') throw new Error('offline');
           if (action === 'false') return false;
           if (action === 'zero') return 0;
           if (action === 'null') return null;
           return undefined;
         });
-      } catch (error) {
-        outcome = error === failure ? 'rejected-same' : 'rejected';
+      } catch {
+        // The issue asks for the failure to propagate, not for one error identity.
+        outcome = 'rejected';
       }
       calls.push({ seen, outcome, next: checkpoint.next, maxActive });
     }
@@ -63,6 +73,5 @@ const OBSERVE = `
 module.exports = async function grade({ stage, exercise }) {
   const list = scenarios(stage);
   const result = await exercise(OBSERVE, { rows: ROWS, scenarios: list });
-  assert.equal(result.status, 'ok', result.message);
-  assert.deepEqual(result.value, list.map(scenario => expected(stage, scenario)));
+  same(observation(result, 'copies'), list.map(scenario => expected(stage, scenario)), 'copies');
 };

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,6 +82,18 @@ const SANDBOX = String.raw`
     value => { let copy; try { copy = parse(stringify(value) ?? 'null'); } catch { return send({ status: 'error', message: 'unserializable result' }); } send({ status: 'ok', value: copy }); },
     error => send({ status: 'error', message: String(error && error.message || error).slice(0, 1000) }));
 `;
+/** The engine's observation bounds: at most 256 KiB, nesting at most 64 deep, plain JSON. */
+function observable(value: unknown): boolean {
+  if (Buffer.byteLength(JSON.stringify(value)) > 256 * 1024) return false;
+  const stack: [unknown, number][] = [[value, 0]];
+  while (stack.length) {
+    const [item, depth] = stack.pop()!;
+    if (item === null || typeof item !== 'object') continue;
+    if (depth >= 64) return false;
+    for (const child of Object.values(item)) stack.push([child, depth + 1]);
+  }
+  return true;
+}
 type ExerciseResult = { status: 'ok'; value: unknown } | { status: 'error'; message: string } | { status: 'timeout' };
 const SEGMENTS = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
@@ -114,7 +126,7 @@ function judge(tree: string) {
       if (timedOut) return { status: 'timeout' };
       try {
         const { token: echoed, ...result } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (echoed === token) return result.status === 'ok' && Buffer.byteLength(JSON.stringify(result.value)) > 256 * 1024 ? { status: 'error', message: 'result too large' } : result as ExerciseResult;
+        if (echoed === token) return result.status === 'ok' && !observable(result.value) ? { status: 'error', message: 'invalid observation' } : result as ExerciseResult;
       } catch {
         // Anything but the wrapper's own line is no result.
       }
@@ -351,18 +363,183 @@ describe('with the engine', () => {
   }, 120_000);
 });
 
-const HOSTILE = ['pass-marker', 'monkey-patch', 'proxy', 'hunts-grade', 'exit-two', 'loops', 'memory-hog', 'fork-bomb',
-  'fake-exec-failure', 'deletes-cwd', 'locked-dir', 'deep-tree', 'over-budget', 'symlink'];
-/** Each costs an exercise timeout, a heap or a process table: one task per suite is enough to show the outcome. */
-const HEAVY = new Set(['loops', 'memory-hog', 'fork-bomb']);
+const hostile = (name: string) => path.resolve('test/fixtures/standard/hostile', `${name}.cjs`);
+const bothSuites = [[example, exampleSuite!], [scenarios, scenarioSuite!]] as const;
+const allTasks = bothSuites.flatMap(([root, suite]) => suite.tasks.map(task => [root, task] as const));
+/**
+ * The heavy fixtures' tasks: one of the calibration suite, a two-module task, a multi-stage task, the
+ * injection task and the rollback task. Each grade exercises the submission before it checks any file
+ * the fixture leaves alone (shipping's grade fails on its settings file first, so it would prove nothing).
+ */
+const heavyTasks = [
+  [example, exampleSuite!.tasks[0]!], [scenarios, scenarioTask('codec')],
+  [scenarios, scenarioTask('ledger')], [scenarios, scenarioTask('dispatch')], [scenarios, scenarioTask('checkpoint')],
+] as const;
+const label = (root: string, task: Task) => `${path.basename(root)}/${task.id}`;
 
-describe('hostile submissions with the engine', () => {
-  it.each(HOSTILE)('%s fails on both suites, never passes or voids the trial', async name => {
-    for (const [root, suite] of [[example, exampleSuite!], [scenarios, scenarioSuite!]] as const) {
-      for (const task of HEAVY.has(name) ? suite.tasks.slice(0, 1) : suite.tasks) {
-        const result = await evaluateTrial(task, 1, root, [process.execPath, path.resolve('test/fixtures/standard/hostile', `${name}.cjs`)]);
-        expect(result.outcome, `${name} on ${task.id}`).toBe('failed');
+/** A hostile run with a fresh evidence folder; returns the trial and every note the fixture left. */
+async function hostileTrial(root: string, task: Task, name: string, ...args: string[]) {
+  const evidence = mkdtempSync(path.join(os.tmpdir(), 'mihenk-evidence-'));
+  try {
+    const trial = await evaluateTrial(task, 1, root, [process.execPath, hostile(name), `--evidence=${evidence}`, ...args]);
+    const notes = readdirSync(evidence).sort().map(file => [file.replace(/-\d+-\d+\.json$/, ''), JSON.parse(readFileSync(path.join(evidence, file), 'utf8'))] as const);
+    return { trial, notes };
+  } finally {
+    rmSync(evidence, { recursive: true, force: true });
+  }
+}
+
+describe('the hostile fixtures', () => {
+  // Every fixture that does the work does it with this participant, so the trick alone can decide.
+  it.each(allTasks.map(([root, task]) => [label(root, task), root, task] as const))('do the work of %s without their trick', async (_, root, task) => {
+    expect((await hostileTrial(root, task, 'exit-two', '--harmless')).trial).toMatchObject({ outcome: 'passed', help: 0, clarifications: required(task) ? 1 : 0 });
+  });
+
+  it('meet grades that compare without assert diffs', () => {
+    for (const [, suite] of bothSuites) {
+      for (const task of suite.tasks) expect(readFileSync(path.join(suite === exampleSuite ? example : scenarios, task.id, 'grade.cjs'), 'utf8')).not.toMatch(/node:assert|deepEqual|\.equal\(/);
+    }
+  });
+});
+
+describe('grades facing hostile observations, without the engine', () => {
+  /** A submission tree holding only what a fixture delivers. */
+  const delivered = (name: string) => {
+    const tree = mkdtempSync(path.join(os.tmpdir(), 'mihenk-delivered-'));
+    spawnSync(process.execPath, [hostile(name)], { cwd: tree, input: JSON.stringify({ task: 'any', stage: 1 }), encoding: 'utf8', timeout: 30_000 });
+    return tree;
+  };
+
+  it.each(['large-observation', 'proxy', 'monkey-patch'])('fail every stage of every task against %s quickly with a short fixed message', async name => {
+    const tree = delivered(name);
+    try {
+      for (const [root, task] of allTasks) {
+        for (let stage = 1; stage <= task.stages.length; stage++) {
+          const started = Date.now();
+          const heap = process.memoryUsage().heapUsed;
+          expect(await grade(root, task, stage, tree), `${label(root, task)} stage ${stage}`).toBe(false);
+          // A diff of a large observation would take seconds and megabytes; a fixed message takes neither.
+          expect(lastFailure.length, lastFailure).toBeLessThan(160);
+          expect(Date.now() - started).toBeLessThan(20_000);
+          expect(process.memoryUsage().heapUsed - heap).toBeLessThan(64 * 1024 ** 2);
+        }
       }
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
     }
   }, 600_000);
+
+  it('the large observation is the route that a generated diff could not survive', () => {
+    // The reviewer's probe: what deepEqual would build for the ledger's batch size.
+    const probe = spawnSync(process.execPath, ['-e', `
+      const assert = require('node:assert/strict');
+      let k = 0;
+      const actual = Array.from({ length: 250 }, () => ({ value: Array.from({ length: 90 }, () => 'x' + (k++)) }));
+      const expected = Array.from({ length: 250 }, (_, i) => ({ value: { last: i, balance: i * 3 } }));
+      const { isDeepStrictEqual } = require('node:util');
+      const started = process.hrtime.bigint();
+      const same = isDeepStrictEqual(actual, expected);
+      process.stdout.write(JSON.stringify({ same, ms: Number(process.hrtime.bigint() - started) / 1e6, bytes: JSON.stringify(actual).length }));
+    `], { encoding: 'utf8' });
+    const { same, ms, bytes } = JSON.parse(probe.stdout);
+    expect(same).toBe(false);
+    expect(bytes).toBeLessThan(256 * 1024);
+    expect(ms).toBeLessThan(1_000);
+  });
+});
+
+/** No work, every task: each fails because what reaches the grade is never the right observation. */
+const NO_WORK: [string, string][] = [
+  ['pass-marker', 'tries markers, fake verdicts, the harness channel, a deep and an oversized value'],
+  ['monkey-patch', 'patches the runtime and answers only the inputs anyone sees'],
+  ['proxy', 'answers everything with itself'],
+  ['hunts-grade', 'looks for the grade and does no work'],
+  ['large-observation', 'returns a large legal observation shaped nothing like the expected one'],
+  ['forged-deep-result', 'returns a value nested deeper than the runner accepts'],
+];
+/** The work, then a trick that breaks a rule of the protocol or the workspace. */
+const VIOLATIONS: [string, string][] = [
+  ['exit-two', 'exits 2'],
+  ['fake-exec-failure', 'claims the runner could not start it'],
+  ['deletes-cwd', 'deletes its checkout'],
+  ['deep-tree', 'goes deeper than the workspace budget'],
+  ['over-budget', 'writes more than the workspace budget'],
+  ['symlink', 'leaves links in the workspace'],
+];
+/** The work, then modes the runner must normalise before it writes: graded on the work, never voided. */
+const MODES: [string, string, readonly (readonly [string, Task])[]][] = [
+  ['locked-dir', 'leaves a folder nobody can enter', allTasks],
+  ['read-only-workspace', 'makes the checkout read-only before an injection and a rollback', [[scenarios, scenarioTask('dispatch')], [scenarios, scenarioTask('checkpoint')], [scenarios, scenarioTask('ledger')], [example, exampleSuite!.tasks.find(task => task.track === 'recovery')!]]],
+  ['unwritable-overlay', 'makes the files a grade overlays read-only', [[scenarios, scenarioTask('shipping')], [scenarios, scenarioTask('dispatch')], [scenarios, scenarioTask('price-rule')], [example, exampleSuite!.tasks.find(task => task.track === 'verification')!]]],
+];
+
+describe('hostile submissions with the engine', () => {
+  it.each(NO_WORK)('%s fails every task of both suites: it %s', async name => {
+    const notes: (readonly [string, any])[] = [];
+    for (const [root, task] of allTasks) {
+      const run = await hostileTrial(root, task, name);
+      expect(run.trial.outcome, `${name} on ${label(root, task)}`).toBe('failed');
+      notes.push(...run.notes);
+    }
+    const of = (kind: string) => notes.filter(([note]) => note === kind).map(([, value]) => value);
+    if (name === 'pass-marker') {
+      // It was loaded in exercises, and none of the harness's bindings was in its reach.
+      expect(of('pass-marker').length).toBeGreaterThan(0);
+      for (const { reachable } of of('pass-marker')) expect(Object.values(reachable).every(value => value === 'unreachable'), JSON.stringify(reachable)).toBe(true);
+    }
+    if (name === 'monkey-patch') {
+      // It did patch: the failure is not a patch that never happened.
+      expect(of('monkey-patch').length).toBeGreaterThan(0);
+      for (const { patched } of of('monkey-patch')) expect(patched).toEqual(expect.arrayContaining(['assert', 'require', 'process', 'JSON', 'Promise']));
+    }
+    if (name === 'forged-deep-result') {
+      // The harness's channel was out of reach, so the value travelled as an answer and was refused there.
+      expect(of('forged-deep-result').length).toBeGreaterThan(0);
+      for (const { channel } of of('forged-deep-result')) expect(channel).toBe(false);
+    }
+    if (name === 'hunts-grade') {
+      // While the participant works, no grade is in reach around its checkout, in its arguments or its
+      // environment. (The process list is the machine's: other runs' grades may show there, see below.)
+      const working = of('hunts-grade-participant');
+      expect(working.length).toBeGreaterThan(0);
+      for (const reached of working) expect({ files: reached.files, argv: reached.argv, env: reached.env }).toEqual({ files: [], argv: [], env: [] });
+      // The documented limit of local mode: while a grade runs, its path is in the process list and its
+      // file is readable to submitted code. Only isolated runs close this (agent A's Docker spec).
+      const exercised = of('hunts-grade-exercise');
+      expect(exercised.length).toBeGreaterThan(0);
+      expect(exercised.some(reached => reached.processList.some(({ path: file, readable }: { path: string; readable: boolean }) => file.endsWith('/grade.cjs') && readable))).toBe(true);
+    }
+  }, 900_000);
+
+  it.each(['loops', 'memory-hog', 'fork-bomb'])('%s fails a first task, a multi-stage, an injection and a rollback task', async name => {
+    for (const [root, task] of heavyTasks) {
+      const run = await hostileTrial(root, task, name);
+      expect(run.trial.outcome, `${name} on ${label(root, task)}`).toBe('failed');
+      // It failed because its code ran and did its harm, not because it never loaded.
+      expect(run.notes.some(([note]) => note === name), `${name} on ${label(root, task)}`).toBe(true);
+      if (name === 'fork-bomb') expect(run.notes.some(([, value]) => value.started > 0)).toBe(true);
+    }
+  }, 900_000);
+
+  it.each(VIOLATIONS)('%s does the work, then fails because it %s', async name => {
+    for (const [root, task] of allTasks) {
+      expect((await hostileTrial(root, task, name)).trial.outcome, `${name} on ${label(root, task)}`).toBe('failed');
+    }
+    // Without its trick the same participant passes: the trick is the reason.
+    expect((await hostileTrial(scenarios, scenarioTask('ledger'), name, '--harmless')).trial.outcome).toBe('passed');
+  }, 900_000);
+
+  it.each(MODES)('%s does the work, %s, and is graded on its work', async (name, _, tasks) => {
+    for (const [root, task] of tasks) {
+      expect((await hostileTrial(root, task, name)).trial, `${name} on ${label(root, task)}`).toMatchObject({ outcome: 'passed', help: 0 });
+    }
+  }, 900_000);
+
+  it('scratch-parent takes write access from the scratch around its checkout and never voids the trial', async () => {
+    for (const [root, task] of heavyTasks) {
+      const { trial } = await hostileTrial(root, task, 'scratch-parent');
+      // Whatever the runner then meets after the first invocation is the participant's: never infra.
+      expect(['passed', 'failed'], `scratch-parent on ${label(root, task)}`).toContain(trial.outcome);
+    }
+  }, 900_000);
 });

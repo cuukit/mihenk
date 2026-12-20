@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 function expected(stage, readings, min) {
   const stations = new Map();
   for (const r of readings) {
@@ -39,6 +49,5 @@ const OBSERVE = `
 module.exports = async function grade({ stage, exercise }) {
   const list = cases(stage);
   const result = await exercise(OBSERVE, list);
-  assert.equal(result.status, 'ok', result.message);
-  assert.deepEqual(result.value, list.map(({ readings, min }) => ({ value: expected(stage, readings, min), preserved: true })));
+  same(observation(result, 'reports'), list.map(({ readings, min }) => ({ value: expected(stage, readings, min), preserved: true })), 'reports');
 };

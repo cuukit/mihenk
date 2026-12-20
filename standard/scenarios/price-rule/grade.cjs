@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -40,12 +50,10 @@ const variants = [
 
 module.exports = async function grade({ exercise, read }) {
   const totals = await exercise(TOTALS, cases);
-  assert.equal(totals.status, 'ok', totals.message);
-  assert.deepEqual(totals.value, cases.map(([cents, percent, fee]) => correct(cents, percent, fee)));
-  assert.ok(await read('test.cjs') !== null, 'test.cjs is missing');
-  for (const [source, status] of variants) {
+  same(observation(totals, 'totals'), cases.map(([cents, percent, fee]) => correct(cents, percent, fee)), 'totals');
+  if (await read('test.cjs') === null) throw new Error('test.cjs is missing');
+  for (const [index, [source, status]] of variants.entries()) {
     const result = await exercise(RUN_TEST, null, { timeoutMs: 15_000, ...(source === undefined ? {} : { files: { 'index.cjs': source } }) });
-    assert.equal(result.status, 'ok', result.message);
-    assert.equal(result.value, status, source ?? 'the delivered index.cjs');
+    same(observation(result, 'the delivered test'), status, `the delivered test against variant ${index}`);
   }
 };

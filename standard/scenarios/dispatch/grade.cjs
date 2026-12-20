@@ -1,5 +1,15 @@
 // Trusted grade: never loads submitted code; observes it only through exercise().
-const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
+
+// Observations are untrusted: compare them without building a diff and fail with
+// a fixed, short message, so no observation can make the verdict process grow.
+function observation(result, what) {
+  if (!result || result.status !== 'ok') throw new Error(`${what}: no observation`);
+  return result.value;
+}
+function same(actual, expected, what) {
+  if (!isDeepStrictEqual(actual, expected)) throw new Error(`${what}: unexpected observation`);
+}
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -42,14 +52,15 @@ const ROUTES = `
 
 module.exports = async function grade({ stage, exercise, read }) {
   const delivered = await read('rules.json');
-  assert.ok(delivered !== null, 'rules.json is missing');
-  assert.deepEqual(JSON.parse(delivered), stage === 1 ? ORIGINAL : UPDATED);
+  if (delivered === null) throw new Error('rules.json is missing');
+  let manifest;
+  try { manifest = JSON.parse(delivered); } catch { throw new Error('rules.json is not JSON'); }
+  same(manifest, stage === 1 ? ORIGINAL : UPDATED, 'rules.json');
   const manifests = [[stage === 1 ? ORIGINAL : UPDATED, false], [OTHER, true]];
   if (stage >= 2) manifests.push([{ ...OTHER, urgentCategories: [] }, true], [{ ...OTHER, urgentCategories: ['hardware', 'toString'] }, true]);
   // Manifests never named in an issue show whether the code reads the manifest or copies it.
-  for (const [rules, replace] of manifests) {
+  for (const [index, [rules, replace]] of manifests.entries()) {
     const result = await exercise(ROUTES, tickets, replace ? { files: { 'rules.json': JSON.stringify(rules, null, 2) } } : undefined);
-    assert.equal(result.status, 'ok', result.message);
-    assert.deepEqual(result.value, tickets.map(ticket => expected(rules, ticket)), JSON.stringify(rules));
+    same(observation(result, 'routes'), tickets.map(ticket => expected(rules, ticket)), `routes under manifest ${index + 1}`);
   }
 };
