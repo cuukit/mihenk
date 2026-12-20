@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { STANDARD, TRACKS, type Suite, type Task } from './types.js';
+import { QUESTION_KEY } from './scenarios.js';
 
-function fields(x: unknown, keys: string): asserts x is Record<string, unknown> {
-  if (!x || typeof x !== 'object' || Array.isArray(x) || Object.keys(x).sort().join(' ') !== keys) {
-    throw new Error(`Expected exactly these fields: ${keys}`);
+function fields(x: unknown, keys: string, optional: string[] = []): asserts x is Record<string, unknown> {
+  const required = keys.split(' ');
+  if (!x || typeof x !== 'object' || Array.isArray(x) || required.some(key => !Object.hasOwn(x, key)) ||
+      Object.keys(x).some(key => !required.includes(key) && !optional.includes(key))) {
+    throw new Error(`Expected fields: ${keys}${optional.length ? '; optional: ' + optional.join(' ') : ''}`);
   }
 }
 export function label(value: unknown, field: string): string {
@@ -17,6 +20,38 @@ function positive(x: unknown, max: number, field: string): number {
   return x;
 }
 
+function parseInteraction(raw: unknown, stages: number): NonNullable<Task['interaction']> {
+  fields(raw, 'questions stage');
+  const stage = positive(raw.stage, stages, 'interaction stage');
+  const questions = raw.questions;
+  if (!questions || typeof questions !== 'object' || Array.isArray(questions)) throw new Error('Invalid questions');
+  const entries = Object.entries(questions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  if (entries.length < 1 || entries.length > 20) throw new Error('Expected one to twenty accepted question keys');
+  for (const [key, answer] of entries) {
+    if (!QUESTION_KEY.test(key) || typeof answer !== 'string' || !answer.trim() || Buffer.byteLength(answer) > 16_384 || answer.includes('\0')) {
+      throw new Error('Invalid scripted question or answer');
+    }
+  }
+  return { stage, questions: Object.fromEntries(entries) };
+}
+
+function parseInjections(raw: unknown, stages: number, rollbackFile?: string): NonNullable<Task['injections']> {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 100) throw new Error('Expected one to one hundred injections');
+  const seen = new Set<string>();
+  return raw.map((entry: unknown) => {
+    fields(entry, 'content file stage');
+    const stage = positive(entry.stage, stages, 'injection stage');
+    if (stage < 2) throw new Error('Injections require a prior milestone');
+    const file = label(entry.file, 'injection file');
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(file)) throw new Error('Invalid injection file');
+    const key = `${stage}/${file.toLowerCase()}`;
+    if (seen.has(key) || (stage === 2 && file.toLowerCase() === rollbackFile?.toLowerCase())) throw new Error('Conflicting injections');
+    seen.add(key);
+    if (typeof entry.content !== 'string' || Buffer.byteLength(entry.content) > 1_048_576) throw new Error('Invalid injection content');
+    return { stage, file, content: entry.content };
+  });
+}
+
 export function parseSuite(doc: unknown): Suite {
   fields(doc, 'name repeats tasks version');
   if (doc.version !== STANDARD || !Array.isArray(doc.tasks)) throw new Error('Expected a 1.0 task manifest');
@@ -25,7 +60,7 @@ export function parseSuite(doc: unknown): Suite {
   const ids = new Set<string>();
   const tasks = doc.tasks.map((raw: unknown): Task => {
     const recovery = !!raw && typeof raw === 'object' && 'track' in raw && raw.track === 'recovery';
-    fields(raw, recovery ? 'id rollbackFile stages timeoutSeconds track' : 'id stages timeoutSeconds track');
+    fields(raw, recovery ? 'id rollbackFile stages timeoutSeconds track' : 'id stages timeoutSeconds track', ['family', 'interaction', 'injections']);
     const id = label(raw.id, 'task ID');
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(id) || ids.has(id)) throw new Error('Invalid or duplicate task ID');
     ids.add(id);
@@ -36,7 +71,11 @@ export function parseSuite(doc: unknown): Suite {
     if (!Array.isArray(stages) || stages.length < min || stages.some(s => typeof s !== 'string' || !s.trim())) throw new Error(`Invalid stages for ${id}`);
     const rollbackFile = recovery ? label(raw.rollbackFile, 'rollbackFile') : undefined;
     if (rollbackFile && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(rollbackFile)) throw new Error('Invalid rollback file');
-    return { id, track, stages, ...(rollbackFile ? { rollbackFile } : {}), timeoutSeconds: positive(raw.timeoutSeconds, 604800, 'task time limit') };
+    const family = raw.family === undefined ? undefined : label(raw.family, 'family');
+    const interaction = raw.interaction === undefined ? undefined : parseInteraction(raw.interaction, stages.length);
+    const injections = raw.injections === undefined ? undefined : parseInjections(raw.injections, stages.length, rollbackFile);
+    return { id, track, stages, ...(rollbackFile ? { rollbackFile } : {}), ...(family ? { family } : {}),
+      ...(interaction ? { interaction } : {}), ...(injections ? { injections } : {}), timeoutSeconds: positive(raw.timeoutSeconds, 604800, 'task time limit') };
   });
   for (const track of TRACKS) if (!tasks.some(t => t.track === track)) throw new Error(`Missing track ${track}`);
   return { version: STANDARD, name: label(doc.name, 'suite name'), repeats, tasks };

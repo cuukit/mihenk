@@ -1,0 +1,35 @@
+import type { Task } from './types.js';
+
+const RESPONSE_LIMIT = 16_384;
+export const QUESTION_KEY = /^[a-z0-9][a-z0-9_-]{0,179}$/;
+
+export type ParticipantResponse =
+  | { status: 'done'; legacyHelp: number }
+  | { status: 'question'; question: string };
+
+/** Accept complete, bounded protocol responses. Counts are derived from the
+ * dialogue by the runner. The original zero-help completion is an alias. */
+export function parseParticipantResponse(stdout: string): ParticipantResponse | undefined {
+  if (Buffer.byteLength(stdout) > RESPONSE_LIMIT) return;
+  try {
+    const result = JSON.parse(stdout);
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return;
+    const keys = Object.keys(result).sort().join(' ');
+    if ((keys === 'status' && result.status === 'done') || (keys === 'help' && result.help === 0)) {
+      return { status: 'done', legacyHelp: 0 };
+    }
+    if (keys === 'question status' && result.status === 'question' && typeof result.question === 'string' && QUESTION_KEY.test(result.question)) {
+      return { status: 'question', question: result.question };
+    }
+  } catch {
+    // Malformed JSON has no valid protocol meaning.
+  }
+}
+
+/** Secret answers enter a stage only through one predeclared question key.
+ * The engine enforces the turn budget and records the successful exchange. */
+export function answerQuestion(task: Task, stage: number, question: string): string | undefined {
+  const interaction = task.interaction;
+  if (interaction?.stage !== stage || !Object.hasOwn(interaction.questions, question)) return;
+  return interaction.questions[question];
+}
