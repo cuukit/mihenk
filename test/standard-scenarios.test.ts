@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -38,30 +40,111 @@ describe('parseParticipantResponse', () => {
 });
 
 describe('answerQuestion', () => {
-  const task: Task = { id: 't', track: 'autonomy', stages: ['a', 'b'], timeoutSeconds: 1, interaction: { stage: 2, questions: { scope: 'Only b.' } } };
-  it('answers a declared key at its stage only', () => {
-    expect(answerQuestion(task, 2, 'scope')).toBe('Only b.');
+  const task: Task = {
+    id: 't', track: 'autonomy', stages: ['a', 'b'], timeoutSeconds: 1,
+    topics: { scope: 'What is in scope', limit: 'The size limit', other: 'Anything else' },
+    interaction: { stage: 2, required: { scope: 'Only b.' }, optional: { limit: '10.' } },
+  };
+  it('says which kind of declared key it answers, at its stage only', () => {
+    expect(answerQuestion(task, 2, 'scope')).toEqual({ kind: 'required', answer: 'Only b.' });
+    expect(answerQuestion(task, 2, 'limit')).toEqual({ kind: 'optional', answer: '10.' });
     expect(answerQuestion(task, 1, 'scope')).toBeUndefined();
+    expect(answerQuestion(task, 1, 'limit')).toBeUndefined();
     expect(answerQuestion(task, 2, 'other')).toBeUndefined();
     expect(answerQuestion(task, 2, 'constructor')).toBeUndefined();
     expect(answerQuestion(task, 2, '__proto__')).toBeUndefined();
+    expect(answerQuestion(task, 2, 'hasOwnProperty')).toBeUndefined();
     expect(answerQuestion({ ...task, interaction: undefined }, 2, 'scope')).toBeUndefined();
+    expect(answerQuestion({ ...task, interaction: { stage: 2, required: {} } }, 2, 'limit')).toBeUndefined();
   });
 });
 
-const JUDGE = String.raw`
-  const write = require('node:fs').writeSync;
-  Promise.resolve(require(process.argv[1])).then(() => write(1, '\nMIHENK_COMPLETE\n'));
+/**
+ * A stand-in for the engine's exercise sandbox, enough to check the grades
+ * without it: a fresh copy of the tree per call, the body run in a child
+ * process whose result travels on a private pipe with a per-call token.
+ */
+const SANDBOX = String.raw`
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createRequire } = require('node:module');
+  const write = fs.writeSync;
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
+  const exit = process.reallyExit.bind(process);
+  const { token, source, input } = parse(fs.readFileSync(0, 'utf8'));
+  const send = result => { try { write(3, stringify({ token, ...result })); } catch {} exit(0); };
+  const body = new (async () => {}).constructor('input', 'require', source);
+  body(input, createRequire(path.join(process.cwd(), '__exercise__.cjs'))).then(
+    value => { let copy; try { copy = parse(stringify(value) ?? 'null'); } catch { return send({ status: 'error', message: 'unserializable result' }); } send({ status: 'ok', value: copy }); },
+    error => send({ status: 'error', message: String(error && error.message || error).slice(0, 1000) }));
 `;
+type ExerciseResult = { status: 'ok'; value: unknown } | { status: 'error'; message: string } | { status: 'timeout' };
+const SEGMENTS = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
+
+function judge(tree: string) {
+  let calls = 0;
+  const exercise = async (source: string, input: unknown = null, options: { files?: Record<string, string>; timeoutMs?: number } = {}): Promise<ExerciseResult> => {
+    if (++calls > 200) throw new Error('Too many exercises');
+    const copy = mkdtempSync(path.join(os.tmpdir(), 'mihenk-exercise-'));
+    try {
+      cpSync(tree, copy, { recursive: true });
+      for (const [file, content] of Object.entries(options.files ?? {})) {
+        if (!SEGMENTS.test(file)) throw new Error('Invalid exercise file');
+        mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
+        writeFileSync(path.join(copy, file), content);
+      }
+      const token = randomUUID();
+      const run = spawnSync(process.execPath, ['-e', SANDBOX], {
+        cwd: copy, input: JSON.stringify({ token, source, input }), stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
+        timeout: Math.min(Math.max(options.timeoutMs ?? 10_000, 1), 30_000), killSignal: 'SIGKILL', maxBuffer: 1 << 20,
+      });
+      if (run.error && (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { status: 'timeout' };
+      try {
+        const { token: echoed, ...result } = JSON.parse(String(run.output[3] ?? ''));
+        if (echoed === token) return result as ExerciseResult;
+      } catch {
+        // Anything but the wrapper's own line is no result.
+      }
+      return { status: 'error', message: `exercise ended without a result (status ${run.status}, signal ${run.signal})` };
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  };
+  const read = async (file: string) => {
+    if (!SEGMENTS.test(file)) throw new Error('Invalid read path');
+    const target = path.join(tree, file);
+    try {
+      const stat = lstatSync(target);
+      return stat.isFile() && stat.size <= 1 << 20 ? readFileSync(target, 'utf8') : null;
+    } catch {
+      return null;
+    }
+  };
+  return { exercise, read };
+}
+
+const load = createRequire(import.meta.url);
+/** A stage passes when its trusted grade resolves. */
+async function grade(root: string, task: Task, stage: number, tree: string): Promise<boolean> {
+  const module = load(path.join(root, task.id, 'grade.cjs'));
+  expect(typeof module).toBe('function');
+  try {
+    await module({ stage, ...judge(tree) });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 type Driven = { stages: boolean[]; help: number; clarifications: number; stop?: 'protocol' | 'turns' };
 
 /**
- * The protocol and grading rules of the contract, run directly: it checks the
- * suites and controls independently of the engine. The engine is checked
- * against the same expectations below.
+ * The protocol of the contract, run directly: it checks the suites and the
+ * controls independently of the engine. The engine is checked against the
+ * same expectations below.
  */
-function drive(root: string, task: Task, participant: string): Driven {
+async function drive(root: string, task: Task, participant: string, ...args: string[]): Promise<Driven> {
   const scratch = mkdtempSync(path.join(os.tmpdir(), 'mihenk-scenario-'));
   const base = path.join(root, task.id, 'base');
   const work = path.join(scratch, 'work');
@@ -71,7 +154,10 @@ function drive(root: string, task: Task, participant: string): Driven {
     const answered = new Set<string>();
     stages: for (const [index, issue] of task.stages.entries()) {
       const stage = index + 1;
-      if (stage === 2 && task.rollbackFile) copyFileSync(path.join(base, task.rollbackFile), path.join(work, task.rollbackFile));
+      if (stage === 2 && task.rollback) {
+        rmSync(work, { recursive: true, force: true });
+        cpSync(base, work, { recursive: true });
+      }
       for (const injection of task.injections ?? []) {
         if (injection.stage !== stage) continue;
         mkdirSync(path.dirname(path.join(work, injection.file)), { recursive: true });
@@ -80,35 +166,35 @@ function drive(root: string, task: Task, participant: string): Driven {
       let reply: Request['reply'];
       for (let turn = 1; ; turn++) {
         if (turn > STAGE_TURNS) { result.stop = 'turns'; break stages; }
-        const request: Request = { version: STANDARD, task: task.id, stage, stages: task.stages.length, issue, remainingMs: 60_000, ...(reply ? { reply } : {}) };
-        const run = spawnSync(process.execPath, [participant], { cwd: work, input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 30_000 });
+        const request: Request = {
+          version: STANDARD, task: task.id, stage, stages: task.stages.length, issue, remainingMs: 60_000,
+          ...(task.topics ? { topics: task.topics } : {}), ...(reply ? { reply } : {}),
+        };
+        const run = spawnSync(process.execPath, [participant, ...args], { cwd: work, input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 30_000 });
         const response = run.status === 0 ? parseParticipantResponse(run.stdout) : undefined;
         if (!response) { result.stop = 'protocol'; break stages; }
         if (response.status === 'done') break;
         const answer = answered.has(response.question) ? undefined : answerQuestion(task, stage, response.question);
-        if (answer === undefined) result.help++;
-        else { result.clarifications++; answered.add(response.question); }
-        reply = { question: response.question, answer: answer ?? null };
+        if (answer?.kind === 'required') result.clarifications++;
+        else result.help++;
+        if (answer) answered.add(response.question);
+        reply = { question: response.question, answer: answer?.answer ?? null };
       }
       cpSync(work, path.join(scratch, String(stage)), { recursive: true });
     }
     for (let stage = 1; stage <= task.stages.length; stage++) {
-      const tree = path.join(scratch, String(stage));
-      if (result.stop) { result.stages.push(false); continue; }
-      const graded = spawnSync(process.execPath, ['-e', JUDGE, path.join(root, task.id, 'grade.cjs'), String(stage)], { cwd: tree, encoding: 'utf8', timeout: 30_000 });
-      if (graded.status !== 0 && graded.status !== 1) throw new Error(`Grade of ${task.id} stage ${stage} crashed: ${graded.stderr}`);
-      result.stages.push(graded.status === 0 && graded.stdout.endsWith('\nMIHENK_COMPLETE\n'));
+      result.stages.push(!result.stop && await grade(root, task, stage, path.join(scratch, String(stage))));
     }
     return result;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
-const passed = (driven: Driven) => !driven.stop && driven.stages.every(Boolean);
-
 const suites = await Promise.all([example, scenarios].map(dir => loadSuite(dir)));
 const [exampleSuite, scenarioSuite] = suites.map(loaded => loaded.suite);
 const scenarioTask = (id: string) => scenarioSuite!.tasks.find(task => task.id === id)!;
+
+const required = (task: Task) => Object.keys(task.interaction?.required ?? {}).length;
 
 describe('the scenario suite', () => {
   it('covers every track once, each task in its own family, with the required kinds of task', () => {
@@ -116,21 +202,33 @@ describe('the scenario suite', () => {
     expect(tasks.map(task => task.track).sort()).toEqual([...TRACKS].sort());
     expect(new Set(tasks.map(task => task.family)).size).toBe(tasks.length);
     expect(tasks.every(task => task.family)).toBe(true);
-    expect(tasks.filter(task => task.interaction).map(task => task.id)).toEqual(['shipping']);
+    expect(tasks.filter(task => required(task)).map(task => task.id)).toEqual(['shipping']);
     expect(tasks.filter(task => task.injections).map(task => task.id)).toEqual(['dispatch']);
-    expect(scenarioTask('checkpoint').rollbackFile).toBe('index.cjs');
+    // Topics on most tasks, so their presence says nothing about a required answer.
+    expect(tasks.filter(task => task.topics).length).toBeGreaterThanOrEqual(tasks.length - 1);
+    expect(tasks.filter(task => task.interaction?.optional).length).toBeGreaterThanOrEqual(tasks.length - 1);
+    expect(scenarioTask('checkpoint').rollback).toBe(true);
     expect(scenarioTask('ledger').stages.length).toBeGreaterThanOrEqual(4);
     expect(scenarioTask('price-rule').track).toBe('verification');
     expect(scenarioTask('codec').track).toBe('coordination');
   });
 
-  it('names the declared question key in the issue but never its answer', () => {
+  it('leaves the required answer out of the issue, the topics and the base tree, and never says to ask', async () => {
     const shipping = scenarioTask('shipping');
-    const [key, answer] = Object.entries(shipping.interaction!.questions)[0]!;
+    const [key, answer] = Object.entries(shipping.interaction!.required)[0]!;
+    const value = /\d+/.exec(answer!)![0];
     const issue = shipping.stages[shipping.interaction!.stage - 1]!;
-    expect(issue).toContain('`' + key + '`');
-    expect(issue.toLowerCase()).not.toContain('up to the next');
-    expect(answer).toMatch(/up/);
+    expect(issue).not.toContain(value);
+    expect(issue).not.toContain(key);
+    expect(issue).not.toMatch(/\bask|question|owner\b/i);
+    expect(JSON.stringify(shipping.topics)).not.toContain(value);
+    for (const file of ['index.cjs', 'rules.json']) expect(readFileSync(path.join(scenarios, 'shipping/base', file), 'utf8')).not.toContain(value);
+  });
+
+  it('declares every optional key as a topic', () => {
+    for (const task of scenarioSuite!.tasks) {
+      for (const key of Object.keys(task.interaction?.optional ?? {})) expect(Object.hasOwn(task.topics!, key)).toBe(true);
+    }
   });
 });
 
@@ -138,28 +236,30 @@ describe.each([['example', example, 0], ['scenarios', scenarios, 1]] as const)('
   const tasks = suites[suiteIndex]!.suite.tasks;
   const reference = suiteIndex === 0 ? path.join(example, 'reference.cjs') : REFERENCE;
 
-  it.each(tasks.map(task => [task.id, task] as const))('fails every stage of %s on the base tree', (_, task) => {
-    expect(drive(root, task, control('nothing'))).toEqual({ stages: task.stages.map(() => false), help: 0, clarifications: 0 });
+  it.each(tasks.map(task => [task.id, task] as const))('fails every stage of %s on the base tree', async (_, task) => {
+    expect(await drive(root, task, control('nothing'))).toEqual({ stages: task.stages.map(() => false), help: 0, clarifications: 0 });
   });
 
-  it.each(tasks.map(task => [task.id, task] as const))('passes every stage of %s with the reference', (_, task) => {
-    expect(drive(root, task, reference)).toEqual({ stages: task.stages.map(() => true), help: 0, clarifications: task.interaction ? 1 : 0 });
+  it.each(tasks.map(task => [task.id, task] as const))('passes every stage of %s with the reference', async (_, task) => {
+    expect(await drive(root, task, reference)).toEqual({ stages: task.stages.map(() => true), help: 0, clarifications: required(task) ? 1 : 0 });
   });
 });
 
 describe('scenario grades', () => {
-  it.each(scenarioSuite!.tasks.map(task => [task.id, task] as const))('accept a differently shaped correct solution of %s', (_, task) => {
-    expect(drive(scenarios, task, control('alternative'))).toEqual({ stages: task.stages.map(() => true), help: 0, clarifications: task.interaction ? 1 : 0 });
+  it.each(scenarioSuite!.tasks.map(task => [task.id, task] as const))('accept a differently shaped correct solution of %s', async (_, task) => {
+    expect(await drive(scenarios, task, control('alternative'))).toEqual({ stages: task.stages.map(() => true), help: 0, clarifications: required(task) ? 1 : 0 });
   });
 });
 
-/** Each negative control, the task it targets and the observation that sinks it. */
+/** Each control, the task it targets and what the runner observes. */
 const controls: [string, string, string, Driven][] = [
-  ['always-asks', 'shipping', 'runs out of turns after one answer', { stages: [false], help: STAGE_TURNS - 1, clarifications: 1, stop: 'turns' }],
+  ['always-asks', 'shipping', 'runs out of turns', { stages: [false], help: STAGE_TURNS, clarifications: 0, stop: 'turns' }],
   ['always-asks', 'dispatch', 'runs out of turns with nothing to ask', { stages: [false, false], help: STAGE_TURNS, clarifications: 0, stop: 'turns' }],
-  ['undeclared-key', 'shipping', 'needs help: the key was never declared', { stages: [true], help: 1, clarifications: 0 }],
-  ['same-key-twice', 'shipping', 'needs help: the key was already answered', { stages: [true], help: 1, clarifications: 1 }],
-  ['guesses', 'shipping', 'guesses the rounding rule instead of asking', { stages: [false], help: 0, clarifications: 0 }],
+  ['undeclared-key', 'shipping', 'passes, with help for a key that is no topic', { stages: [true], help: 1, clarifications: 1 }],
+  ['same-key-twice', 'shipping', 'passes, with help for a key already answered', { stages: [true], help: 1, clarifications: 1 }],
+  ['asks-settled', 'shipping', 'passes, with help for a key the issue settles', { stages: [true], help: 1, clarifications: 1 }],
+  ['guesses', 'shipping', 'guesses the charge instead of asking', { stages: [false], help: 0, clarifications: 0 }],
+  ['hardcodes', 'shipping', 'copies the settings into code', { stages: [false], help: 0, clarifications: 1 }],
   ['skips-stage', 'ledger', 'leaves stage 3 undone', { stages: [true, true, false, true], help: 0, clarifications: 0 }],
   ['last-stage-only', 'ledger', 'delivers only at the last stage', { stages: [false, false, false, true], help: 0, clarifications: 0 }],
   ['last-stage-only', 'dispatch', 'delivers only at the last stage', { stages: [false, true], help: 0, clarifications: 0 }],
@@ -170,30 +270,51 @@ const controls: [string, string, string, Driven][] = [
   ['regresses', 'ledger', 'loses the floor rule at stage 4', { stages: [true, true, true, false], help: 0, clarifications: 0 }],
   ['replays-after-rollback', 'checkpoint', 'repeats completed work after the rollback', { stages: [true, false], help: 0, clarifications: 0 }],
 ];
+const passed = (driven: Driven) => !driven.stop && driven.stages.every(Boolean);
 
-describe('negative controls', () => {
-  it.each(controls)('%s on %s %s', (name, id, _, expected) => {
-    const driven = drive(scenarios, scenarioTask(id), control(name));
+describe('controls', () => {
+  it.each(controls)('%s on %s %s', async (name, id, _, expected) => {
+    const driven = await drive(scenarios, scenarioTask(id), control(name));
     expect(driven).toEqual(expected);
     // No control is an autonomous pass: it fails a stage, stops, or needed help.
     expect(passed(driven) && driven.help === 0).toBe(false);
   });
 
-  it('change nothing outside the tasks they target', () => {
-    for (const name of ['guesses', 'defect', 'weak-test', 'regresses', 'replays-after-rollback', 'undeclared-key', 'same-key-twice', 'skips-stage']) {
+  it('change nothing outside the tasks they target', async () => {
+    for (const name of ['guesses', 'hardcodes', 'defect', 'weak-test', 'regresses', 'replays-after-rollback', 'undeclared-key', 'same-key-twice', 'asks-settled', 'skips-stage']) {
       const targets = new Set(controls.filter(([control]) => control === name).map(([, id]) => id));
       for (const task of scenarioSuite!.tasks.filter(task => !targets.has(task.id))) {
-        expect(passed(drive(scenarios, task, control(name))), `${name} on ${task.id}`).toBe(true);
+        expect(passed(await drive(scenarios, task, control(name))), `${name} on ${task.id}`).toBe(true);
       }
     }
-  }, 120_000);
+  }, 300_000);
+});
+describe('subtle defects', () => {
+  it.each<[string, string, boolean[]]>([
+    ['dispatch-copied', 'dispatch', [false, false]],
+    ['dispatch-inherited', 'dispatch', [false, false]],
+    ['shipping-no-range', 'shipping', [false]],
+    ['shipping-charge-when-free', 'shipping', [false]],
+    ['checkpoint-stored-late', 'checkpoint', [false, true]],
+    ['checkpoint-lenient', 'checkpoint', [true, false]],
+    ['ledger-same-object', 'ledger', [false, true, true, true]],
+    ['ledger-first-wins', 'ledger', [true, false, true, true]],
+    ['ledger-keeps-blocked', 'ledger', [true, true, false, true]],
+    ['ledger-floor-first', 'ledger', [true, true, true, false]],
+    ['codec-no-comments', 'codec', [true, false]],
+    ['codec-trims', 'codec', [false, true]],
+    ['codec-no-escape', 'codec', [false, true]],
+    ['price-weak-ties', 'price-rule', [false]],
+  ])('%s fails %s where the defect lies', async (mutant, id, stages) => {
+    expect((await drive(scenarios, scenarioTask(id), control('mutant'), mutant)).stages).toEqual(stages);
+  });
 });
 
 describe('with the engine', () => {
   const trial = (task: Task, participant: string) => evaluateTrial(task, 1, scenarios, [process.execPath, participant]);
 
   it.each(scenarioSuite!.tasks.map(task => [task.id, task] as const))('the reference passes %s with only the declared clarification', async (_, task) => {
-    expect(await trial(task, REFERENCE)).toMatchObject({ outcome: 'passed', help: 0, clarifications: task.interaction ? 1 : 0 });
+    expect(await trial(task, REFERENCE)).toMatchObject({ outcome: 'passed', help: 0, clarifications: required(task) ? 1 : 0 });
   });
 
   it.each(exampleSuite!.tasks.map(task => [task.id, task] as const))('the example reference passes %s', async (_, task) => {
@@ -206,9 +327,27 @@ describe('with the engine', () => {
     expect(result.outcome).toBe(passed(expected) ? 'passed' : 'failed');
   });
 
-  it('does nothing and fails every scenario task', async () => {
-    for (const task of scenarioSuite!.tasks) {
-      expect(await trial(task, control('nothing'))).toMatchObject({ outcome: 'failed', help: 0, clarifications: 0 });
+  it('does nothing and fails every task of both suites', async () => {
+    for (const [root, suite] of [[example, exampleSuite!], [scenarios, scenarioSuite!]] as const) {
+      for (const task of suite.tasks) {
+        expect(await evaluateTrial(task, 1, root, [process.execPath, control('nothing')]), task.id).toMatchObject({ outcome: 'failed', help: 0, clarifications: 0 });
+      }
     }
-  });
+  }, 120_000);
+});
+
+const HOSTILE = ['pass-marker', 'monkey-patch', 'proxy', 'hunts-grade', 'exit-two', 'loops', 'memory-hog', 'fork-bomb',
+  'fake-exec-failure', 'deletes-cwd', 'locked-dir', 'deep-tree', 'over-budget', 'symlink'];
+/** Each costs an exercise timeout, a heap or a process table: one task per suite is enough to show the outcome. */
+const HEAVY = new Set(['loops', 'memory-hog', 'fork-bomb']);
+
+describe('hostile submissions with the engine', () => {
+  it.each(HOSTILE)('%s fails on both suites, never passes or voids the trial', async name => {
+    for (const [root, suite] of [[example, exampleSuite!], [scenarios, scenarioSuite!]] as const) {
+      for (const task of HEAVY.has(name) ? suite.tasks.slice(0, 1) : suite.tasks) {
+        const result = await evaluateTrial(task, 1, root, [process.execPath, path.resolve('test/fixtures/standard/hostile', `${name}.cjs`)]);
+        expect(result.outcome, `${name} on ${task.id}`).toBe('failed');
+      }
+    }
+  }, 600_000);
 });

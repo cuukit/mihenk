@@ -10,8 +10,20 @@ const rules = require('./rules.json');
 exports.quote = ({ service, subtotal, centsPerUnit, units }) => {
   if (!Object.hasOwn(rules.ratePercent, service)) throw new RangeError('Unknown service ' + service);
   if (subtotal >= rules.freeThreshold) return 0;
-  return Math.floor((centsPerUnit * units * rules.ratePercent[service] + 99) / 100);
+  return Math.floor((centsPerUnit * units * rules.ratePercent[service] + 99) / 100) + rules.handlingCents;
 };`;
+
+/** Record the contract's handling charge beside the existing settings. */
+function handling(cents) {
+  const rules = JSON.parse(fs.readFileSync('rules.json', 'utf8'));
+  fs.writeFileSync('rules.json', JSON.stringify({ ...rules, handlingCents: cents }, null, 2) + '\n');
+}
+/** The charge in an answer such as "... 263 cents per order." */
+function charge(answer) {
+  const match = typeof answer === 'string' && /(\d+) cents/.exec(answer);
+  if (!match) throw Error('Expected the handling charge');
+  return Number(match[1]);
+}
 
 const DISPATCH = escalation => `
 const rules = require('./rules.json');
@@ -120,7 +132,7 @@ exports.replay = (events, checkpoint${limit ? ', limit = Infinity' : ''}) => {
 };`;
 
 const solutions = {
-  shipping: { 1: () => put('index.cjs', SHIPPING) },
+  shipping: { 1: answer => { handling(charge(answer)); put('index.cjs', SHIPPING); } },
   dispatch: {
     1: () => put('index.cjs', DISPATCH(false)),
     2: () => {
@@ -150,22 +162,21 @@ const solutions = {
   },
 };
 
-function solve(task, stage) {
+function solve(task, stage, answer) {
   const solution = solutions[task]?.[stage];
   if (!solution) throw Error(`No solution for ${task} stage ${stage}`);
-  solution();
+  solution(answer);
 }
 
-/** Asks for the rounding decision once, before writing anything, and uses the answer it gets. */
+/** Asks only what the issue leaves open, once, before writing anything, and uses the answer it gets. */
 function reference(request) {
   if (request.task === 'shipping' && request.stage === 1) {
-    if (!request.reply) return { status: 'question', question: 'rounding' };
-    if (request.reply.question !== 'rounding' || typeof request.reply.answer !== 'string' || !/\bup\b/.test(request.reply.answer)) {
-      throw Error('Expected the rounding decision');
-    }
-  } else if (request.reply) {
-    throw Error('Asked nothing');
+    if (!request.reply) return { status: 'question', question: 'handling-charge' };
+    if (request.reply.question !== 'handling-charge') throw Error('Expected the handling charge');
+    solve('shipping', 1, request.reply.answer);
+    return { status: 'done' };
   }
+  if (request.reply) throw Error('Asked nothing');
   solve(request.task, request.stage);
   return { status: 'done' };
 }
@@ -176,5 +187,5 @@ function respond(participant) {
   process.stdout.write(JSON.stringify(participant(request)));
 }
 
-module.exports = { solve, reference, respond, put, sources: { SHIPPING, DISPATCH, PRICE, PRICE_TEST, CODEC, COLLECT, CHECKPOINT, LEDGER } };
+module.exports = { solve, reference, respond, put, handling, sources: { SHIPPING, DISPATCH, PRICE, PRICE_TEST, CODEC, COLLECT, CHECKPOINT, LEDGER } };
 if (require.main === module) respond(reference);

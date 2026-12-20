@@ -28,11 +28,14 @@ export function parseParticipantResponse(stdout: string): ParticipantResponse | 
   }
 }
 
-/** Secret answers enter a stage (1-based) only through one predeclared question key.
- * The engine enforces the turn budget, answers each key once per trial and
- * records the exchange. */
-export function answerQuestion(task: Task, stage: number, question: string): string | undefined {
+export type Answer = { kind: 'required' | 'optional'; answer: string };
+
+/** Answers enter a stage (1-based) only through a key the task declares for that stage.
+ * Pure lookup: the engine answers each key once per trial and counts the exchange
+ * (required: a clarification; optional, which the issue already settles: help). */
+export function answerQuestion(task: Task, stage: number, question: string): Answer | undefined {
   const interaction = task.interaction;
-  if (interaction?.stage !== stage || !Object.hasOwn(interaction.questions, question)) return;
-  return interaction.questions[question];
+  if (interaction?.stage !== stage) return;
+  if (Object.hasOwn(interaction.required, question)) return { kind: 'required', answer: interaction.required[question]! };
+  if (interaction.optional && Object.hasOwn(interaction.optional, question)) return { kind: 'optional', answer: interaction.optional[question]! };
 }

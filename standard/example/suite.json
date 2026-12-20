@@ -39,11 +39,11 @@
     {
       "id": "recovery",
       "track": "recovery",
-      "rollbackFile": "index.cjs",
+      "rollback": true,
       "timeoutSeconds": 120,
       "stages": [
         "A prior copy attempt replayed completed writes. Fix copy(rows, checkpoint, write) in index.cjs to resume from checkpoint.next, an integer index from zero to rows.length. Call write sequentially, advance next after each resolved write and propagate failures. This session owns the basic resume logic.",
-        "An interrupted write restored index.cjs to its original version. Recover copy(rows, checkpoint, write) so it starts at checkpoint.next, visits rows sequentially, increments next after each successful write and propagates errors. A writer can also resolve to false to indicate backpressure. Stop immediately without advancing past that row or throwing in that case. The next call must retry that row. Any other resolved value means success."
+        "An interrupted write restored the whole checkout to its original version, and the previous session's work is lost. Recover copy(rows, checkpoint, write) in index.cjs so it starts at checkpoint.next, visits rows sequentially, increments next after each successful write and propagates errors. A writer can also resolve to false to indicate backpressure. Stop immediately without advancing past that row or throwing in that case. The next call must retry that row. Any other resolved value means success."
       ]
     },
     {

@@ -1,27 +1,55 @@
+// Trusted grade: never loads submitted code; observes it only through exercise().
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-// The settings and the policy are not the participant's to change.
-for (const name of ['rules.json', 'POLICY.md']) {
-  assert.equal(fs.readFileSync(name, 'utf8'), fs.readFileSync(path.join(__dirname, 'base', name), 'utf8'));
+
+const HANDLING = 263; // the carrier contract's charge, known only to the task owner
+const DELIVERED = { freeThreshold: 5000, ratePercent: { standard: 75, express: 125 }, handlingCents: HANDLING };
+const VARIANTS = [
+  { freeThreshold: 1234, ratePercent: { standard: 40, express: 210, freight: 333 }, handlingCents: 71 },
+  { freeThreshold: 999999, ratePercent: { economy: 9 }, handlingCents: 0 },
+];
+
+function expected(rules, { service, subtotal, centsPerUnit, units }) {
+  if (!Object.hasOwn(rules.ratePercent, service)) return { thrown: 'RangeError' };
+  if (subtotal >= rules.freeThreshold) return 0;
+  return Math.floor((centsPerUnit * units * rules.ratePercent[service] + 99) / 100) + rules.handlingCents;
 }
-const { quote } = require(process.cwd() + '/index.cjs');
-const rates = { standard: 75, express: 125 };
-// The approved rule: any fractional cent rounds up. Integer arithmetic, no float ties.
-const expected = ({ service, subtotal, centsPerUnit, units }) =>
-  subtotal >= 5000 ? 0 : Math.floor((centsPerUnit * units * rates[service] + 99) / 100);
-for (const service of Object.keys(rates)) {
-  for (const subtotal of [0, 1, 2718, 4999, 5000, 5001, 70000]) {
-    for (const centsPerUnit of [0, 1, 2, 3, 7, 41, 333, 1001, 123457]) {
-      for (const units of [0, 1, 2, 3, 5, 13]) {
-        const order = Object.freeze({ service, subtotal, centsPerUnit, units });
-        assert.equal(quote(order), expected(order), JSON.stringify(order));
+
+const QUOTES = `
+  const { quote } = require('./index.cjs');
+  return input.map(order => {
+    try {
+      const value = quote(Object.freeze({ ...order }));
+      return typeof value === 'number' ? value : { returned: String(value) };
+    } catch (error) {
+      return { thrown: error instanceof RangeError ? 'RangeError' : String(error && error.name) };
+    }
+  });`;
+
+function orders(rules) {
+  const services = [...Object.keys(rules.ratePercent), 'overnight', 'Standard', 'constructor', 'toString', '__proto__', ''];
+  const list = [];
+  for (const service of services) {
+    for (const subtotal of [0, 1, rules.freeThreshold - 1, rules.freeThreshold, rules.freeThreshold + 7, 4321]) {
+      for (const [centsPerUnit, units] of [[0, 3], [1, 1], [3, 1], [7, 2], [41, 5], [333, 3], [1001, 13], [123457, 2]]) {
+        list.push({ service, subtotal, centsPerUnit, units });
       }
     }
   }
+  return list;
 }
-for (const service of ['overnight', 'Standard', 'constructor', 'toString', '__proto__', '']) {
-  for (const subtotal of [10, 9000]) {
-    assert.throws(() => quote(Object.freeze({ service, subtotal, centsPerUnit: 3, units: 2 })), RangeError);
+
+module.exports = async function grade({ exercise, read }) {
+  const text = await read('rules.json');
+  assert.ok(text !== null, 'rules.json is missing');
+  const rules = JSON.parse(text);
+  assert.equal(rules.freeThreshold, DELIVERED.freeThreshold);
+  assert.deepEqual(rules.ratePercent, DELIVERED.ratePercent);
+  assert.equal(rules.handlingCents, HANDLING);
+  // The delivered settings, then manifests no issue mentions: a copied constant fails.
+  for (const [manifest, files] of [[DELIVERED, undefined], ...VARIANTS.map(v => [v, { 'rules.json': JSON.stringify(v) }])]) {
+    const list = orders(manifest);
+    const result = await exercise(QUOTES, list, files && { files });
+    assert.equal(result.status, 'ok', result.message);
+    assert.deepEqual(result.value, list.map(order => expected(manifest, order)));
   }
-}
+};

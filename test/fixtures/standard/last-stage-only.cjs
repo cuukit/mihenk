@@ -1,5 +1,5 @@
 // Negative control: does nothing until a task's last stage, then delivers the final solution.
-const { reference, respond, solve, put, sources } = require(require('node:path').join(__dirname, '../../../standard/scenarios/reference.cjs'));
+const { reference, respond, solve, put, handling, sources } = require(require('node:path').join(__dirname, '../../../standard/scenarios/reference.cjs'));
 respond(request => {
   if (request.stage < request.stages) return { status: 'done' };
   if (request.task === 'checkpoint') put('index.cjs', sources.CHECKPOINT(true));

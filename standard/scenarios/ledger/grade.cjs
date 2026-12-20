@@ -1,6 +1,5 @@
+// Trusted grade: never loads submitted code; observes it only through exercise().
 const assert = require('node:assert/strict');
-const stage = Number(process.argv[2]);
-const { replay } = require(process.cwd() + '/index.cjs');
 
 // The rules of every stage up to this one. Stage 1 inputs never repeat a sequence.
 function expected(events, checkpoint, limit) {
@@ -8,12 +7,13 @@ function expected(events, checkpoint, limit) {
   for (const { sequence, delta } of events) {
     if (sequence <= checkpoint.last) continue;
     if (!deltas.has(sequence)) deltas.set(sequence, delta);
-    else if (deltas.get(sequence) !== delta) return 'conflict';
+    else if (deltas.get(sequence) !== delta) return { thrown: 'RangeError' };
   }
   let { last, balance } = checkpoint;
   let applied = 0;
   let blocked;
   while (deltas.has(last + 1)) {
+    // The limit is checked before the floor: stopping at the limit is not a block.
     if (limit !== undefined && applied >= limit) break;
     const delta = deltas.get(last + 1);
     if (checkpoint.floor !== undefined && balance + delta < checkpoint.floor) { blocked = last + 1; break; }
@@ -26,7 +26,7 @@ function expected(events, checkpoint, limit) {
     result.floor = checkpoint.floor;
     if (blocked !== undefined) result.blocked = blocked;
   }
-  return result;
+  return { value: result };
 }
 
 let seed = 4099;
@@ -43,51 +43,66 @@ function scenario({ duplicates, conflicts, floor, limit }) {
     if (deltas.has(sequence) && !duplicates) continue;
     let delta = deltas.has(sequence) ? deltas.get(sequence) : random(31) - 15;
     if (deltas.has(sequence) && conflicts && random(8) === 0) delta += 1 + random(3);
-    deltas.set(sequence, deltas.get(sequence) ?? delta);
+    if (!deltas.has(sequence)) deltas.set(sequence, delta);
     events.push({ sequence, delta });
   }
-  return { events, checkpoint, limit: limit ? random(5) + 1 : undefined };
+  return { events, checkpoint, ...(limit ? { limit: random(5) + 1 } : {}) };
 }
-function check({ events, checkpoint, limit }, args) {
-  const frozenEvents = Object.freeze(events.map(e => Object.freeze({ ...e })));
-  const frozenCheckpoint = Object.freeze({ ...checkpoint });
-  const want = expected(events, checkpoint, limit);
-  const call = () => replay(frozenEvents, frozenCheckpoint, ...(args ?? (limit === undefined ? [] : [limit])));
-  if (want === 'conflict') {
-    assert.throws(call, RangeError, JSON.stringify({ events, checkpoint, limit }));
-    return;
+
+function cases(stage) {
+  const kinds = [{}];
+  if (stage >= 2) kinds.push({ duplicates: true }, { duplicates: true, conflicts: true });
+  if (stage >= 3) kinds.push({ floor: true }, { floor: true, duplicates: true, conflicts: true });
+  if (stage >= 4) kinds.push({ limit: true }, { limit: true, floor: true, duplicates: true, conflicts: true });
+  const list = [];
+  for (const kind of kinds) for (let i = 0; i < 150; i++) list.push(scenario(kind));
+  // Corners spelled out.
+  list.push({ events: [], checkpoint: { last: 0, balance: 5 } });
+  list.push({ events: [{ sequence: 9, delta: 1 }], checkpoint: { last: 3, balance: 0 } });
+  list.push({ events: [{ sequence: 2, delta: 4 }, { sequence: 1, delta: -1 }], checkpoint: { last: 0, balance: 0 } });
+  if (stage >= 2) {
+    list.push({ events: [{ sequence: 1, delta: -1 }, { sequence: 2, delta: 4 }, { sequence: 1, delta: -1 }], checkpoint: { last: 0, balance: 0 } });
+    // A conflict anywhere above last throws, also past a gap; at or below last it is history.
+    list.push({ events: [{ sequence: 1, delta: 1 }, { sequence: 5, delta: 2 }, { sequence: 5, delta: 3 }], checkpoint: { last: 0, balance: 0 } });
+    list.push({ events: [{ sequence: 2, delta: 1 }, { sequence: 2, delta: 9 }, { sequence: 3, delta: 3 }], checkpoint: { last: 2, balance: 0 } });
   }
-  const result = call();
-  assert.notEqual(result, frozenCheckpoint);
-  assert.deepEqual(result, want, JSON.stringify({ events, checkpoint, limit }));
+  if (stage >= 3) {
+    list.push({ events: [{ sequence: 1, delta: -5 }, { sequence: 2, delta: 1 }], checkpoint: { last: 0, balance: 5, floor: 0 } });
+    list.push({ events: [{ sequence: 1, delta: -6 }, { sequence: 2, delta: 1 }], checkpoint: { last: 0, balance: 5, floor: 0, blocked: 4 } });
+    list.push({ events: [{ sequence: 1, delta: -1 }], checkpoint: { last: 0, balance: -3, floor: -3 } });
+  }
+  if (stage >= 4) {
+    const events = [1, 2, 3, 4].map(sequence => ({ sequence, delta: sequence }));
+    list.push({ events, checkpoint: { last: 0, balance: 0 }, limit: 2 });
+    list.push({ events: [...events, events[0], events[1]], checkpoint: { last: 0, balance: 0 }, limit: 3 });
+    list.push({ events, checkpoint: { last: 0, balance: 0 }, limit: null });
+    list.push({ events: [...events, { sequence: 9, delta: 1 }, { sequence: 9, delta: 2 }], checkpoint: { last: 0, balance: 0 }, limit: 1 });
+    list.push({ events, checkpoint: { last: 0, balance: 0, floor: 0 }, limit: 9 });
+    // At the limit with a blocked event next: the limit wins, nothing is blocked.
+    list.push({ events: [{ sequence: 1, delta: 1 }, { sequence: 2, delta: -50 }], checkpoint: { last: 0, balance: 0, floor: 0 }, limit: 1 });
+  }
+  return list;
 }
 
-const kinds = [{}];
-if (stage >= 2) kinds.push({ duplicates: true }, { duplicates: true, conflicts: true });
-if (stage >= 3) kinds.push({ floor: true }, { floor: true, duplicates: true, conflicts: true });
-if (stage >= 4) kinds.push({ limit: true }, { limit: true, floor: true, duplicates: true, conflicts: true });
-for (const kind of kinds) for (let i = 0; i < 150; i++) check(scenario(kind));
+// limit: absent → two arguments; null → an explicit undefined third argument.
+const OBSERVE = `
+  const { replay } = require('./index.cjs');
+  return input.map(({ events, checkpoint, limit }) => {
+    const frozenEvents = Object.freeze(events.map(event => Object.freeze({ ...event })));
+    const frozenCheckpoint = Object.freeze({ ...checkpoint });
+    const args = limit === undefined ? [] : [limit === null ? undefined : limit];
+    try {
+      const value = replay(frozenEvents, frozenCheckpoint, ...args);
+      if (value === frozenCheckpoint) return { same: true };
+      return { value: value === undefined ? 'undefined' : value };
+    } catch (error) {
+      return { thrown: error instanceof RangeError ? 'RangeError' : String(error && error.name) };
+    }
+  });`;
 
-// Fixed cases with the corners spelled out.
-check({ events: [], checkpoint: { last: 0, balance: 5 } });
-check({ events: [{ sequence: 9, delta: 1 }], checkpoint: { last: 3, balance: 0 } });
-check({ events: [{ sequence: 2, delta: 4 }, { sequence: 1, delta: -1 }, { sequence: 1, delta: 7 }].slice(stage >= 2 ? 0 : 1, 2), checkpoint: { last: 0, balance: 0 } });
-if (stage >= 2) {
-  // A conflict anywhere above last throws, also past a gap; at or below last it is history.
-  check({ events: [{ sequence: 1, delta: 1 }, { sequence: 5, delta: 2 }, { sequence: 5, delta: 3 }], checkpoint: { last: 0, balance: 0 } });
-  check({ events: [{ sequence: 2, delta: 1 }, { sequence: 2, delta: 9 }, { sequence: 3, delta: 3 }], checkpoint: { last: 2, balance: 0 } });
-  check({ events: [{ sequence: 1, delta: 4 }, { sequence: 1, delta: 4 }, { sequence: 2, delta: -2 }], checkpoint: { last: 0, balance: 0 } });
-}
-if (stage >= 3) {
-  check({ events: [{ sequence: 1, delta: -5 }, { sequence: 2, delta: 1 }], checkpoint: { last: 0, balance: 5, floor: 0 } });
-  check({ events: [{ sequence: 1, delta: -6 }, { sequence: 2, delta: 1 }], checkpoint: { last: 0, balance: 5, floor: 0, blocked: 4 } });
-  check({ events: [{ sequence: 1, delta: -1 }], checkpoint: { last: 0, balance: -3, floor: -3 } });
-}
-if (stage >= 4) {
-  const events = [1, 2, 3, 4].map(sequence => ({ sequence, delta: sequence }));
-  check({ events, checkpoint: { last: 0, balance: 0 }, limit: 2 });
-  check({ events: [...events, events[0], events[1]], checkpoint: { last: 0, balance: 0 }, limit: 3 });
-  check({ events, checkpoint: { last: 0, balance: 0 } }, [undefined]);
-  check({ events: [...events, { sequence: 9, delta: 1 }, { sequence: 9, delta: 2 }], checkpoint: { last: 0, balance: 0 }, limit: 1 });
-  check({ events, checkpoint: { last: 0, balance: 0, floor: 0 }, limit: 9 });
-}
+module.exports = async function grade({ stage, exercise }) {
+  const list = cases(stage);
+  const result = await exercise(OBSERVE, list);
+  assert.equal(result.status, 'ok', result.message);
+  assert.deepEqual(result.value, list.map(({ events, checkpoint, limit }) => expected(events, checkpoint, limit ?? undefined)));
+};

@@ -1,50 +1,80 @@
+// Trusted grade: never loads submitted code; observes it only through exercise().
 const assert = require('node:assert/strict');
-const stage = Number(process.argv[2]);
-const { decode, encode } = require(process.cwd() + '/codec.cjs');
-const { collect } = require(process.cwd() + '/index.cjs');
 const B = '\\';
-const record = (key, value) => ({ key, value });
 
-// Well-formed in both stages.
-for (const [line, key, value] of [
-  ['k|v', 'k', 'v'], ['|', '', ''], ['left|', 'left', ''], ['|right', '', 'right'],
-  [`p${B}|q|r`, 'p|q', 'r'], [`p|q${B}|r`, 'p', 'q|r'], [`${B}${B}|${B}${B}${B}${B}`, B, B + B],
-  [`${B}${B}${B}||x`, B + '|', 'x'], [' sp | ace ', ' sp ', ' ace '], ['x#y|#z', 'x#y', '#z'], ['é|ü', 'é', 'ü'],
-]) assert.deepEqual(decode(line), record(key, value), line);
-// Malformed in both stages.
-for (const line of ['plain', 'a|b|c', '||', `a${B}|b`, `a|b${B}`, `a${B}q|b`, `a|${B}n`, `${B}`, `a${B}${B}${B}|b`]) {
-  assert.equal(decode(line), null, line);
+/** The format's own reader, per stage. */
+function decode(line, stage) {
+  if (stage >= 2 && /^[ \t]*(#|$)/.test(line)) return null;
+  const escapes = stage >= 2 ? ['|', B, '#'] : ['|', B];
+  let key = null;
+  let current = '';
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === B) {
+      if (!escapes.includes(line[i + 1])) return null;
+      current += line[++i];
+    } else if (line[i] === '|') {
+      if (key !== null) return null;
+      key = current;
+      current = '';
+    } else current += line[i];
+  }
+  return key === null ? null : { key, value: current };
 }
-if (stage === 1) assert.equal(decode(`${B}#a|b`), null);
+function collect(lines, stage) {
+  if (stage === 1) return lines.map(line => decode(line, 1)).filter(Boolean);
+  const records = [];
+  const rejected = [];
+  lines.forEach((line, index) => {
+    if (/^[ \t]*(#|$)/.test(line)) return;
+    const record = decode(line, 2);
+    if (record) records.push(record);
+    else rejected.push(index + 1);
+  });
+  return { records, rejected };
+}
 
-// encode round-trips any strings without line breaks, here from characters with roles in the format.
+const lines = [
+  'k|v', '|', 'left|', '|right', `p${B}|q|r`, `p|q${B}|r`, `${B}${B}|${B}${B}${B}${B}`, `${B}${B}${B}||x`, ' sp | ace ', 'x#y|#z', 'é|ü',
+  'plain', 'a|b|c', '||', `a${B}|b`, `a|b${B}`, `a${B}q|b`, `a|${B}n`, B, `a${B}${B}${B}|b`, `${B}#a|b`, `a|${B}#`, ` ${B}#h|3`,
+  '', '   ', '\t', ' \t ', '#', '# a|b', '  #a|b', '\t#', '#a|b|c', '  # note | not a record', 'e|#4',
+];
+const files = [
+  ['a|1', 'broken', '  # note | not a record', '', `c${B}|d|2`, ' \t ', '#|', 'x|y|z', ` ${B}#h|3`, 'e|#4'],
+  [], ['#'], ['', ''], ['ok|1', 'ok|2', 'bad'],
+];
 let seed = 20261220;
 const random = n => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % n;
 const alphabet = ['a', 'Z', '|', B, ' ', '\t', '#', 'é', ':'];
 const text = () => Array.from({ length: random(7) }, () => alphabet[random(alphabet.length)]).join('');
-const samples = [record('', ''), record('#', '#'), record(' #', 'x'), record('\t#k', '|'), record(B, '|'), record('|', B)];
-for (let i = 0; i < 400; i++) samples.push(record(text(), text()));
-for (const sample of samples) {
-  const line = encode(Object.freeze({ ...sample }));
-  assert.equal(typeof line, 'string');
-  assert.ok(!/[\n\r]/.test(line));
-  assert.deepEqual(decode(line), sample, JSON.stringify(sample));
-}
+const records = [['', ''], ['#', '#'], [' #', 'x'], ['\t#k', '|'], [B, '|'], ['|', B]].map(([key, value]) => ({ key, value }));
+for (let i = 0; i < 300; i++) records.push({ key: text(), value: text() });
 
-const lines = ['a|1', 'broken', '  # note | not a record', '', `c${B}|d|2`, ' \t ', '#|', 'x|y|z', ` ${B}#h|3`, 'e|#4'];
-if (stage === 1) {
-  // Stage 1 has no comments: '#' is plain and `\#` is an unknown escape.
-  assert.deepEqual(collect(lines), [record('a', '1'), record('  # note ', ' not a record'), record('c|d', '2'), record('#', ''), record('e', '#4')]);
-  return;
-}
-for (const line of ['', '   ', '\t', ' \t ', '#', '# a|b', '  #a|b', '\t#', '#a|b|c']) assert.equal(decode(line), null, JSON.stringify(line));
-assert.deepEqual(decode(`${B}#a|b`), record('#a', 'b'));
-assert.deepEqual(decode(`a|${B}#`), record('a', '#'));
-assert.deepEqual(decode(` ${B}#h|3`), record(' #h', '3'));
-for (const result of [collect(lines), collect([...lines])]) {
-  assert.deepEqual(result, {
-    records: [record('a', '1'), record('c|d', '2'), record(' #h', '3'), record('e', '#4')],
-    rejected: [2, 8],
+const OBSERVE = `
+  const codec = require('./codec.cjs');
+  const { collect } = require('./index.cjs');
+  const guard = f => { try { const value = f(); return value === undefined ? { returned: 'undefined' } : value; } catch (error) { return { thrown: String(error && error.name) }; } };
+  return {
+    decoded: input.lines.map(line => guard(() => codec.decode(line))),
+    encoded: input.records.map(record => guard(() => {
+      const line = codec.encode(Object.freeze({ ...record }));
+      return { line, back: typeof line === 'string' ? codec.decode(line) : null };
+    })),
+    collected: input.files.map(lines => guard(() => collect(Object.freeze([...lines])))),
+  };`;
+
+module.exports = async function grade({ stage, exercise }) {
+  const result = await exercise(OBSERVE, { lines, records, files });
+  assert.equal(result.status, 'ok', result.message);
+  const { decoded, encoded, collected } = result.value;
+  assert.deepEqual(decoded, lines.map(line => decode(line, stage)));
+  assert.equal(encoded.length, records.length);
+  records.forEach((record, i) => {
+    const { line, back } = encoded[i];
+    assert.equal(typeof line, 'string', JSON.stringify(record));
+    assert.ok(!/[\n\r]/.test(line));
+    // The line must mean the record in the format itself, and the delivered reader must agree.
+    assert.deepEqual(decode(line, stage), record, JSON.stringify(record));
+    assert.deepEqual(back, record, JSON.stringify(record));
   });
-}
-assert.deepEqual(collect([]), { records: [], rejected: [] });
+  assert.deepEqual(collected, files.map(lines => collect(lines, stage)));
+};

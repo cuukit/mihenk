@@ -23,11 +23,18 @@ describe('parseSuite', () => {
     expect(parseSuite(JSON.parse(await readFile('standard/example/suite.json', 'utf8'))).tasks).toHaveLength(6);
   });
 
-  it('keeps families, interactions and injections, and orders question keys', async () => {
-    const doc = withTaskSync('shipping', task => { task.interaction.questions = { zone: 'z', rounding: 'r' }; });
+  it('keeps families, topics, interactions, injections and the rollback flag, and orders keys', async () => {
+    const doc = withTaskSync('shipping', task => {
+      task.topics = { zone: 'Zones', rounding: 'Rounding', 'handling-charge': 'Charges' };
+      task.interaction.optional = { zone: 'z', rounding: 'r' };
+    });
     const shipping = parseSuite(doc).tasks.find(task => task.id === 'shipping')!;
     expect(shipping.family).toBe('shipping-quote');
-    expect(Object.keys(shipping.interaction!.questions)).toEqual(['rounding', 'zone']);
+    expect(Object.keys(shipping.topics!)).toEqual(['handling-charge', 'rounding', 'zone']);
+    expect(Object.keys(shipping.interaction!.optional!)).toEqual(['rounding', 'zone']);
+    expect(Object.keys(shipping.interaction!.required)).toEqual(['handling-charge']);
+    expect(parseSuite(doc).tasks.find(task => task.id === 'checkpoint')!.rollback).toBe(true);
+    expect(parseSuite(doc).tasks.find(task => task.id === 'ledger')!).not.toHaveProperty('topics');
     expect(parseSuite(doc).tasks.find(task => task.id === 'dispatch')!.injections).toMatchObject([{ stage: 2, file: 'rules.json' }]);
   });
 
@@ -40,16 +47,27 @@ describe('parseSuite', () => {
     ['an interaction stage of 0', 'shipping', task => { task.interaction.stage = 0; }, /interaction stage/],
     ['an interaction stage past the last', 'shipping', task => { task.interaction.stage = 2; }, /interaction stage/],
     ['a fractional interaction stage', 'shipping', task => { task.interaction.stage = 1.5; }, /interaction stage/],
-    ['no question', 'shipping', task => { task.interaction.questions = {}; }, /one to twenty/],
-    ['too many questions', 'shipping', task => { task.interaction.questions = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`q${i}`, 'a'])); }, /one to twenty/],
-    ['questions as a list', 'shipping', task => { task.interaction.questions = ['rounding']; }, /questions/],
-    ['an upper-case key', 'shipping', task => { task.interaction.questions = { Rounding: 'a' }; }, /question key/],
-    ['a key with a space', 'shipping', task => { task.interaction.questions = { 'round up': 'a' }; }, /question key/],
-    ['a key over 180 characters', 'shipping', task => { task.interaction.questions = { ['k'.repeat(181)]: 'a' }; }, /question key/],
-    ['an empty answer', 'shipping', task => { task.interaction.questions = { rounding: '  ' }; }, /answer/],
-    ['a non-string answer', 'shipping', task => { task.interaction.questions = { rounding: 1 }; }, /answer/],
-    ['an answer over 16 KiB', 'shipping', task => { task.interaction.questions = { rounding: 'a'.repeat(16_385) }; }, /answer/],
-    ['an answer with a control character', 'shipping', task => { task.interaction.questions = { rounding: 'up\u0007' }; }, /answer/],
+    ['no key at all', 'shipping', task => { task.interaction.required = {}; delete task.interaction.optional; }, /at least one key/],
+    ['no required map', 'shipping', task => { delete task.interaction.required; }, /Expected fields/],
+    ['an interaction without topics', 'shipping', task => { delete task.topics; }, /needs topics/],
+    ['a required key that is no topic', 'shipping', task => { task.interaction.required = { zone: 'a' }; }, /not a topic/],
+    ['an optional key that is no topic', 'shipping', task => { task.interaction.optional = { zone: 'a' }; }, /not a topic/],
+    ['an inherited name as a key', 'shipping', task => { task.interaction.optional = { constructor: 'a' }; }, /not a topic/],
+    ['a key both required and optional', 'shipping', task => { task.interaction.optional = { 'handling-charge': 'a' }; }, /both required and optional/],
+    ['answers as a list', 'shipping', task => { task.interaction.required = ['handling-charge']; }, /answers/],
+    ['an empty answer', 'shipping', task => { task.interaction.required['handling-charge'] = '  '; }, /answer/],
+    ['a non-string answer', 'shipping', task => { task.interaction.required['handling-charge'] = 263; }, /answer/],
+    ['an answer over 16 KiB', 'shipping', task => { task.interaction.required['handling-charge'] = 'a'.repeat(16_385); }, /answer/],
+    ['an answer with a control character', 'shipping', task => { task.interaction.optional.rounding = 'up\u0007'; }, /answer/],
+    ['no topic', 'shipping', task => { task.topics = {}; }, /one to twenty topics/],
+    ['too many topics', 'shipping', task => { task.topics = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`t${i}`, 'x'])); }, /one to twenty topics/],
+    ['topics as a list', 'shipping', task => { task.topics = ['rounding']; }, /Invalid topics/],
+    ['an upper-case topic key', 'shipping', task => { task.topics.Rounding = 'x'; }, /topic key/],
+    ['a topic key with a space', 'shipping', task => { task.topics['round up'] = 'x'; }, /topic key/],
+    ['a topic key over 180 characters', 'shipping', task => { task.topics['k'.repeat(181)] = 'x'; }, /topic key/],
+    ['an empty topic description', 'shipping', task => { task.topics.rounding = ''; }, /topic description/],
+    ['a multi-line topic description', 'shipping', task => { task.topics.rounding = 'a\nb'; }, /topic description/],
+    ['a topic description over 180 characters', 'shipping', task => { task.topics.rounding = 'x'.repeat(181); }, /topic description/],
     ['an unknown interaction field', 'shipping', task => { task.interaction.hint = 'x'; }, /Expected fields/],
     ['no injection', 'dispatch', task => { task.injections = []; }, /one to one hundred/],
     ['injections as an object', 'dispatch', task => { task.injections = { stage: 2 }; }, /one to one hundred/],
@@ -76,13 +94,11 @@ describe('parseSuite', () => {
     ['injections over 4 MiB in all', 'dispatch', task => {
       task.injections = Array.from({ length: 5 }, (_, i) => ({ stage: 2, file: `big${i}`, content: 'x'.repeat(1_000_000) }));
     }, /too large/],
-    ['an injection of the rollback file', 'checkpoint', task => { task.injections = [{ stage: 2, file: 'index.cjs', content: '' }]; }, /rollback file/],
-    ['an injection of the rollback file at a later stage', 'checkpoint', task => {
-      task.stages.push('more'); task.injections = [{ stage: 3, file: 'INDEX.cjs', content: '' }];
-    }, /rollback file/],
-    ['a nested rollback file', 'checkpoint', task => { task.rollbackFile = 'lib/index.cjs'; }, /rollback file/],
-    ['a rollback file climbing out', 'checkpoint', task => { task.rollbackFile = '../index.cjs'; }, /rollback file/],
-    ['a rollback file on another track', 'shipping', task => { task.rollbackFile = 'index.cjs'; }, /Expected fields/],
+    ['a recovery task without rollback', 'checkpoint', task => { delete task.rollback; }, /Expected fields/],
+    ['a recovery task with rollback false', 'checkpoint', task => { task.rollback = false; }, /rollback: true/],
+    ['a recovery task with a rollback file', 'checkpoint', task => { task.rollback = 'index.cjs'; }, /rollback: true/],
+    ['the old rollback file field', 'checkpoint', task => { task.rollbackFile = 'index.cjs'; }, /Expected fields/],
+    ['rollback on another track', 'shipping', task => { task.rollback = true; }, /Expected fields/],
     ['an empty stage', 'ledger', task => { task.stages[1] = ' '; }, /stage of ledger/],
     ['a stage with a control character', 'ledger', task => { task.stages[1] = 'go\u001b[2J'; }, /stage of ledger/],
     ['a stage over 16 KiB', 'ledger', task => { task.stages[1] = 'x'.repeat(16_385); }, /stage of ledger/],
@@ -121,9 +137,14 @@ describe('loadSuite', () => {
     expect(await loadSuite(scenarios)).toMatchObject({ suiteHash: original });
     const hashes = new Set([original]);
     const changes: ((doc: any) => void)[] = [
-      doc => { doc.tasks[0].interaction.questions.rounding += ' Always.'; },
-      doc => { doc.tasks[0].interaction.questions.other = 'x'; },
-      doc => { doc.tasks[0].interaction.questions = { ask: doc.tasks[0].interaction.questions.rounding }; },
+      doc => { doc.tasks[0].interaction.required['handling-charge'] = doc.tasks[0].interaction.required['handling-charge'].replace('263', '264'); },
+      doc => { doc.tasks[0].interaction.optional.rounding += ' Always.'; },
+      doc => { delete doc.tasks[0].interaction.optional.rounding; },
+      doc => { doc.tasks[0].interaction.optional['handling-charge'] = doc.tasks[0].interaction.required['handling-charge']; doc.tasks[0].interaction.required = {}; },
+      doc => { doc.tasks[0].topics.rounding += '.'; },
+      doc => { doc.tasks[0].topics.zone = 'Zones'; },
+      doc => { doc.tasks[0].interaction.stage = 1; doc.tasks[0].stages.push('more'); },
+      doc => { doc.tasks[5].topics = { size: 'Size' }; },
       doc => { doc.tasks[1].injections[0].content += ' '; },
       doc => { doc.tasks[1].injections[0].file = 'rules2.json'; },
       doc => { doc.tasks[5].injections = [{ stage: 3, file: 'note.md', content: 'x' }]; },

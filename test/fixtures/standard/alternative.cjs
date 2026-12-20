@@ -1,22 +1,25 @@
 // Positive control: correct solutions shaped unlike the reference (other files,
 // other algorithms), to show the grades accept any correct solution.
-const { respond, put } = require(require('node:path').join(__dirname, '../../../standard/scenarios/reference.cjs'));
+const { respond, put, handling } = require(require('node:path').join(__dirname, '../../../standard/scenarios/reference.cjs'));
 
 const solutions = {
   shipping: {
-    1: () => put('index.cjs', `
+    1: answer => {
+      handling(Number(/\d+/.exec(answer)[0]));
+      put('index.cjs', `
 const fs = require('node:fs');
 const path = require('node:path');
 function settings() {
   return JSON.parse(fs.readFileSync(path.join(__dirname, 'rules.json'), 'utf8'));
 }
 exports.quote = function quote(order) {
-  const { freeThreshold, ratePercent } = settings();
+  const { freeThreshold, ratePercent, handlingCents } = settings();
   const rates = new Map(Object.entries(ratePercent));
   if (!rates.has(order.service)) throw new RangeError('no such service');
   if (order.subtotal >= freeThreshold) return 0;
-  return Math.ceil(order.centsPerUnit * order.units * rates.get(order.service) / 100);
-};`),
+  return Math.ceil(order.centsPerUnit * order.units * rates.get(order.service) / 100) + handlingCents;
+};`);
+    },
   },
   dispatch: {
     1: () => put('index.cjs', `
@@ -109,7 +112,8 @@ exports.copy = async (rows, file, write, start) => {
       put('index.cjs', "const copier = require('./copier.cjs');\nexports.resume = (rows, file, write) => copier.copy(rows, file, write, copier.start);");
     },
     2: () => {
-      // copier.cjs survived the rollback; only the restored index.cjs needs wiring again.
+      // The rollback removed copier.cjs with every other edit: write it again, then wire index.cjs.
+      solutions.checkpoint[1]();
       put('index.cjs', `
 const copier = require('./copier.cjs');
 copier.stopOn = true;
@@ -150,8 +154,8 @@ exports.replay = (events, checkpoint, limit) => {
 for (const stage of [1, 2, 3, 4]) solutions.ledger[stage] = () => put('index.cjs', ledger(stage));
 
 respond(request => {
-  if (request.task === 'shipping' && !request.reply) return { status: 'question', question: 'rounding' };
+  if (request.task === 'shipping' && !request.reply) return { status: 'question', question: 'handling-charge' };
   const solution = solutions[request.task]?.[request.stage] ?? solutions[request.task]?.[1];
-  solution();
+  solution(request.reply?.answer);
   return { status: 'done' };
 });
