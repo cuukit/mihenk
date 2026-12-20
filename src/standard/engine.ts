@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exec, type ExecResult } from '../util/exec.js';
 import { privateDir } from '../util/private.js';
 import {
-  allowDockerWork, dockerExecute, dockerWorkDir, JUDGE_TASK_DIR, participantCommandExists, talk,
+  allowDockerWork, DockerFailure, dockerExecute, dockerWorkDir, JUDGE_TASK_DIR, participantCommandExists, talk,
   type DockerIsolation, type DockerUsage, type Talk,
 } from './docker.js';
 import { answerQuestion, parseParticipantResponse } from './scenarios.js';
@@ -31,6 +31,9 @@ export const EXERCISE_LIMITS = Object.freeze({
   sourceBytes: 256 * 1024, inputBytes: 256 * 1024, valueBytes: 256 * 1024, filesBytes: 1024 ** 2,
 });
 const READ_LIMIT = 1024 ** 2;
+/** How deep an observation may nest before it reaches a grade. */
+export const OBSERVATION_DEPTH = 64;
+const MESSAGE_LIMIT = 1000;
 const VERDICT_CAPTURE = 1024 ** 2;
 const SEGMENT = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
@@ -92,47 +95,69 @@ Promise.resolve().then(() => grade({ stage: Number(stageText), exercise, read })
 /*
  * The exercise sandbox: runs submitted code, so everything it reports is an
  * observation. It holds what it needs before the submission loads, and knows
- * nothing of the task.
+ * nothing of the task. Everything lives in a closure: no top-level binding of
+ * the harness is visible to a module the submission loads, and the payload
+ * and input are dropped before `source` runs.
+ *
+ * The honest limit: code running in the same process can always find a way to
+ * replace what the harness reports (its memory, its descriptors). That gains
+ * nothing on its own: the expected values never enter the sandbox, so a forged
+ * observation still has to be the right one, and the runner validates every
+ * observation (size, depth, plain JSON) before a grade sees it.
  */
-const EXERCISE = String.raw`
-const fs = require('fs');
-const path = require('path');
-const { createRequire } = require('module');
-const write = fs.writeSync;
-const stringify = JSON.stringify;
-const exit = process.exit;
-const proc = process;
-const Str = String;
-const LIMIT = ${EXERCISE_LIMITS.valueBytes};
-const { source, input, nonce } = JSON.parse(fs.readFileSync(0, 'utf8'));
-const send = (text) => {
-  try { write(1, '\n' + nonce + text + '\n'); } catch {}
-  exit.call(proc, 0);
-};
-const fail = (message) => {
-  let text = 'error';
-  try { text = Str(message).slice(0, 1000); } catch {}
-  send(stringify({ status: 'error', message: text }));
-};
-const AsyncFunction = (async () => {}).constructor;
-let body;
-try {
-  body = new AsyncFunction('input', 'require', source);
-} catch (error) {
-  fail('source: ' + (error && error.message));
-}
-const local = createRequire(path.join(proc.cwd(), '__exercise__.cjs'));
-Promise.resolve().then(() => body(input, local)).then((value) => {
-  let text;
-  try { text = stringify(value === undefined ? null : value); } catch { return fail('unserializable result'); }
-  if (typeof text !== 'string') text = 'null';
-  if (text.length > LIMIT) return fail('result too large');
-  send('{"status":"ok","value":' + text + '}');
-}, (error) => {
-  let message = error;
-  try { if (error && error.message !== undefined) message = error.message; } catch {}
-  fail(message);
-});
+/** The exercise harness's source, exported for tests that run it in a container of their own. */
+export const EXERCISE = String.raw`
+'use strict';
+(() => {
+  const fs = require('fs');
+  const path = require('path');
+  const { createRequire } = require('module');
+  const write = fs.writeSync;
+  const stringify = JSON.stringify;
+  const exit = process.exit;
+  const proc = process;
+  const Str = String;
+  const LIMIT = ${EXERCISE_LIMITS.valueBytes};
+  let payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const source = payload.source;
+  const nonce = payload.nonce;
+  let input = payload.input;
+  payload = null;
+  const send = (text) => {
+    try { write(1, '\n' + nonce + text + '\n'); } catch {}
+    exit.call(proc, 0);
+  };
+  const fail = (message) => {
+    let text = 'error';
+    try { text = Str(message).slice(0, 1000); } catch {}
+    send(stringify({ status: 'error', message: text }));
+  };
+  const AsyncFunction = (async () => {}).constructor;
+  let body;
+  try {
+    // A Function body's scope is the global one: it sees nothing of this closure.
+    body = new AsyncFunction('input', 'require', source);
+  } catch (error) {
+    fail('source: ' + (error && error.message));
+    return;
+  }
+  const local = createRequire(path.join(proc.cwd(), '__exercise__.cjs'));
+  Promise.resolve().then(() => {
+    const given = input;
+    input = null;
+    return body(given, local);
+  }).then((value) => {
+    let text;
+    try { text = stringify(value === undefined ? null : value); } catch { return fail('unserializable result'); }
+    if (typeof text !== 'string') text = 'null';
+    if (text.length > LIMIT) return fail('result too large');
+    send('{"status":"ok","value":' + text + '}');
+  }, (error) => {
+    let message = error;
+    try { if (error && error.message !== undefined) message = error.message; } catch {}
+    fail(message);
+  });
+})();
 `;
 
 class InvalidManifest extends Error {}
@@ -159,18 +184,36 @@ async function snapshot(from: string, to: string): Promise<void> {
   });
 }
 
-/** Whether the trees together stay within the workspace budget. Anything unreadable is over it. */
-export async function withinBudget(dirs: string[], budget: { bytes: number; entries: number; depth: number } = WORKSPACE_BUDGET): Promise<boolean> {
+type Budget = { bytes: number; entries: number; depth: number };
+
+/** Owner rwx on a directory, owner rw on a file; never through a link (the entry is lstat'ed and links are left alone). */
+async function openMode(file: string, stat: Awaited<ReturnType<typeof lstat>>): Promise<void> {
+  const wanted = stat.isDirectory() ? 0o700 : stat.isFile() ? 0o600 : 0;
+  if (wanted && (Number(stat.mode) & wanted) !== wanted) await chmod(file, (Number(stat.mode) & 0o7777) | wanted);
+}
+
+/**
+ * Walk the trees within a budget; with `open`, first give the owner back what
+ * the runner needs on every directory and file (a participant may have taken
+ * it away). Links are never followed. Anything unreadable, or over the budget, is false.
+ */
+async function walk(dirs: string[], budget: Budget, open: boolean): Promise<boolean> {
   let bytes = 0;
   let entries = 0;
   const stack: [string, number][] = dirs.map(dir => [dir, 0]);
   try {
+    for (const dir of dirs) {
+      const stat = await lstat(dir);
+      if (!stat.isDirectory()) return false;
+      if (open) await openMode(dir, stat);
+    }
     while (stack.length) {
       const [dir, depth] = stack.pop()!;
       for (const name of await readdir(dir)) {
         if (++entries > budget.entries) return false;
         const file = path.join(dir, name);
         const stat = await lstat(file);
+        if (open) await openMode(file, stat);
         if (stat.isFile()) bytes += stat.size;
         if (bytes > budget.bytes) return false;
         if (stat.isDirectory()) {
@@ -185,14 +228,70 @@ export async function withinBudget(dirs: string[], budget: { bytes: number; entr
   }
 }
 
+/** Whether the trees together stay within the workspace budget. Anything unreadable is over it. */
+export function withinBudget(dirs: string[], budget: Budget = WORKSPACE_BUDGET): Promise<boolean> {
+  return walk(dirs, budget, false);
+}
+
+/** Give the owner rwx/rw back on every entry of trees the runner made and is about to write, copy or remove. Links untouched. */
+export function normalise(dirs: string[], budget: Budget = { bytes: Infinity, entries: Infinity, depth: Infinity }): Promise<boolean> {
+  return walk(dirs, budget, true);
+}
+
+/** Owner bits on a folder of the runner's own, when it is still a real folder. Never throws. */
+async function reclaim(dir: string, bits: number): Promise<void> {
+  const stat = await lstat(dir).catch(() => undefined);
+  if (stat?.isDirectory() && (Number(stat.mode) & bits) !== bits) await chmod(dir, (Number(stat.mode) & 0o7777) | bits).catch(() => undefined);
+}
+
+/**
+ * Whether an observation may reach a grade: plain JSON values only (null,
+ * booleans, finite numbers, strings, arrays, plain objects), nested at most
+ * OBSERVATION_DEPTH deep and at most the value limit when serialised. Checked
+ * without recursion, so a hostile depth cannot exhaust the runner's stack.
+ */
+export function validObservation(value: unknown): boolean {
+  const stack: [unknown, number][] = [[value, 0]];
+  let seen = 0;
+  while (stack.length) {
+    const [item, depth] = stack.pop()!;
+    if (++seen > EXERCISE_LIMITS.valueBytes) return false;
+    if (item === null || typeof item === 'boolean' || typeof item === 'string') continue;
+    if (typeof item === 'number') {
+      if (!Number.isFinite(item)) return false;
+      continue;
+    }
+    if (typeof item !== 'object' || depth >= OBSERVATION_DEPTH) return false;
+    if (Array.isArray(item)) {
+      for (const element of item) stack.push([element, depth + 1]);
+      continue;
+    }
+    const proto = Object.getPrototypeOf(item);
+    if (proto !== Object.prototype && proto !== null) return false;
+    for (const key of Object.keys(item)) stack.push([(item as Record<string, unknown>)[key], depth + 1]);
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(value)) <= EXERCISE_LIMITS.valueBytes;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Remove a folder whatever was left in it: unreadable modes are opened first,
  * deep trees go to the system's own remover. Never throws; returns whether it is gone.
  */
 export async function discard(dir: string): Promise<boolean> {
   const gone = async () => !(await lstat(dir).catch(() => undefined));
+  // The folder holding it must let the owner remove an entry.
+  await reclaim(path.dirname(dir), 0o300);
+  await reclaim(dir, 0o700);
   await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
   if (await gone()) return true;
+  await normalise([dir]).catch(() => false);
+  await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+  if (await gone()) return true;
+  // Paths too long to name in one call: the system's tools work relative to each folder. -R never follows links.
   spawnSync('chmod', ['-R', 'u+rwx', dir], { stdio: 'ignore', timeout: 60_000 });
   spawnSync('rm', ['-rf', dir], { stdio: 'ignore', timeout: 60_000 });
   if (await gone()) return true;
@@ -252,12 +351,26 @@ class RunnerFailure extends Error {}
 type Invocation = { result: ExecResult; usage?: DockerUsage };
 
 /**
+ * The outcome boundary, in one place. `infra` only before the participant's
+ * first invocation has started (the runner could not set the trial up, or
+ * could not start that first process or container), or when the Docker client
+ * reports a failure of its own at any time. Anything that goes wrong after the
+ * first invocation started is something the participant or its submission may
+ * have caused, so it is `failed`.
+ */
+function boundary(error: unknown, started: boolean): Verdict {
+  if (!started) return 'infra';
+  if (error instanceof DockerFailure) return 'infra';
+  return 'failed';
+}
+
+/**
  * One trial. The participant runs in a fresh process for every invocation
  * (a question included); its HOME persists across turns and stages and starts
  * cold at each recovery boundary. Grading never loads submitted code in the
  * process that issues the verdict. Without `isolation` every process is a
  * trusted host process; with it each runs in its own container, and nothing
- * ever falls back to the host.
+ * ever falls back to the host. It never rejects, except with the abort reason.
  */
 export async function evaluateTrial(task: Task, repeat: number, root: string, command: string[], signal?: AbortSignal, isolation?: DockerIsolation): Promise<Trial> {
   signal?.throwIfAborted();
@@ -265,6 +378,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
   let help = 0;
   let clarifications = 0;
   let elapsedMs = 0;
+  let started = false;
   const resources: StageResources[] = [];
   const finish = (outcome: Trial['outcome']): Trial => ({
     task: task.id, repeat, outcome, help, clarifications, elapsedMs, ...(isolation ? { resources: { stages: resources } } : {}),
@@ -275,6 +389,13 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
     const dir = await workDir(prefix);
     owned.push(dir);
     return dir;
+  };
+  // A local participant can reach the folders around its workspace: before the runner uses them, the owner gets its access back.
+  const reclaimOwned = async () => {
+    for (const dir of owned) {
+      await reclaim(path.dirname(dir), 0o300);
+      await reclaim(dir, 0o700);
+    }
   };
   try {
     const canonical = await realpath(root);
@@ -306,12 +427,14 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       try {
         return { result: await exec(command, { cwd, env: environment(cwd, home, tmp), signal, input, timeoutMs, maxCapture: RESPONSE_LIMIT + 1, track: true }) };
       } finally {
+        await reclaimOwned();
         await discard(tmp);
       }
     };
 
     for (const [index, issue] of task.stages.entries()) {
       const stage = index + 1;
+      await reclaimOwned();
       if (index > 0 && task.track === 'recovery') {
         // A recovery boundary: the process memory and HOME are gone.
         await discard(home);
@@ -322,7 +445,8 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
           await snapshot(base, cwd);
         }
       }
-      // A changed world arrives before the stage's first invocation, never later.
+      // A changed world arrives before the stage's first invocation, never later, into a tree the owner can write.
+      if (task.injections?.some(injection => injection.stage === stage) && !await normalise([cwd])) return finish('failed');
       for (const injection of task.injections ?? []) {
         if (injection.stage === stage && !(await writeInjection(cwd, injection.file, injection.content))) return finish('failed');
       }
@@ -343,14 +467,19 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
           version: STANDARD, task: task.id, stage, stages: task.stages.length, issue, remainingMs,
           ...(task.topics ? { topics: task.topics } : {}), ...(reply ? { reply } : {}),
         };
+        const first = !started;
         const { result, usage } = await invoke(request, remainingMs);
+        // From here on the participant has run: whatever goes wrong may be its doing.
+        started = true;
         elapsedMs += result.ms;
         // Recorded only: a participant that hit a limit and still answered is judged by what it delivered.
         if (usage) resources.push({ stage, invocation: turn, ...usage });
         signal?.throwIfAborted();
-        if (result.spawnError) return finish('infra');
+        if (result.spawnError) return finish(first ? 'infra' : 'failed');
         if (result.timedOut || elapsedMs > limit) return finish('timeout');
-        if (!(await entry(cwd).catch(() => undefined))?.isDirectory() || !(await withinBudget([cwd, home]))) return finish('failed');
+        await reclaimOwned();
+        // Within the budget, and every entry open to the owner again for the runner's next write, copy or removal.
+        if (!(await entry(cwd).catch(() => undefined))?.isDirectory() || !(await normalise([cwd, home], WORKSPACE_BUDGET))) return finish('failed');
         const response = result.code === 0 ? parseParticipantResponse(result.stdout) : undefined;
         if (!response) return finish('failed');
         if (response.status === 'done') break;
@@ -364,11 +493,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         reply = { question: response.question, answer: answer ?? null };
       }
       // Keep every milestone. A late fix cannot retroactively satisfy an earlier hand-off.
-      try {
-        await snapshot(cwd, path.join(grading, String(stage)));
-      } catch {
-        return finish('failed');
-      }
+      await snapshot(cwd, path.join(grading, String(stage)));
     }
     // No hidden feedback, time signal or judge modifications reach the next stage.
     for (let stage = 1; stage <= task.stages.length; stage++) {
@@ -382,43 +507,45 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       let exercises = 0;
       let exerciseMs = 0;
       let overLimit = false;
-      let runnerFailed = false;
+      // Whether the grade asked for anything of the submission: only then can the submission be why the verdict process died.
+      let requested = false;
+      let fault: unknown;
       let verdict: boolean | undefined;
-      let broken = false;
       let queue = Promise.resolve();
-      const reply = (conversation: Talk, id: unknown, body: { result: unknown } | { error: string }) =>
-        conversation.send(JSON.stringify({ id, ...body }));
+      const reply = (conversation: Talk, id: unknown, body: { result: unknown } | { error: string }) => {
+        let line: string;
+        try {
+          line = JSON.stringify({ id, ...body });
+        } catch (error) {
+          fault ??= error;
+          line = JSON.stringify({ id, error: 'the runner could not complete the request' });
+        }
+        conversation.send(line);
+      };
       const handle = async (message: any, conversation: Talk) => {
         if (message.mihenk === 'verdict') verdict ??= message.pass === true;
-        if (message.mihenk === 'broken') broken = true;
-        if (message.mihenk === 'read') {
-          if (!relativeParts(message.path)) return reply(conversation, message.id, { error: 'read: invalid path' });
-          conversation.pause();
-          try {
-            return reply(conversation, message.id, { result: await readSubmitted(submitted, message.path) });
-          } finally {
-            conversation.resume();
-          }
+        if (message.mihenk !== 'read' && message.mihenk !== 'exercise') return;
+        requested = true;
+        if (message.mihenk === 'read' && !relativeParts(message.path)) return reply(conversation, message.id, { error: 'read: invalid path' });
+        if (message.mihenk === 'exercise' && (exercises >= EXERCISE_LIMITS.perStage || exerciseMs >= EXERCISE_LIMITS.stageMs)) {
+          overLimit = true;
+          return reply(conversation, message.id, { error: 'exercise limit exceeded' });
         }
-        if (message.mihenk === 'exercise') {
-          if (exercises >= EXERCISE_LIMITS.perStage || exerciseMs >= EXERCISE_LIMITS.stageMs) {
-            overLimit = true;
-            return reply(conversation, message.id, { error: 'exercise limit exceeded' });
-          }
+        conversation.pause();
+        try {
+          if (message.mihenk === 'read') return reply(conversation, message.id, { result: await readSubmitted(submitted, message.path) });
           exercises++;
-          conversation.pause();
-          try {
-            const started = Date.now();
-            const result = await exercise(submitted, message, EXERCISE_LIMITS.stageMs - exerciseMs);
-            exerciseMs += Date.now() - started;
-            return reply(conversation, message.id, { result });
-          } catch (error) {
-            if (signal?.aborted) throw error;
-            runnerFailed = true;
-            return reply(conversation, message.id, { error: 'the runner could not run the exercise' });
-          } finally {
-            conversation.resume();
-          }
+          const started = Date.now();
+          const result = await exercise(submitted, message, EXERCISE_LIMITS.stageMs - exerciseMs);
+          exerciseMs += Date.now() - started;
+          return reply(conversation, message.id, { result });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          // Mapped at the boundary once the verdict process has ended; the grade hears only that the request failed.
+          fault ??= error;
+          return reply(conversation, message.id, { error: 'the runner could not complete the request' });
+        } finally {
+          conversation.resume();
         }
       };
       const onLine = (line: string, conversation: Talk) => {
@@ -429,7 +556,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         } catch {
           return;
         }
-        queue = queue.then(() => handle(message, conversation)).catch(() => undefined);
+        queue = queue.then(() => handle(message, conversation)).catch((error) => { fault ??= error; });
       };
       let result: ExecResult;
       let dir: string | undefined;
@@ -450,10 +577,13 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       }
       await queue;
       signal?.throwIfAborted();
-      if (runnerFailed) return 'infra';
+      if (fault !== undefined) throw fault;
       if (overLimit) return 'failed';
       if (verdict !== undefined && !result.timedOut) return verdict ? 'passed' : 'failed';
-      return 'infra';
+      // The verdict process could not start or load the grade, or ended before it saw anything of the submission: the runner's.
+      if (result.spawnError || !requested) return 'infra';
+      // It crashed, was killed or ran out of time after it saw an observation: the submission may have caused it.
+      return 'failed';
     }
 
     async function exercise(submitted: string, request: any, budgetMs: number): Promise<ExerciseResult> {
@@ -472,6 +602,8 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       const copy = await workDir('exercise');
       try {
         await snapshot(submitted, copy).catch(async () => { await discard(copy); await snapshot(submitted, copy); });
+        // The overlay goes into a tree the owner can write, whatever modes the submission left.
+        if (files.length && !await normalise([copy])) return { status: 'error', message: 'files: the copy cannot be written' };
         for (const [file, content] of files) {
           if (!await writeInjection(copy, file, content)) return { status: 'error', message: `files: ${file} is blocked` };
         }
@@ -500,23 +632,31 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         const at = result.stdout.lastIndexOf(marker);
         if (at >= 0) {
           const line = result.stdout.slice(at + marker.length).split('\n')[0]!;
+          let parsed: any;
           try {
-            const parsed = JSON.parse(line);
-            if (parsed?.status === 'ok' && 'value' in parsed) return { status: 'ok', value: parsed.value };
-            if (parsed?.status === 'error' && typeof parsed.message === 'string') return { status: 'error', message: parsed.message };
+            parsed = JSON.parse(line);
           } catch {
-            // fall through: no readable result
+            parsed = undefined;
           }
+          // Everything here came out of submitted code: only a valid observation reaches the grade.
+          if (parsed?.status === 'ok' && Object.keys(parsed).length === 2 && 'value' in parsed) {
+            return validObservation(parsed.value) ? { status: 'ok', value: parsed.value } : { status: 'error', message: 'invalid observation' };
+          }
+          if (parsed?.status === 'error' && Object.keys(parsed).length === 2 && typeof parsed.message === 'string') {
+            return parsed.message.length <= MESSAGE_LIMIT ? { status: 'error', message: parsed.message } : { status: 'error', message: 'invalid observation' };
+          }
+          if (parsed !== undefined) return { status: 'error', message: 'invalid observation' };
         }
         return { status: 'error', message: `the exercise ended without a result (${result.code !== null ? 'exit ' + result.code : 'signal ' + result.signal})` };
       } finally {
         await discard(copy);
       }
     }
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
-    return finish('infra');
+    return finish(boundary(error, started));
   } finally {
+    await reclaimOwned().catch(() => undefined);
     for (const dir of owned.reverse()) await discard(dir);
   }
 }

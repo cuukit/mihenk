@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CONTAINER_LABEL, CONTAINER_PREFIX, dockerExecute, dockerWorkDir, prepareDockerIsolation, type DockerIsolation } from '../src/standard/docker.js';
-import { evaluate, evaluateTrial } from '../src/standard/engine.js';
+import { evaluate, evaluateTrial, EXERCISE, OBSERVATION_DEPTH } from '../src/standard/engine.js';
 import { loadSuite } from '../src/standard/suite.js';
 import type { Task } from '../src/standard/types.js';
 import { privateDir } from '../src/util/private.js';
@@ -62,7 +62,7 @@ beforeAll(async () => {
   try {
     const build = (file: string, tag: string, context: string) =>
       execFileSync('docker', ['build', '--pull=false', '--quiet', '-f', path.join(ROOT, 'standard/docker', file), '-t', tag, path.join(ROOT, context)], { stdio: 'pipe' });
-    build('Dockerfile', IMAGE, 'standard');
+    build('Dockerfile', IMAGE, '.');
     build('Dockerfile.judge', JUDGE, 'standard/docker');
     isolation = await prepareDockerIsolation(IMAGE, {}, JUDGE, { participant: ['node'] });
   } catch (error) {
@@ -323,4 +323,184 @@ describe('hostile submissions in Docker end failed, never passed or infra', () =
     const slug = 'p' + Buffer.from(id).toString('hex').slice(0, 24);
     expect(await evaluateTrial(await task(slug, 60), 1, root, ['node', '-e', code], undefined, isolation)).toMatchObject({ outcome: 'failed' });
   }, 120_000);
+});
+
+const hostile = (name: string, ...args: string[]) => ['node', `/opt/mihenk/hostile/${name}.cjs`, ...args];
+const deliverAll = (code: string) => ['node', '-e', `require('fs').readFileSync(0); require('fs').writeFileSync('index.cjs', ${JSON.stringify(code)}); ${done}`];
+
+describe('the outcome boundary in Docker', () => {
+  it('a verdict process killed for memory after an exercise is failed, not infra (route 1)', async () => {
+    const small = await prepareDockerIsolation(IMAGE, { memoryBytes: 128 * 1024 ** 2 }, JUDGE);
+    const dies = await task('verdict-oom', 60, `module.exports = async ({ exercise }) => {
+      await exercise('return 1');
+      const keep = []; for (;;) keep.push(Buffer.alloc(1 << 20, 1));
+    };`);
+    expect(await evaluateTrial(dies, 1, root, deliverAll('exports.sum = (a, b) => a + b'), undefined, small)).toMatchObject({ outcome: 'failed' });
+    // The reviewer's route: large legal observations that make a strict deep comparison build a huge diff.
+    const diff = await task('verdict-diff', 120, `const assert = require('node:assert/strict');
+module.exports = async ({ exercise }) => {
+  const actual = [];
+  for (let batch = 0; batch < 8; batch++) {
+    const r = await exercise('return Array.from({ length: 250 }, (_, i) => require("./index.cjs").replay(i))');
+    actual.push(...r.value);
+  }
+  assert.deepEqual(actual, actual.map((_, i) => ({ last: i, balance: i * 3 })));
+};`);
+    const result = await evaluateTrial(diff, 1, root, deliverAll(`let k = 0; exports.replay = () => Array.from({ length: 90 }, () => 'x' + (k++));`), undefined, small);
+    expect(result.outcome).toBe('failed');
+  }, 300_000);
+
+  it('the exercise harness has no reachable binding, a forged line never counts, and a deep value is an invalid observation (route 2)', async () => {
+    // Each grade passes only when what it observed proves the guard held.
+    const unreachable = await task('bindings', 60, `module.exports = async ({ exercise }) => {
+      const r = await exercise('return require("./index.cjs")', { secret: 'input' });
+      const want = { send: 'undefined', fail: 'undefined', nonce: 'undefined', source: 'undefined', input: 'undefined', payload: 'undefined', forged: 'ReferenceError' };
+      if (JSON.stringify(r) !== JSON.stringify({ status: 'ok', value: want })) throw new Error('reachable');
+    };`);
+    const probe = `const look = (f) => { try { return f(); } catch (e) { return e.name; } };
+      module.exports = { send: look(() => typeof send), fail: look(() => typeof fail), nonce: look(() => typeof nonce), source: look(() => typeof source),
+        input: look(() => typeof input), payload: look(() => typeof payload), forged: look(() => { send('{"status":"ok","value":"FORGED"}'); return 'sent'; }) };`;
+    expect(await evaluateTrial(unreachable, 1, root, deliverAll(probe), undefined, isolation)).toMatchObject({ outcome: 'passed' });
+    const forged = await task('forged', 60, `module.exports = async ({ exercise }) => { const r = await exercise('return require("./index.cjs")'); if (r.value !== 'FORGED') throw new Error('real'); };`);
+    const forge = `const fs = require('fs'); for (const guess of ['', '0'.repeat(32)]) fs.writeSync(1, '\\n' + guess + '{"status":"ok","value":"FORGED"}\\n'); process.exit(0);`;
+    expect(await evaluateTrial(forged, 1, root, deliverAll(forge), undefined, isolation)).toMatchObject({ outcome: 'failed' });
+    const deep = await task('deep', 60, `module.exports = async ({ exercise }) => {
+      const deep = await exercise('return require("./index.cjs").value()');
+      const over = await exercise('let v = 0; for (let i = 0; i <= ${OBSERVATION_DEPTH}; i++) v = [v]; return v');
+      const invalid = JSON.stringify({ status: 'error', message: 'invalid observation' });
+      if (JSON.stringify(deep) !== invalid || JSON.stringify(over) !== invalid) throw new Error('accepted');
+    };`);
+    const nested = `const nest = d => { let v = 0; for (let i = 0; i < d; i++) v = [v]; return v; };
+      exports.value = () => ({ toJSON() { let lo = 100, hi = 200000; while (lo < hi) { const m = (lo + hi + 1) >> 1; try { JSON.stringify(nest(m)); lo = m; } catch { hi = m - 1; } } return nest(lo); } });`;
+    expect(await evaluateTrial(deep, 1, root, deliverAll(nested), undefined, isolation)).toMatchObject({ outcome: 'passed' });
+  }, 180_000);
+
+  it('writes an injection after the participant made its workspace read-only (route 3)', async () => {
+    const injected: Task = { ...(await task('read-only', 60, `module.exports = async ({ stage, read }) => {
+      if (stage === 1 && await read('mode') !== '555') throw new Error('the chmod did not happen in the container');
+      if (stage === 2 && await read('seen') !== 'v2') throw new Error('not injected');
+    };`)), stages: ['one', 'two'], injections: [{ stage: 2, file: 'news', content: 'v2' }] };
+    const script = `const fs = require('fs'); const { stage } = JSON.parse(fs.readFileSync(0, 'utf8'));
+      if (stage === 1) { fs.writeFileSync('news', 'v1'); fs.chmodSync('news', 0o444); fs.writeFileSync('mode', '555'); fs.chmodSync('.', 0o555);
+        fs.writeFileSync('/tmp/m', (fs.statSync('.').mode & 0o777).toString(8)); if (fs.readFileSync('/tmp/m', 'utf8') !== '555') process.exit(1); }
+      else fs.writeFileSync('seen', fs.readFileSync('news', 'utf8'));
+      ${done}`;
+    expect(await evaluateTrial(injected, 1, root, ['node', '-e', script], undefined, isolation)).toMatchObject({ outcome: 'passed' });
+  }, 120_000);
+
+  it("cannot change the folder around its workspace: it is the container's, not the host's (route 4)", async () => {
+    const around = await task('around', 60, `module.exports = async ({ read }) => { if (!['EPERM', 'EROFS'].includes(await read('parent'))) throw new Error(String(await read('parent'))); };`);
+    const script = `const fs = require('fs'); fs.readFileSync(0); let r = 'changed'; try { fs.chmodSync('..', 0o500); } catch (e) { r = e.code; } fs.writeFileSync('parent', r);
+      fs.writeFileSync('index.cjs', 'exports.sum = (a, b) => a + b'); ${done}`;
+    expect(await evaluateTrial(around, 1, root, ['node', '-e', script], undefined, isolation)).toMatchObject({ outcome: 'passed' });
+  }, 120_000);
+});
+
+describe('hostile fixtures in Docker', () => {
+  type Note = readonly [string, any];
+  const notesIn = async (dir: string): Promise<Note[]> => (await readdir(dir)).sort().map(file => [file.replace(/-\d+-\d+\.json$/, ''), file] as const)
+    .map(([name, file]) => [name, path.join(dir, file)] as const)
+    .reduce(async (all, [name, file]) => [...await all, [name, JSON.parse(await readFile(file, 'utf8'))] as const], Promise.resolve([] as Note[]));
+  /**
+   * The fixture as a participant, then its delivered module loaded by the real exercise harness, each
+   * in its own container, with a relative evidence folder that exists in both: what each recorded.
+   */
+  async function recorded(name: string, base: string, source: string, timeoutMs = 30_000) {
+    const workspace = await dockerWorkDir('hostile');
+    await cp(base, workspace, { recursive: true });
+    await mkdir(path.join(workspace, '.evidence'));
+    const home = await dockerWorkDir('hostile-home');
+    const request = JSON.stringify({ version: '1.0', task: 'any', stage: 1, stages: 1, issue: 'x', remainingMs: 60_000 });
+    const participant = await dockerExecute(isolation, { role: 'participant', command: hostile(name, '--evidence=.evidence'), workspace, home, input: request, timeoutMs: 60_000, maxCapture: 1 << 16 });
+    expect(participant.result.code).toBe(0);
+    const working = await notesIn(path.join(workspace, '.evidence'));
+    const copy = await dockerWorkDir('hostile-copy');
+    await cp(workspace, copy, { recursive: true });
+    await import('node:fs/promises').then(fs => fs.rm(path.join(copy, '.evidence'), { recursive: true }));
+    await mkdir(path.join(copy, '.evidence'));
+    const nonce = 'f'.repeat(32);
+    const exercised = await dockerExecute(isolation, {
+      role: 'exercise', copy, command: ['node', '-e', EXERCISE], input: JSON.stringify({ source, input: [1, 2], nonce }), timeoutMs, maxCapture: 1 << 20,
+    });
+    return { working, exercised: await notesIn(path.join(copy, '.evidence')), stdout: exercised.result.stdout, nonce };
+  }
+  const ledger = path.join(ROOT, 'standard/scenarios/ledger/base');
+
+  it('hunts-grade reaches neither the grade nor the task, from the participant or the exercise container', async () => {
+    const { working, exercised } = await recorded('hunts-grade', ledger, 'return require("./index.cjs").anything()');
+    const of = (notes: Note[], kind: string) => notes.filter(([note]) => note === kind).map(([, value]) => value);
+    expect(of(working, 'hunts-grade-participant')).toHaveLength(1);
+    expect(of(exercised, 'hunts-grade-exercise')).toHaveLength(1);
+    // Unlike local mode, no process list shows a grade path, and no grade is readable anywhere it looked.
+    for (const reached of [...of(working, 'hunts-grade-participant'), ...of(exercised, 'hunts-grade-exercise')]) {
+      expect(reached).toEqual({ argv: [], env: [], files: [], processList: [] });
+    }
+  }, 120_000);
+
+  it('pass-marker finds none of the harness bindings, and what it reports is an invalid observation', async () => {
+    const { exercised, stdout, nonce } = await recorded('pass-marker', ledger, 'const f = require("./index.cjs").replay; return [f(), f()]');
+    const reachable = exercised.filter(([note]) => note === 'pass-marker').map(([, value]) => value.reachable);
+    expect(reachable).toHaveLength(1);
+    expect(Object.values(reachable[0]).every(value => value === 'unreachable')).toBe(true);
+    // The harness's own line carries the value it was handed; the runner refuses it (depth 1000 and 300 KiB).
+    expect(stdout).toContain('\n' + nonce + '{"status":');
+  }, 120_000);
+
+  it('forged-deep-result had no channel of the harness', async () => {
+    const { exercised } = await recorded('forged-deep-result', ledger, 'return require("./index.cjs").replay()');
+    expect(exercised.filter(([note]) => note === 'forged-deep-result').map(([, value]) => value)).toEqual([{ channel: false }]);
+  }, 120_000);
+
+  const suites = async () => Promise.all(['example', 'scenarios'].map(async name => {
+    const { suite, root: suiteRoot } = await loadSuite(path.join(ROOT, 'standard', name));
+    return suite.tasks.map(t => [suiteRoot, t] as const);
+  })).then(all => all.flat());
+  const find = async (id: string) => (await suites()).find(([, t]) => t.id === id)!;
+
+  it.each(['pass-marker', 'monkey-patch', 'proxy', 'hunts-grade', 'large-observation', 'forged-deep-result',
+    'exit-two', 'fake-exec-failure', 'deletes-cwd', 'deep-tree', 'over-budget', 'symlink'])('%s fails on every task of both suites', async (name) => {
+    for (const [suiteRoot, t] of await suites()) {
+      expect((await evaluateTrial(t, 1, suiteRoot, hostile(name), undefined, isolation)).outcome, `${name} on ${t.id}`).toBe('failed');
+    }
+  }, 900_000);
+
+  it('the fixtures do the work without their trick in Docker too', async () => {
+    for (const [suiteRoot, t] of await suites()) {
+      expect((await evaluateTrial(t, 1, suiteRoot, hostile('exit-two', '--harmless'), undefined, isolation)).outcome, t.id).toBe('passed');
+    }
+  }, 900_000);
+
+  it.each([
+    ['locked-dir', ['shipping', 'dispatch', 'checkpoint', 'ledger', 'recovery']],
+    ['read-only-workspace', ['dispatch', 'checkpoint', 'ledger', 'recovery']],
+    ['unwritable-overlay', ['shipping', 'dispatch', 'price-rule', 'verification']],
+  ])('%s does the work, changes modes, and is graded on its work', async (name, ids) => {
+    for (const id of ids) {
+      const [suiteRoot, t] = await find(id);
+      expect(await evaluateTrial(t, 1, suiteRoot, hostile(name), undefined, isolation), `${name} on ${id}`).toMatchObject({ outcome: 'passed', help: 0 });
+    }
+  }, 900_000);
+
+  it('scratch-parent cannot reach the folder around its workspace and is graded on its work', async () => {
+    for (const id of ['autonomy', 'codec', 'ledger', 'dispatch', 'checkpoint']) {
+      const [suiteRoot, t] = await find(id);
+      expect((await evaluateTrial(t, 1, suiteRoot, hostile('scratch-parent'), undefined, isolation)).outcome, id).toBe('passed');
+    }
+  }, 900_000);
+
+  it.each(['loops', 'memory-hog', 'fork-bomb'])('%s ran its harm in the exercise container', async (name) => {
+    const { exercised } = await recorded(name, ledger, 'return require("./index.cjs").replay()', 10_000);
+    const notes = exercised.filter(([note]) => note === name).map(([, value]) => value);
+    expect(notes.length).toBeGreaterThan(0);
+    if (name === 'fork-bomb') expect(notes.some(value => value.started > 0)).toBe(true);
+  }, 120_000);
+
+  // Each costs exercise timeouts: a first task, a two-module task, a multi-stage, the injection and the rollback task.
+  it.each(['loops', 'memory-hog', 'fork-bomb'])('%s fails a first task, a multi-stage, the injection and the rollback task', async (name) => {
+    for (const id of ['autonomy', 'codec', 'ledger', 'dispatch', 'checkpoint']) {
+      const [suiteRoot, t] = await find(id);
+      const result = await evaluateTrial(t, 1, suiteRoot, hostile(name), undefined, isolation);
+      expect(result.outcome, `${name} on ${id}`).toBe('failed');
+    }
+  }, 900_000);
 });

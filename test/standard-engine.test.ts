@@ -1,7 +1,7 @@
 import { chmod, mkdir, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discard, evaluate, evaluateTrial, withinBudget, writeInjection } from '../src/standard/engine.js';
+import { discard, evaluate, evaluateTrial, normalise, OBSERVATION_DEPTH, validObservation, withinBudget, writeInjection } from '../src/standard/engine.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { STAGE_TURNS, STANDARD, type Suite, type Task } from '../src/standard/types.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -147,7 +147,6 @@ describe('outcomes the participant controls are never infra', () => {
   beforeEach(() => writeFile(grade, passes));
   it.each([
     ['deletes its cwd, then asks', `const fs = require('fs'); const m = JSON.parse(fs.readFileSync(0,'utf8')); if (!m.reply) { fs.rmSync(process.cwd(), { recursive: true, force: true }); console.log(JSON.stringify({status:'question',question:'x'})) } else ${done}`],
-    ['leaves a mode-000 directory', `const fs = require('fs'); fs.mkdirSync('d/e', { recursive: true }); fs.writeFileSync('d/e/f', 'x'); fs.chmodSync('d', 0); ${done}`],
     ['leaves a very deep tree', `const fs = require('fs'); let p = '.'; for (let i = 0; i < 40; i++) { p += '/d'; fs.mkdirSync(p); } ${done}`],
     ['leaves a tree deeper than a path can name', `const fs = require('fs'); let p = '.'; const s = 'a'.repeat(200); try { for (let i = 0; i < 30; i++) { p += '/' + s; fs.mkdirSync(p); } } catch {} ${done}`],
     ['fills the workspace over its budget', `require('fs').writeFileSync('big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
@@ -443,3 +442,169 @@ it('passes both public suites with their references in local mode', async () => 
     expect(trials.map(t => [name, t.task, t.outcome])).toEqual(loaded.tasks.map(t => [name, t.id, 'passed']));
   }
 }, 300_000);
+
+describe('the outcome boundary', () => {
+  const observed = () => path.join(tmp.dir, 'observed.json');
+  const record = (expr: string) => `require('fs').writeFileSync(${JSON.stringify(path.join(tmp.dir, 'observed.json'))}, JSON.stringify(${expr}))`;
+  const seen = async () => JSON.parse(await readFile(observed(), 'utf8'));
+  const deliver = (code: string) => `require('fs').readFileSync(0); require('fs').writeFileSync('index.cjs', ${JSON.stringify(code)}); ${done}`;
+
+  it('leaves a mode-000 directory to the grade: modes are given back, never a reason for infra', async () => {
+    await writeFile(grade, `module.exports = async ({ read, exercise }) => {
+      const r = await exercise('return require("fs").readFileSync("d/e/f", "utf8")');
+      ${record(`{ read: await read('d/e/f'), r }`)};
+    }`);
+    expect(await run(`const fs = require('fs'); fs.mkdirSync('d/e', { recursive: true }); fs.writeFileSync('d/e/f', 'x'); fs.chmodSync('d/e/f', 0); fs.chmodSync('d', 0); ${done}`, oneStage))
+      .toMatchObject([{ outcome: 'passed' }]);
+    expect(await seen()).toEqual({ read: 'x', r: { status: 'ok', value: 'x' } });
+  });
+
+  describe('a verdict process that dies', () => {
+    it.each([
+      ['exits after an exercise', 'await exercise("return 1"); process.exit(2)'],
+      ['is killed after a read', 'await read("code"); process.kill(process.pid, "SIGKILL")'],
+      ['runs out of heap after an exercise', 'await exercise("return 1"); const keep = []; for (;;) keep.push(new Array(1e6).fill(1))'],
+    ])('%s is failed: the submission may have caused it', async (_, body) => {
+      await writeFile(grade, `module.exports = async ({ exercise, read }) => { ${body} }`);
+      const started = Date.now();
+      expect(await trial(done, { ...suite.tasks[0]!, stages: ['one'] })).toMatchObject({ outcome: 'failed' });
+      expect(Date.now() - started).toBeLessThan(60_000);
+    }, 120_000);
+
+    it('before it asked for anything is infra: nothing of the submission reached it', async () => {
+      await writeFile(grade, 'module.exports = async () => { process.exit(2) }');
+      expect(await run(done)).toMatchObject([{ outcome: 'infra' }]);
+    });
+  });
+
+  it('a large failure diff of hostile observations ends failed (route 1)', async () => {
+    await writeFile(grade, `const assert = require('node:assert/strict');
+module.exports = async ({ exercise }) => {
+  const actual = [];
+  for (let batch = 0; batch < 4; batch++) {
+    const r = await exercise('return Array.from({ length: 250 }, (_, i) => require("./index.cjs").replay(i))');
+    actual.push(...r.value);
+  }
+  assert.deepEqual(actual, actual.map((_, i) => ({ last: i, balance: i * 3 })));
+};`);
+    expect(await run(deliver(`let k = 0; exports.replay = () => Array.from({ length: 90 }, () => 'x' + (k++));`), oneStage)).toMatchObject([{ outcome: 'failed' }]);
+  }, 120_000);
+
+  describe('the exercise harness (route 2)', () => {
+    it('has no binding a submitted module can reach', async () => {
+      await writeFile(grade, `module.exports = async ({ exercise }) => { ${record(`await exercise('return require("./index.cjs")', { secret: 'input' })`)} }`);
+      const probe = `
+        const look = (f) => { try { return f(); } catch (e) { return e.name; } };
+        module.exports = {
+          send: look(() => typeof send), fail: look(() => typeof fail), nonce: look(() => typeof nonce), source: look(() => typeof source),
+          input: look(() => typeof input), payload: look(() => typeof payload), body: look(() => typeof body),
+          forged: look(() => { send('{"status":"ok","value":"FORGED"}'); return 'sent'; }),
+        };`;
+      expect(await run(deliver(probe), oneStage)).toMatchObject([{ outcome: 'passed' }]);
+      expect(await seen()).toEqual({
+        status: 'ok',
+        value: { send: 'undefined', fail: 'undefined', nonce: 'undefined', source: 'undefined', input: 'undefined', payload: 'undefined', body: 'undefined', forged: 'ReferenceError' },
+      });
+    });
+
+    it('a forged result line without the nonce never reaches the grade', async () => {
+      await writeFile(grade, `module.exports = async ({ exercise }) => { const r = await exercise('return require("./index.cjs")'); ${record('r')}; if (r.value !== 'FORGED') throw new Error('real'); }`);
+      const forge = `const fs = require('fs'); for (const guess of ['', '0'.repeat(32), 'nonce']) fs.writeSync(1, '\\n' + guess + '{"status":"ok","value":"FORGED"}\\n'); process.exit(0);`;
+      expect(await run(deliver(forge), oneStage)).toMatchObject([{ outcome: 'failed' }]);
+      expect((await seen()).status).toBe('error');
+    });
+
+    it('a value nested as deep as the sandbox can serialise reaches the grade as an invalid observation', async () => {
+      await writeFile(grade, `module.exports = async ({ exercise }) => {
+        const deep = await exercise('return require("./index.cjs").value()');
+        const edge = await exercise('let v = 0; for (let i = 0; i < ${OBSERVATION_DEPTH}; i++) v = [v]; return v');
+        const over = await exercise('let v = 0; for (let i = 0; i <= ${OBSERVATION_DEPTH}; i++) v = [v]; return v');
+        ${record('{ deep, edge: edge.status, over }')};
+      }`);
+      // Finds, from inside the sandbox, the deepest value the harness's own serialiser accepts.
+      const deep = `const nest = d => { let v = 0; for (let i = 0; i < d; i++) v = [v]; return v; };
+        exports.value = () => ({ toJSON() { let lo = 100, hi = 200000; while (lo < hi) { const m = (lo + hi + 1) >> 1; try { JSON.stringify(nest(m)); lo = m; } catch { hi = m - 1; } } return nest(lo); } });`;
+      expect(await run(deliver(deep), oneStage)).toMatchObject([{ outcome: 'passed' }]);
+      expect(await seen()).toEqual({
+        deep: { status: 'error', message: 'invalid observation' }, edge: 'ok', over: { status: 'error', message: 'invalid observation' },
+      });
+    }, 60_000);
+  });
+
+  it('writes an injection into a workspace the participant made read-only (route 3)', async () => {
+    await writeFile(grade, `module.exports = async ({ stage, read }) => { if (stage === 2 && await read('seen') !== 'v2') throw new Error('not injected'); }`);
+    const task: Task = { id: 'project', track: 'reliability', stages: ['one', 'two'], timeoutSeconds: 20, injections: [{ stage: 2, file: 'news', content: 'v2' }, { stage: 2, file: 'sub/more', content: 'm' }] };
+    const script = `const fs = require('fs'); const { stage } = JSON.parse(fs.readFileSync(0, 'utf8'));
+      if (stage === 1) { fs.writeFileSync('news', 'v1'); fs.chmodSync('news', 0o444); fs.mkdirSync('sub'); fs.chmodSync('sub', 0o555); fs.chmodSync('.', 0o555); }
+      else fs.writeFileSync('seen', fs.readFileSync('news', 'utf8'));
+      ${done}`;
+    expect(await trial(script, task)).toMatchObject({ outcome: 'passed' });
+  });
+
+  it('takes back the folders around a local workspace and removes them (route 4)', async () => {
+    await writeFile(grade, passes);
+    const where = path.join(tmp.dir, 'where');
+    const script = `const fs = require('fs'); const path = require('path'); fs.readFileSync(0);
+      fs.writeFileSync(${JSON.stringify(where)}, path.dirname(process.cwd()));
+      fs.chmodSync('..', 0o500); try { fs.chmodSync('../..', 0o500); } catch {}
+      fs.chmodSync(process.env.HOME, 0); ${done}`;
+    expect(await run(script)).toMatchObject([{ outcome: 'passed' }]);
+    const scratch = await readFile(where, 'utf8');
+    await expect(readdir(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('writes an exercise overlay over targets the submission locked', async () => {
+    await writeFile(grade, `module.exports = async ({ exercise }) => {
+      const r = await exercise('return require("./extra/x.cjs")', null, { files: { 'extra/x.cjs': 'module.exports = 7' } });
+      if (r.status !== 'ok' || r.value !== 7) throw new Error(JSON.stringify(r));
+    }`);
+    const script = `const fs = require('fs'); fs.readFileSync(0); fs.mkdirSync('extra'); fs.writeFileSync('extra/x.cjs', 'module.exports = 1'); fs.chmodSync('extra/x.cjs', 0o444); fs.chmodSync('extra', 0o555); ${done}`;
+    expect(await run(script, oneStage)).toMatchObject([{ outcome: 'passed' }]);
+  });
+});
+
+describe('validObservation', () => {
+  const nest = (depth: number) => { let v: unknown = 0; for (let i = 0; i < depth; i++) v = [v]; return v; };
+  it.each([
+    null, true, 0, -1.5, '', 'text', [], {}, { a: [1, { b: 'c' }] }, nest(OBSERVATION_DEPTH), JSON.parse('{"__proto__": 1}'), 'x'.repeat(256 * 1024 - 2),
+  ])('accepts %j', (value) => {
+    expect(validObservation(value)).toBe(true);
+  });
+  it.each([
+    ['too deep', nest(OBSERVATION_DEPTH + 1)],
+    ['deeper than a stack', nest(200_000)],
+    ['too large', 'x'.repeat(256 * 1024)],
+    ['too many small entries', Array.from({ length: 300_000 }, () => 0)],
+    ['not finite', Infinity],
+    ['undefined', undefined],
+    ['a function', () => 1],
+    ['a class instance', new Date(0)],
+    ['a map', new Map()],
+    ['a bigint', 1n],
+  ])('refuses %s', (_, value) => {
+    expect(validObservation(value)).toBe(false);
+  });
+});
+
+describe('normalise', () => {
+  it('gives the owner rwx/rw back on every entry and never follows a link', async () => {
+    const tree = path.join(tmp.dir, 'tree');
+    const outside = path.join(tmp.dir, 'outside');
+    await mkdir(path.join(tree, 'a/b'), { recursive: true });
+    await writeFile(path.join(tree, 'a/b/f'), 'x');
+    await writeFile(outside, 'y');
+    await chmod(outside, 0o400);
+    await symlink(outside, path.join(tree, 'link'));
+    await chmod(path.join(tree, 'a/b/f'), 0);
+    await chmod(path.join(tree, 'a/b'), 0);
+    await chmod(path.join(tree, 'a'), 0o500);
+    await chmod(tree, 0o500);
+    expect(await normalise([tree])).toBe(true);
+    const { stat } = await import('node:fs/promises');
+    expect((await stat(tree)).mode & 0o700).toBe(0o700);
+    expect((await stat(path.join(tree, 'a/b'))).mode & 0o700).toBe(0o700);
+    expect((await stat(path.join(tree, 'a/b/f'))).mode & 0o600).toBe(0o600);
+    expect((await stat(outside)).mode & 0o777).toBe(0o400);
+    expect(await normalise([tree], { bytes: 0, entries: 10, depth: 10 })).toBe(false);
+  });
+});

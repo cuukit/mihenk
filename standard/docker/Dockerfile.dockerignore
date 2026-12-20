@@ -1,3 +1,4 @@
 *
-!example/reference.cjs
-!scenarios/reference.cjs
+!standard/example/reference.cjs
+!standard/scenarios/reference.cjs
+!test/fixtures/standard/hostile/*.cjs
