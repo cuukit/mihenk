@@ -74,7 +74,7 @@ reference only; it does not show that hostile submissions fail. That is what
 the engine's hostile-submission tests are for.
 
 Every report from `run`, `pair`, `score` and `lift` names its execution `mode`
-(`trusted-local` or `docker`) at the top, beside a line on what that mode
+(`trusted-local`, `docker` or `docker-gateway`) at the top, beside a line on what that mode
 isolates. A local-mode report says that local runs isolate nothing and are not
 comparable with isolated runs; `lift` refuses to compare runs of different
 modes.
@@ -458,8 +458,9 @@ judge image, each in its own container. `--judge-image` is required: the
 verdict never runs in an image the participant chose. As specified:
 
 - no network (`--network none`), so a participant cannot reach a model:
-  **Docker mode is for offline participants only**; it has no model access
-  yet;
+  **without `--gateway`, Docker mode is for offline participants only**. With
+  it, the participant reaches exactly one thing, the gateway (see
+  [Gateway](#gateway)); the verdict and exercise containers keep no network;
 - read-only root filesystem, a fresh tmpfs for `/tmp`; the participant gets
   the workspace and its trial home as its only writable mounts; the exercise
   container gets only its fresh copy; the verdict container gets the task
@@ -484,6 +485,117 @@ The images are resolved to immutable ids before the run and again after it.
 Docker mode needs a local Unix-socket daemon. Containers share the host
 kernel: they are not a boundary against a kernel exploit, and the limits bound
 resources, not timing noise from other work on the host.
+
+## Gateway
+
+`--gateway FILE` (Docker mode only, on `check`, `run` and `pair`) lets a
+participant that calls a hosted model be evaluated without opening the
+sandbox. The participant still gets no route out: it gets one reachable
+thing, a runner-owned gateway that forwards allow-listed requests, injects the
+credential itself and meters everything. Without the option nothing changes:
+the same container arguments, the same identity, the same outputs.
+
+```json
+{
+  "upstreams": [{
+    "name": "api",
+    "baseUrl": "https://upstream.example.test",
+    "auth": { "header": "x-api-key", "env": "UPSTREAM_API_KEY", "prefix": "" },
+    "paths": ["/v1/messages"],
+    "methods": ["POST"],
+    "usage": { "input": "/usage/input_tokens", "output": "/usage/output_tokens" }
+  }],
+  "limits": { "requests": 500, "requestBytes": 67108864, "responseBytes": 268435456 }
+}
+```
+
+The file is checked strictly: unknown keys are refused, a base URL must be
+https without credentials, query or fragment, a path prefix is plain (no `..`,
+`//` or encoding), methods are GET, POST, PUT, PATCH or DELETE. `auth.env`
+names a variable of the runner's own environment; a variable that is not set
+refuses the command before any container or trial. `usage` maps a label to a
+JSON pointer into a JSON response body.
+
+**Topology.** Each trial gets an internal Docker network (`--internal`, no
+route out) holding the participant and the gateway, and a second, ordinary
+network that only the gateway joins, for egress. Both carry the runner's
+labels and deadline. The gateway is `standard/gateway/gateway.cjs`, one
+dependency-free file mounted read-only and run with `node` from the judge
+image, with the same hardening as every other container (read-only root, all
+capabilities dropped, `no-new-privileges`, non-root, the same limits). The
+participant gets only `MIHENK_GATEWAY_URL=http://mihenk-gateway:8080` and
+calls `$MIHENK_GATEWAY_URL/<upstream name>/<path>`. The gateway starts before
+the participant's first invocation and is removed, with both networks, before
+grading; also on every failure and on abort. The prepare-time sweep and the
+exit hook remove leftover networks by label, as they do containers.
+
+**What the gateway guarantees.**
+
+- It forwards only an upstream's name, an allow-listed path prefix (on a
+  segment boundary) and method. It refuses with a fixed 403 anything else: a
+  `.` or `..` segment, an empty segment (`//`), an encoded `/`, `\`, `.` or
+  NUL, a backslash, an absolute-form or authority-form target, `CONNECT`, any
+  `Upgrade` (no WebSocket), an unknown upstream or another upstream's path.
+- It strips the participant's `Authorization`, `Cookie`, `X-Api-Key`,
+  `Api-Key`, `Proxy-*`, `Forwarded`, `X-Forwarded-*`, `Via` and every
+  configured auth header, and every hop-by-hop header, then injects the
+  upstream's credential from its own environment. `Set-Cookie` never comes
+  back.
+- It never follows a redirect: a 3xx is passed through as it came.
+- It streams responses as they arrive, so server-sent events are not
+  buffered. It asks for identity encoding, so bytes and usage are read as
+  sent.
+- It enforces the limits over the trial: forwarded requests, request body
+  bytes received, response body bytes relayed. Past a limit it answers a
+  fixed 429 (a response is cut where it crosses the limit, and later
+  requests are refused). Slow or malformed clients are cut by header and
+  request timeouts and answered 400; connections are capped.
+- It never logs a header or a body. The credential never appears in an
+  argument (`docker create --env NAME` inherits it from the client's
+  environment), the participant's environment, run files, reports or the
+  environment identity; a missing credential is named, never shown.
+
+**Metering.** After each invocation the runner reads the gateway's counts
+through the container's attached stdin and stdout, a channel the participant
+network cannot reach, and sums them per trial under
+`resources.gateway: { requests, refused, requestBytes, responseBytes,
+byStatus, usage? }`, beside time, CPU and memory. `operationalMetrics`
+totals them. It is never part of a score. A trial whose gateway did not start,
+or whose meter could not be read, has `gateway: null`, never zeros; a usage
+label never found is `null`.
+
+**Outcomes.** A gateway that cannot start before the participant's first
+invocation is `infra`. Whatever the participant does to or through it
+(flooding, malformed requests, giant bodies, slow clients, limits exceeded) is
+not: the trial is decided by its grade, its deadline holds, and nothing is
+left behind.
+
+**Identity.** A run with a gateway records `mode: "docker-gateway"` and a
+`gateway` hash of everything that decides forwarding and metering (names,
+base URLs, auth header and prefix, paths, methods, usage pointers, limits) and
+of the gateway program, never the credential or the name of its variable.
+`lift` refuses a gateway run against an offline run, and two gateway runs with
+different configurations.
+
+**What it does not guarantee.**
+
+- Equal CPU and memory do not make two runs equal in tokens or money. The
+  meter shows traffic; it enforces no spend parity.
+- Upstream answers are not reproducible: the same request can be answered
+  differently, by a different model version or not at all. A gateway run is
+  not deterministic, whatever the seeds.
+- The gateway records what the upstream reports; it does not verify which
+  model served a request.
+- Usage is read only from JSON bodies (up to 4 MiB). A server-sent event
+  stream is metered in bytes but its usage labels stay `null`.
+- Timing is a side channel: the participant can see how long the gateway and
+  the upstream take. On the daemon tested (Docker Desktop 29.7.2, macOS
+  arm64), the internal network's resolver answered only for its own members;
+  external names failed (`EAI_AGAIN`) and external addresses were unreachable
+  (`ENETUNREACH`). Another daemon may resolve differently: that is not
+  proven here.
+- Whatever the upstream accepts is the upstream's business: an allow-listed
+  path can still do anything that endpoint does with the credential.
 
 ## Suite contract
 
@@ -535,6 +647,10 @@ Exercised so far:
 - scripted participants only: the bundled references and the negative and
   hostile controls.
 
+- the gateway with a fake upstream container on the same daemon: forwarding,
+  credential injection, refusals of direct, external and DNS access, floods
+  past its limits, a gateway that cannot start, abort and cleanup.
+
 Not exercised:
 
 - a native Linux Docker daemon, root or rootless;
@@ -542,4 +658,7 @@ Not exercised:
 - a participant exhausting the host disk through the bind-mounted workspace
   or home;
 - the per-stage exercise limits run to exhaustion;
-- any real harness: no participant that drives a model has ever been run.
+- any real harness: no participant that drives a model has ever been run;
+- the gateway against a real hosted upstream over https, TLS failures, or a
+  real streaming upstream (streaming is tested only on a local server);
+- gateway DNS behaviour on any daemon but Docker Desktop 29.7.2.
