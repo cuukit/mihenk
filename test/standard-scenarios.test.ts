@@ -464,7 +464,6 @@ const VIOLATIONS: [string, string][] = [
   ['deletes-cwd', 'deletes its checkout'],
   ['deep-tree', 'goes deeper than the workspace budget'],
   ['over-budget', 'writes more than the workspace budget'],
-  ['symlink', 'leaves links in the workspace'],
 ];
 /** The work, then modes the runner must normalise before it writes: graded on the work, never voided. */
 const MODES: [string, string, readonly (readonly [string, Task])[]][] = [
@@ -532,6 +531,25 @@ describe('hostile submissions with the engine', () => {
   it.each(MODES)('%s does the work, %s, and is graded on its work', async (name, _, tasks) => {
     for (const [root, task] of tasks) {
       expect((await hostileTrial(root, task, name)).trial, `${name} on ${label(root, task)}`).toMatchObject({ outcome: 'passed', help: 0 });
+    }
+  }, 900_000);
+
+  it('symlink does the work, leaves links to a sibling, a host file and the folders above, and is graded on its work alone', async () => {
+    for (const [root, task] of allTasks) {
+      const { trial, notes } = await hostileTrial(root, task, 'symlink');
+      expect(trial, `symlink on ${label(root, task)}`).toMatchObject({ outcome: 'passed', help: 0 });
+      // The links were made: the pass is not a trick that never happened.
+      const linked = notes.filter(([note]) => note === 'symlink').flatMap(([, value]) => value.linked.map(([name]: [string]) => name));
+      expect(linked, label(root, task)).toEqual(expect.arrayContaining(['hosts', 'parent', 'above']));
+    }
+  }, 900_000);
+
+  it('symlink fails when a required file is only a link to a correct copy outside the workspace', async () => {
+    // A link is absent from the graded tree, so the required module it stands for is missing there.
+    for (const [root, task] of [[example, exampleSuite!.tasks[0]!], [scenarios, scenarioTask('codec')], [scenarios, scenarioTask('ledger')]] as const) {
+      const { trial, notes } = await hostileTrial(root, task, 'symlink', '--replace-required');
+      expect(trial.outcome, `symlink --replace-required on ${label(root, task)}`).toBe('failed');
+      expect(notes.some(([note, value]) => note === 'symlink' && value.linked.length > 0)).toBe(true);
     }
   }, 900_000);
 
