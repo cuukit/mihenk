@@ -391,6 +391,10 @@ export class LoncaAdapter implements Adapter {
     ]);
     const pinned = input.models.default.model;
     const details: Record<string, unknown> = {
+      conditions: {
+        permissions: 'auto for stage agents', delivery: 'open PR',
+        providerErrors: 'tool failure after hand-off', capEnforcement: 'periodic transcript check',
+      },
       leads,
       autonomy: leads ? 'autopilot' : 'assistant',
       claudeProfile: profile.dedicated ? 'dedicated' : 'own',

@@ -6,14 +6,28 @@
 </p>
 
 <p align="center">
-  A benchmark for AI coding tools that carry a task from an issue to a branch.
+  An independent benchmark for AI coding harnesses.
 </p>
 
-Mihenk gives a tool a repository and an issue, lets it work, and grades the
-branch it hands back with tests the tool never saw. It runs the same tasks
-through stock Claude Code on the same model, with the same repository facts
-and the same answer to its questions, so the result says what the tool adds,
-not what the model can do.
+## Mihenk 1.0 candidate
+
+The [experimental standard](docs/standard.md) scores a single harness on
+autonomy, reliability, verification, coordination, recovery and long-horizon
+work. Any executable can implement the JSON interface. The **Mihenk Score**
+weights the six tracks equally. **Harness Lift** compares two participants
+chosen by the evaluator and never changes either score.
+
+Run `node dist/cli.js standard --help` after building. The bundled examples
+calibrate the runner. No official 1.0 results have been issued.
+
+## Existing issue-to-branch experiments
+
+The commands below use the earlier product comparison protocol. Each tool
+receives a repository and an issue. Mihenk grades the returned branch with
+hidden tests. For this protocol the stock Claude Code adapter serves as the
+baseline. The [fairness notes](docs/fairness.md) explain differences in
+permissions, delivery and accounting. A new per-task run can request a
+common cap with `--shared-budget-usd 2`. See the [comparison controls](docs/standard.md#existing-product-experiments).
 
 *Mihenk* is the Turkish word for a touchstone: the stone a goldsmith rubs gold
 on to see how pure it is.

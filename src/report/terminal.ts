@@ -1,3 +1,4 @@
+import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from './tradeoffs.js';
 import { cappedLabel } from '../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
@@ -247,13 +248,16 @@ export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
   }
   if (fig.lift.length) {
     L.push('');
-    L.push(p.bold('lift'));
+    L.push(p.bold('lift'), p('quiet', PRODUCT_SCOPE));
     for (const l of fig.lift) {
       const [first, ...more] = pairedLine(p, l.paired);
       const budget = l.budget === 'capped' ? `${p('solved', `[${cappedLabel(l.cappedAt ?? '?')}]`)} ` : l.budget === 'not capped' ? `${p('warning', '[NOT capped at another arm\'s median cost]')} ` : '';
       L.push(`  ${l.arm} − ${l.baseline}  ${budget}${first}`);
       if (l.label) L.push(`    ${p('quiet', `${l.label}; never a public figure`)}`);
       for (const m of more) L.push(`    ${m}`);
+      L.push(`    A = ${l.baseline} · B = ${l.arm} · difference B − A`, `    ${comparisonNote(l)}`);
+      for (const [name, a, b, diff] of comparisonRows(l)) L.push(`    ${name}  ${a} → ${b}  (${diff})`);
+      for (const note of l.conditions.warnings) L.push(p('warning', `    ! ${note}`));
     }
   }
   if (fig.questions.length || fig.heldOutQuestions) {

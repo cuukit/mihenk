@@ -17,7 +17,8 @@
     "prompts",
     "models",
     "docs",
-    "assets"
+    "assets",
+    "standard"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
