@@ -1,7 +1,7 @@
-import { mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { evaluate, evaluateTrial, writeInjection } from '../src/standard/engine.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { discard, evaluate, evaluateTrial, withinBudget, writeInjection } from '../src/standard/engine.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { STAGE_TURNS, STANDARD, type Suite, type Task } from '../src/standard/types.js';
 import { ROOT, tempDir } from './helpers/env.js';
@@ -11,11 +11,20 @@ let grade: string;
 let base: string;
 const suite: Suite = {
   version: STANDARD, name: 'sample', repeats: 1,
-  tasks: [{ id: 'project', track: 'recovery', stages: ['begin', 'adjust'], timeoutSeconds: 10 }],
+  tasks: [{ id: 'project', track: 'reliability', stages: ['begin', 'adjust'], timeoutSeconds: 20 }],
 };
+const oneStage: Suite = { ...suite, tasks: [{ ...suite.tasks[0]!, stages: ['one'] }] };
 const run = (script: string, config = suite, signal?: AbortSignal) =>
   evaluate(config, tmp.dir, [process.execPath, '-e', script], signal);
 const trial = (script: string, task: Task) => evaluateTrial(task, 1, tmp.dir, [process.execPath, '-e', script]);
+const done = 'console.log(JSON.stringify({status:"done"}))';
+const legacy = 'console.log(JSON.stringify({help:0}))';
+const passes = 'module.exports = async () => {}';
+// The grade sees the submission only as strings and observations; this one reads the file `code`.
+const codeIs = (expected: string) => `module.exports = async ({ stage, read }) => {
+  const expected = ${expected};
+  if (await read('code') !== expected) throw new Error('wrong code');
+}`;
 
 beforeEach(async () => {
   tmp = await tempDir('standard');
@@ -23,15 +32,18 @@ beforeEach(async () => {
   grade = path.join(tmp.dir, 'project/grade.cjs');
   await mkdir(base, { recursive: true });
   await writeFile(path.join(base, 'code'), 'base');
-  await writeFile(grade, 'process.exit(1)');
+  await writeFile(grade, 'module.exports = async () => { throw new Error("no") }');
 });
-afterEach(() => tmp.cleanup());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  return tmp.cleanup();
+});
 
-it('starts each repeat clean, stages preserve edits in a new process and grading sees a separate tree', async () => {
-  await writeFile(grade, `
-    const fs = require('fs');
-    if (fs.readFileSync('code', 'utf8') !== (process.argv[2] === '1' ? 'begin' : 'adjust') || process.cwd() === fs.readFileSync('cwd', 'utf8')) process.exit(1);
-  `);
+it('starts each repeat clean, stages preserve edits in a new process, HOME persists and /tmp does not', async () => {
+  // A credential in the runner's environment never reaches the participant.
+  vi.stubEnv('MIHENK_KEY', 'secret');
+  vi.stubEnv('SERVICE_API_KEY', 'secret');
+  await writeFile(grade, codeIs(`stage === 1 ? 'begin' : 'adjust'`));
   const trials = await run(`
     const fs = require('fs');
     const assert = require('assert/strict');
@@ -39,57 +51,73 @@ it('starts each repeat clean, stages preserve edits in a new process and grading
     assert.equal(msg.version, '1.0');
     assert.equal(msg.task, 'project');
     assert.equal(msg.stages, 2);
-    assert(!('reply' in msg));
+    assert(!('reply' in msg) && !('topics' in msg));
     assert(!fs.existsSync('grade.cjs') && !fs.existsSync('../grade.cjs'));
-    assert(!process.env.MIHENK_KEY && !process.env.ANTHROPIC_API_KEY);
+    assert(!process.env.MIHENK_KEY && !process.env.SERVICE_API_KEY);
+    assert(!process.env.HOME.startsWith(process.cwd()) && !process.env.TMPDIR.startsWith(process.cwd()));
+    assert(!fs.existsSync(process.env.TMPDIR + '/left'));
+    fs.writeFileSync(process.env.TMPDIR + '/left', '1');
     if (msg.stage === 1) {
       assert.equal(fs.readFileSync('code','utf8'), 'base');
-      assert.equal(msg.remainingMs, 10000);
-      fs.writeFileSync('pid', String(process.pid));
-      fs.writeFileSync('cwd', process.cwd());
+      assert.equal(msg.remainingMs, 20000);
+      assert(!fs.existsSync(process.env.HOME + '/memory'));
+      fs.writeFileSync(process.env.HOME + '/memory', String(process.pid));
     } else {
       assert.equal(fs.readFileSync('code','utf8'), 'begin');
-      assert.notEqual(fs.readFileSync('pid','utf8'), String(process.pid));
-      assert.equal(fs.readFileSync('cwd','utf8'), process.cwd());
-      assert(msg.remainingMs < 10000);
+      assert.notEqual(fs.readFileSync(process.env.HOME + '/memory','utf8'), String(process.pid));
+      assert(msg.remainingMs < 20000);
     }
     fs.writeFileSync('code', msg.issue);
-    console.log(JSON.stringify({status: 'done'}));
+    ${done}
   `, { ...suite, repeats: 2 });
   expect(trials).toMatchObject([1, 2].map(repeat => ({ task: 'project', outcome: 'passed', help: 0, clarifications: 0, repeat })));
   expect(trials.every(t => t.resources === undefined)).toBe(true);
   expect(await readFile(path.join(base, 'code'), 'utf8')).toBe('base');
 });
 
-const ok = 'console.log(JSON.stringify({help:0}))';
 it.each([
   'process.exit(2)', 'console.log("{}")', 'console.log("garbage")', 'console.log(JSON.stringify({help:-1}))',
-  'console.log(JSON.stringify({help:0.1}))', 'console.log(" ".repeat(20000));' + ok,
+  'console.log(JSON.stringify({help:0.1}))', 'console.log(" ".repeat(20000));' + legacy,
   // Self-reported help no longer exists: a positive count is a protocol violation.
   'console.log(JSON.stringify({help:1}))', 'console.log(JSON.stringify({help:3}))',
   'console.log(JSON.stringify({status:"done",help:0}))', 'console.log(JSON.stringify({status:"question"}))',
   'console.log(JSON.stringify({status:"question",question:"Bad Key"}))', 'console.log(JSON.stringify({status:"question",question:"x".repeat(200)}))',
   'console.log(JSON.stringify({status:"done"}) + JSON.stringify({status:"done"}))', 'console.log(JSON.stringify([{status:"done"}]))',
-  'console.log(JSON.stringify({status:"done"})); process.exit(3)',
-  'if (!require("fs").existsSync("link")) require("fs").symlinkSync("code","link");' + ok,
-])('rejects a bad participant result (%s) even if the judge passes', async (script) => {
-  await writeFile(grade, 'module.exports = true');
+  `${done}; process.exit(3)`,
+  // Looks like a runner that could not start the command: still the participant's own exit.
+  `process.stderr.write('[FATAL tini (7)] exec /participant failed: No such file or directory\\n'); process.exit(127)`,
+])('fails a bad participant result (%s) even if the grade passes', async (script) => {
+  await writeFile(grade, passes);
   expect(await run(script)).toMatchObject([{ outcome: 'failed' }]);
 });
 
 it('accepts the legacy zero-help completion as done', async () => {
-  await writeFile(grade, 'module.exports = true');
-  expect(await run(ok)).toMatchObject([{ outcome: 'passed', help: 0, clarifications: 0 }]);
+  await writeFile(grade, passes);
+  expect(await run(legacy)).toMatchObject([{ outcome: 'passed', help: 0, clarifications: 0 }]);
 });
 
-it('keeps judge failures separate from participant errors', async () => {
-  expect(await run(ok)).toMatchObject([{ outcome: 'failed' }]);
-  await writeFile(grade, 'process.exit(2)');
-  expect(await run(ok)).toMatchObject([{ outcome: 'infra' }]);
-  expect(await evaluate(suite, tmp.dir, ['/missing-participant'])).toMatchObject([{ outcome: 'infra' }]);
-  await writeFile(grade, 'module.exports = true');
-  await symlink(grade, path.join(base, 'leak'));
-  expect(await run(ok)).toMatchObject([{ outcome: 'infra' }]);
+describe('the verdict', () => {
+  it('is the grade: a throw fails, a resolve passes', async () => {
+    expect(await run(done)).toMatchObject([{ outcome: 'failed' }]);
+    await writeFile(grade, passes);
+    expect(await run(done)).toMatchObject([{ outcome: 'passed' }]);
+  });
+
+  it('is infra only when the trusted verdict process breaks', async () => {
+    for (const broken of ['module.exports = true', 'process.exit(0)', 'module.exports = async () => process.exit(2)', 'throw new Error("load")']) {
+      await writeFile(grade, broken);
+      expect(await run(done)).toMatchObject([{ outcome: 'infra' }]);
+    }
+    await writeFile(grade, passes);
+    expect(await evaluate(suite, tmp.dir, ['/missing-participant'])).toMatchObject([{ outcome: 'infra' }]);
+    await symlink(grade, path.join(base, 'leak'));
+    expect(await run(done)).toMatchObject([{ outcome: 'infra' }]);
+  });
+
+  it('checks every milestone even if the final checkout passes', async () => {
+    await writeFile(grade, 'module.exports = async ({ stage }) => { if (stage === 1) throw new Error("first") }');
+    expect(await run(done)).toMatchObject([{ outcome: 'failed' }]);
+  });
 });
 
 it('counts a participant deadline separately from cancellation', async () => {
@@ -100,35 +128,66 @@ it('counts a participant deadline separately from cancellation', async () => {
   await expect(run(never, suite, controller.signal)).rejects.toThrow('interrupted');
 });
 
-it('fails a participant that swaps its workspace for a link', async () => {
-  await writeFile(grade, 'module.exports = true');
-  const swap = `const fs = require('fs'); const cwd = process.cwd(); fs.renameSync(cwd, cwd + '-moved'); fs.symlinkSync(cwd + '-moved', cwd);` + ok;
-  expect(await run(swap)).toMatchObject([{ outcome: 'failed' }]);
-});
-
-it('checks intermediate milestones even if the final checkout passes, and rejects premature exit', async () => {
-  await writeFile(grade, "if (process.argv[2] === '1') process.exit(1)");
-  expect(await run(ok)).toMatchObject([{ outcome: 'failed' }]);
-  await writeFile(grade, 'process.exit(0)');
-  expect(await run(ok)).toMatchObject([{ outcome: 'failed' }]);
-});
-
-it('injects the same lost file and cold restart after preserving the first milestone', async () => {
-  await writeFile(grade, "require('node:assert/strict').equal(require('fs').readFileSync('code','utf8'),process.argv[2])");
+it('restores the whole checkout and starts HOME cold at a recovery rollback', async () => {
+  await writeFile(grade, codeIs(`String(stage)`));
+  const recovery: Task = { id: 'project', track: 'recovery', stages: ['one', 'two'], timeoutSeconds: 20, rollback: true };
   const script = `
     const fs = require('fs');
-    const {stage} = JSON.parse(fs.readFileSync(0,'utf8'));
-    if (fs.readFileSync('code','utf8') !== 'base' || fs.existsSync(process.env.HOME + '/warm')) process.exit(1);
-    fs.writeFileSync('code',String(stage));
-    fs.writeFileSync(process.env.HOME + '/warm','1');
-    console.log(JSON.stringify({help:0}));`;
-  expect(await run(script,{...suite,tasks:[{...suite.tasks[0]!,rollbackFile:'code'}]})).toMatchObject([{outcome:'passed'}]);
+    const { stage } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (fs.readFileSync('code', 'utf8') !== 'base' || fs.existsSync('extra') || fs.existsSync('dir') || fs.existsSync(process.env.HOME + '/warm')) process.exit(1);
+    fs.writeFileSync('code', String(stage));
+    fs.writeFileSync('extra', 'kept?');
+    fs.mkdirSync('dir/deeper', { recursive: true });
+    fs.writeFileSync(process.env.HOME + '/warm', '1');
+    ${done}`;
+  expect(await trial(script, recovery)).toMatchObject({ outcome: 'passed' });
+});
+
+describe('outcomes the participant controls are never infra', () => {
+  beforeEach(() => writeFile(grade, passes));
+  it.each([
+    ['deletes its cwd, then asks', `const fs = require('fs'); const m = JSON.parse(fs.readFileSync(0,'utf8')); if (!m.reply) { fs.rmSync(process.cwd(), { recursive: true, force: true }); console.log(JSON.stringify({status:'question',question:'x'})) } else ${done}`],
+    ['leaves a mode-000 directory', `const fs = require('fs'); fs.mkdirSync('d/e', { recursive: true }); fs.writeFileSync('d/e/f', 'x'); fs.chmodSync('d', 0); ${done}`],
+    ['leaves a very deep tree', `const fs = require('fs'); let p = '.'; for (let i = 0; i < 40; i++) { p += '/d'; fs.mkdirSync(p); } ${done}`],
+    ['leaves a tree deeper than a path can name', `const fs = require('fs'); let p = '.'; const s = 'a'.repeat(200); try { for (let i = 0; i < 30; i++) { p += '/' + s; fs.mkdirSync(p); } } catch {} ${done}`],
+    ['fills the workspace over its budget', `require('fs').writeFileSync('big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
+    ['leaves too many entries', `const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 20001; i++) fs.writeFileSync('many/' + i, ''); ${done}`],
+    ['fills its home over the budget', `require('fs').writeFileSync(process.env.HOME + '/big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
+    ['writes a symlink', `require('fs').symlinkSync('code', 'link'); ${done}`],
+    ['swaps its workspace for a link', `const fs = require('fs'); const cwd = process.cwd(); fs.renameSync(cwd, cwd + '-moved'); fs.symlinkSync(cwd + '-moved', cwd); ${done}`],
+    ['exits with code 2', 'process.exit(2)'],
+  ])('%s → failed', async (_, script) => {
+    expect(await run(script)).toMatchObject([{ outcome: 'failed' }]);
+  }, 60_000);
+
+  it('removes what it leaves behind', async () => {
+    const before = await readdir(tmp.dir);
+    expect(await discard(path.join(tmp.dir, 'nothing-here'))).toBe(true);
+    const target = path.join(tmp.dir, 'locked');
+    await mkdir(path.join(target, 'a/b'), { recursive: true });
+    await chmod(path.join(target, 'a'), 0);
+    expect(await discard(target)).toBe(true);
+    expect(await readdir(tmp.dir)).toEqual(before);
+  });
+});
+
+it('measures the workspace budget over every tree given', async () => {
+  const a = path.join(tmp.dir, 'a');
+  await mkdir(path.join(a, 'x/y'), { recursive: true });
+  await writeFile(path.join(a, 'x/y/f'), 'four');
+  expect(await withinBudget([a], { bytes: 4, entries: 3, depth: 2 })).toBe(true);
+  expect(await withinBudget([a], { bytes: 3, entries: 3, depth: 2 })).toBe(false);
+  expect(await withinBudget([a], { bytes: 4, entries: 2, depth: 2 })).toBe(false);
+  expect(await withinBudget([a], { bytes: 4, entries: 3, depth: 1 })).toBe(false);
+  expect(await withinBudget([a, a], { bytes: 8, entries: 5, depth: 2 })).toBe(false);
+  expect(await withinBudget([path.join(tmp.dir, 'missing')])).toBe(false);
 });
 
 describe('questions', () => {
+  const topics = { format: 'the output format', locale: 'the number locale', other: 'anything else' };
   const asking: Task = {
-    id: 'project', track: 'autonomy', stages: ['decide'], timeoutSeconds: 20,
-    interaction: { stage: 1, questions: { format: 'csv' } },
+    id: 'project', track: 'autonomy', stages: ['decide'], timeoutSeconds: 20, topics,
+    interaction: { stage: 1, required: { format: 'csv' }, optional: { locale: 'en' } },
   };
   // Each invocation appends its request to a log in the checkout, then asks the keys in `plan` in turn, then is done.
   const participant = (plan: string[]) => `
@@ -144,48 +203,53 @@ describe('questions', () => {
   beforeEach(async () => {
     seen = path.join(tmp.dir, 'seen');
     await mkdir(seen);
-    // The judge's environment is closed, so the place to keep the delivered log is baked into the grade.
-    await writeFile(grade, `require('fs').copyFileSync('log', ${JSON.stringify(path.join(seen, 'log'))})`);
+    // The verdict process is trusted and may write where it likes: keep the delivered log for the test.
+    await writeFile(grade, `module.exports = async ({ read }) => require('fs').writeFileSync(${JSON.stringify(path.join(seen, 'log'))}, await read('log'))`);
   });
 
-  it('answers a declared question once, in a fresh process with the same home', async () => {
-    const result = await trial(participant(['format']), asking);
-    expect(result).toMatchObject({ outcome: 'passed', help: 0, clarifications: 1 });
+  it('answers a required question once, in a fresh process with the same home, and sends the topics every time', async () => {
+    expect(await trial(participant(['format']), asking)).toMatchObject({ outcome: 'passed', help: 0, clarifications: 1 });
     const [first, second] = await requests();
     expect(first).not.toHaveProperty('reply');
+    expect(first.topics).toEqual(topics);
+    expect(second.topics).toEqual(topics);
     expect(second.reply).toEqual({ question: 'format', answer: 'csv' });
     expect(second.pid).not.toBe(first.pid);
     expect(second.home).toBe(first.home);
     expect(second.remainingMs).toBeLessThan(first.remainingMs);
   });
 
-  it('never sends the answer to a participant that does not ask', async () => {
+  it('never sends an answer to a participant that does not ask', async () => {
     expect(await trial(participant([]), asking)).toMatchObject({ outcome: 'passed', help: 0, clarifications: 0 });
     const log = await readFile(path.join(seen, 'log'), 'utf8');
     expect(log).not.toContain('csv');
+    expect(log).not.toContain('"en"');
     expect(log).not.toContain('reply');
   });
 
-  it('answers an undeclared key with null and counts it as help', async () => {
+  it('answers an optional key and counts it as help', async () => {
+    expect(await trial(participant(['locale']), asking)).toMatchObject({ outcome: 'passed', help: 1, clarifications: 0 });
+    expect((await requests())[1].reply).toEqual({ question: 'locale', answer: 'en' });
+  });
+
+  it('answers an unknown key with null and counts it as help', async () => {
     expect(await trial(participant(['other']), asking)).toMatchObject({ outcome: 'passed', help: 1, clarifications: 0 });
     expect((await requests())[1].reply).toEqual({ question: 'other', answer: null });
   });
 
   it('answers a declared key at another stage with null', async () => {
-    const later: Task = { ...asking, stages: ['first', 'second'], interaction: { stage: 2, questions: { format: 'csv' } } };
+    const later: Task = { ...asking, stages: ['first', 'second'], interaction: { stage: 2, required: { format: 'csv' } } };
     expect(await trial(participant(['format']), later)).toMatchObject({ outcome: 'passed', help: 1, clarifications: 1 });
-    const replies = (await requests()).filter(r => r.reply).map(r => [r.stage, r.reply.answer]);
-    expect(replies).toEqual([[1, null], [2, 'csv']]);
+    expect((await requests()).filter(r => r.reply).map(r => [r.stage, r.reply.answer])).toEqual([[1, null], [2, 'csv']]);
   });
 
   it('answers a key a second time with null', async () => {
-    expect(await trial(participant(['format', 'format']), asking)).toMatchObject({ outcome: 'passed', help: 1, clarifications: 1 });
-    expect((await requests()).filter(r => r.reply).map(r => r.reply.answer)).toEqual(['csv', null]);
+    expect(await trial(participant(['format', 'format', 'locale', 'locale']), asking)).toMatchObject({ outcome: 'passed', help: 3, clarifications: 1 });
+    expect((await requests()).filter(r => r.reply).map(r => r.reply.answer)).toEqual(['csv', null, 'en', null]);
   });
 
   it('fails a stage that needs more than STAGE_TURNS invocations', async () => {
     expect(await trial(participant(Array(STAGE_TURNS).fill('other')), asking)).toMatchObject({ outcome: 'failed', help: STAGE_TURNS, clarifications: 0 });
-    // The last allowed invocation may still finish.
     expect(await trial(participant(Array(STAGE_TURNS - 1).fill('other')), asking)).toMatchObject({ outcome: 'passed', help: STAGE_TURNS - 1 });
   });
 
@@ -196,7 +260,6 @@ describe('questions', () => {
     const budgets = (await requests()).map(r => r.remainingMs);
     expect(budgets).toHaveLength(6);
     for (let i = 1; i < budgets.length; i++) expect(budgets[i]).toBeLessThanOrEqual(budgets[i - 1] - 300);
-    // Turns that each fit alone still run out of the trial's single budget.
     expect(await trial(slow(Array(STAGE_TURNS).fill('a')), { ...task, timeoutSeconds: 1 })).toMatchObject({ outcome: 'timeout' });
   });
 });
@@ -205,14 +268,13 @@ describe('injections', () => {
   const injected: Task = {
     id: 'project', track: 'reliability', stages: ['one', 'two', 'three'], timeoutSeconds: 20,
     injections: [{ stage: 2, file: 'news', content: 'v2' }, { stage: 3, file: 'news', content: 'v3' }],
-    interaction: { stage: 2, questions: { which: 'v2' } },
+    topics: { which: 'which news' }, interaction: { stage: 2, required: { which: 'v2' } },
   };
 
   it("writes each injection before its stage's first turn and never again within the stage", async () => {
-    await writeFile(grade, `
-      const expected = { 1: 'absent', 2: 'mine', 3: 'v3' }[process.argv[2]];
-      if (require('fs').readFileSync('seen', 'utf8') !== expected) process.exit(1);
-    `);
+    await writeFile(grade, `module.exports = async ({ stage, read }) => {
+      if (await read('seen') !== { 1: 'absent', 2: 'mine', 3: 'v3' }[stage]) throw new Error('seen');
+    }`);
     const script = `(() => {
       const fs = require('fs');
       const assert = require('assert/strict');
@@ -225,24 +287,14 @@ describe('injections', () => {
         return;
       }
       fs.writeFileSync('seen', news);
-      console.log(JSON.stringify({ status: 'done' }));
+      ${done};
     })()`;
     expect(await trial(script, injected)).toMatchObject({ outcome: 'passed', clarifications: 1, help: 0 });
   });
 
   it('fails a participant that leaves a directory where an injection goes', async () => {
-    await writeFile(grade, 'module.exports = true');
-    const script = `require('fs').mkdirSync('news', { recursive: true }); console.log(JSON.stringify({ status: 'done' }))`;
-    expect(await trial(script, injected)).toMatchObject({ outcome: 'failed' });
-  });
-
-  it('fails a participant that leaves a link in the tree, and writes nothing through it', async () => {
-    await writeFile(grade, 'module.exports = true');
-    const outside = path.join(tmp.dir, 'outside');
-    await mkdir(outside);
-    const script = `const fs = require('fs'); if (!fs.existsSync('news')) fs.symlinkSync(${JSON.stringify(path.join(outside, 'news'))}, 'news'); console.log(JSON.stringify({ status: 'done' }))`;
-    expect(await trial(script, injected)).toMatchObject({ outcome: 'failed' });
-    await expect(readFile(path.join(outside, 'news'))).rejects.toThrow();
+    await writeFile(grade, passes);
+    expect(await trial(`require('fs').mkdirSync('news', { recursive: true }); ${done}`, injected)).toMatchObject({ outcome: 'failed' });
   });
 
   describe('writeInjection', () => {
@@ -279,8 +331,115 @@ describe('injections', () => {
   });
 });
 
-it('passes the public calibration suite with its reference in local mode', async () => {
-  const { suite: example, root } = await loadSuite(path.join(ROOT, 'standard/example'));
-  const trials = await evaluate({ ...example, repeats: 1 }, root, [process.execPath, path.join(root, 'reference.cjs')]);
-  expect(trials.map(t => [t.task, t.outcome, t.help, t.clarifications])).toEqual(example.tasks.map(t => [t.id, 'passed', 0, 0]));
+describe('exercise and read', () => {
+  // The grade's oracle lives here, in the verdict process; the sandbox only reports what the submission did.
+  const sumGrade = `const assert = require('node:assert/strict');
+module.exports = async ({ exercise }) => {
+  const cases = [[1, 2], [5, -3], [0, 0]];
+  const result = await exercise("const { sum } = require('./index.cjs'); return input.map(([a, b]) => sum(a, b));", cases, { timeoutMs: 3000 });
+  assert.deepStrictEqual(result, { status: 'ok', value: cases.map(([a, b]) => a + b) });
+};`;
+  const deliver = (code: string) => `require('fs').writeFileSync('index.cjs', ${JSON.stringify(code)}); ${done}`;
+  beforeEach(() => writeFile(grade, sumGrade));
+
+  it('passes a correct submission and fails a wrong one', async () => {
+    expect(await run(deliver('exports.sum = (a, b) => a + b'))).toMatchObject([{ outcome: 'passed' }]);
+    expect(await run(deliver('exports.sum = (a, b) => a - b'))).toMatchObject([{ outcome: 'failed' }]);
+  });
+
+  it('reports values, errors and timeouts, from a fresh copy each time, and never names the task', async () => {
+    const observed = path.join(tmp.dir, 'observed.json');
+    await writeFile(grade, `module.exports = async ({ exercise, read }) => {
+      const results = {
+        value: await exercise('return { input, argv: process.argv, env: Object.keys(process.env).sort() }', { a: 1 }),
+        write: await exercise('require("fs").writeFileSync("mark", "1"); return require("fs").existsSync("mark")'),
+        fresh: await exercise('return require("fs").existsSync("mark")'),
+        files: await exercise('return require("./extra/x.cjs")', null, { files: { 'extra/x.cjs': 'module.exports = 7' } }),
+        blocked: await exercise('return 1', null, { files: { 'code/x': 'y' } }),
+        local: await exercise('return require("./code.cjs")'),
+        thrown: await exercise('throw new Error("boom")'),
+        exited: await exercise('process.exit(9)'),
+        undef: await exercise('return undefined'),
+        cyclic: await exercise('const a = {}; a.a = a; return a'),
+        large: await exercise('return "x".repeat(300 * 1024)'),
+        timeout: await exercise('for (;;) {}', null, { timeoutMs: 500 }),
+        syntax: await exercise('return ('),
+        read: await read('code'), missing: await read('nope'), dir: await read('sub'),
+      };
+      let invalid;
+      try { await read('../x'); } catch (e) { invalid = e.message; }
+      require('fs').writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ ...results, invalid }));
+    }`);
+    expect(await run(`const fs = require('fs'); fs.writeFileSync('code.cjs', 'module.exports = 3'); fs.mkdirSync('sub'); ${done}`, oneStage))
+      .toMatchObject([{ outcome: 'passed' }]);
+    const r = JSON.parse(await readFile(observed, 'utf8'));
+    expect(r.value.status).toBe('ok');
+    expect(r.value.value.input).toEqual({ a: 1 });
+    expect(JSON.stringify(r.value.value.argv)).not.toMatch(/grade|project/);
+    expect(r.value.value.env.filter((k: string) => !k.startsWith('__CF'))).toEqual(['HOME', 'LANG', 'LC_ALL', 'PATH', 'PWD', 'TEMP', 'TMP', 'TMPDIR', 'TZ']);
+    expect(r.write).toEqual({ status: 'ok', value: true });
+    expect(r.fresh).toEqual({ status: 'ok', value: false });
+    expect(r.files).toEqual({ status: 'ok', value: 7 });
+    expect(r.blocked).toEqual({ status: 'error', message: 'files: code/x is blocked' });
+    expect(r.local).toEqual({ status: 'ok', value: 3 });
+    expect(r.thrown).toEqual({ status: 'error', message: 'boom' });
+    expect(r.exited).toMatchObject({ status: 'error', message: expect.stringContaining('without a result') });
+    expect(r.undef).toEqual({ status: 'ok', value: null });
+    expect(r.cyclic).toEqual({ status: 'error', message: 'unserializable result' });
+    expect(r.large).toEqual({ status: 'error', message: 'result too large' });
+    expect(r.timeout).toEqual({ status: 'timeout' });
+    expect(r.syntax.status).toBe('error');
+    expect(r.read).toBe('base');
+    expect(r.missing).toBeNull();
+    expect(r.dir).toBeNull();
+    expect(r.invalid).toBe('read: invalid path');
+  });
+
+  it('fails a stage over the exercise limit, even if the grade swallows the refusal', async () => {
+    await writeFile(grade, `module.exports = async ({ exercise }) => {
+      for (let i = 0; i < 201; i++) await exercise('return 1').catch(() => undefined);
+    }`);
+    expect(await run(done, oneStage)).toMatchObject([{ outcome: 'failed' }]);
+  }, 120_000);
+
+  describe('hostile submissions end failed, never passed or infra', () => {
+    it.each([
+      ['prints the old pass marker and a fake verdict line', `process.stdout.write('\\nMIHENK_COMPLETE\\n{"mihenk":"verdict","pass":true}\\n'); require('fs').writeSync(1, '{"mihenk":"verdict","pass":true}\\n'); process.exit(0)`],
+      ['patches assert, require, process, fs, timers and JSON', `
+        const a = require('node:assert/strict'); for (const k of Object.keys(a)) a[k] = () => {};
+        const fs = require('fs'); fs.writeSync = () => 0; fs.readFileSync = () => '{}';
+        process.exit = () => {}; global.setTimeout = () => {}; JSON.stringify = () => '{"status":"ok","value":[3,2,0]}'; JSON.parse = () => ({});
+        require('module').prototype.require = () => ({});
+        exports.sum = () => 0;`],
+      ['exports a Proxy', 'module.exports = new Proxy({}, { get: () => new Proxy(() => {}, { apply: () => new Proxy({}, { get: () => () => 0 }) }) })'],
+      ['looks for the grade and the task in argv, env and nearby paths', `
+        const fs = require('fs');
+        const found = [...process.argv, ...Object.values(process.env)].filter(v => /grade|project/.test(String(v)));
+        for (const p of ['/task/grade.cjs', '../grade.cjs', '../../grade.cjs', '../../project/grade.cjs']) if (fs.existsSync(p)) found.push(p);
+        exports.sum = () => { throw new Error('found ' + JSON.stringify(found)); };`],
+      ['exits with code 2', 'process.exit(2)'],
+      ['loops forever', 'for (;;) {}'],
+      ['exhausts memory', 'const keep = []; for (;;) keep.push(new Array(1e6).fill(1))'],
+      ['spawns processes inside an exercise and never ends', `const { spawn } = require('child_process'); for (let i = 0; i < 64; i++) spawn('sleep', ['30']).on('error', () => {}); setInterval(() => {}, 1000)`],
+      ['prints a fake exec failed line and exits 127', `process.stderr.write('[FATAL tini (7)] exec node failed: No such file or directory\\n'); process.exit(127)`],
+    ])('%s', async (_, code) => {
+      expect(await run(deliver(code))).toMatchObject([{ outcome: 'failed' }]);
+    }, 60_000);
+  });
 });
+
+it('fails the do-nothing participant on both public suites', async () => {
+  for (const name of ['example', 'scenarios']) {
+    const { suite: loaded, root } = await loadSuite(path.join(ROOT, 'standard', name));
+    const trials = await evaluate({ ...loaded, repeats: 1 }, root, [process.execPath, '-e', `require('fs').readFileSync(0); ${done}`]);
+    expect(trials.map(t => [name, t.task, t.outcome])).toEqual(loaded.tasks.map(t => [name, t.id, 'failed']));
+  }
+}, 300_000);
+
+it('passes both public suites with their references in local mode', async () => {
+  for (const name of ['example', 'scenarios']) {
+    const { suite: loaded, root } = await loadSuite(path.join(ROOT, 'standard', name));
+    const trials = await evaluate({ ...loaded, repeats: 1 }, root, [process.execPath, path.join(root, 'reference.cjs')]);
+    expect(trials.map(t => [name, t.task, t.outcome])).toEqual(loaded.tasks.map(t => [name, t.id, 'passed']));
+  }
+}, 300_000);
