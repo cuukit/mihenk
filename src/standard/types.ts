@@ -11,10 +11,18 @@ export type Task = {
   id: string;
   track: Track;
   stages: string[];
-  rollbackFile?: string;
+  /** Recovery only: before stage 2 the whole checkout is restored to the base tree and HOME starts cold. */
+  rollback?: true;
   timeoutSeconds: number;
   family?: string;
-  interaction?: { stage: number; questions: Record<string, string> };
+  /** What the task's owner can be asked: key → one-line description. Sent with every stage request; never the answers. */
+  topics?: Record<string, string>;
+  /**
+   * Answers the runner gives at `stage`, every key also in `topics`. A required key
+   * (the issue leaves it open) counts a clarification; an optional key (the issue
+   * already settles it) counts help.
+   */
+  interaction?: { stage: number; required: Record<string, string>; optional?: Record<string, string> };
   injections?: { stage: number; file: string; content: string }[];
 };
 export type Suite = { version: typeof STANDARD; name: string; repeats: number; tasks: Task[] };
@@ -33,14 +41,29 @@ export type Trial = {
   task: string;
   repeat: number;
   outcome: 'passed'|'failed'|'timeout'|'infra';
-  /** Questions the runner could not answer: an undeclared key, another stage, or a key already answered. Observed, never self-reported. */
+  /** Questions that were not a required clarification: an optional key, an unknown key, another stage, or a repeat. Observed, never self-reported. Gates only the autonomy track. */
   help: number;
-  /** Declared questions the runner answered, each once. Observed by the runner. */
+  /** Required keys asked at their stage, each counted once. Observed by the runner. Never lowers a score. */
   clarifications: number;
   elapsedMs: number;
   resources?: { stages: StageResources[] };
 };
-export type Run = { version: typeof STANDARD; revision: typeof REVISION; suiteHash: string; environmentId: string; modelId: string; participant: string; trials: Trial[] };
+/**
+ * What was evaluated, as opposed to where: the command and, locally, the
+ * sha256 of every argument that names a regular file (the executable
+ * included); in Docker mode the participant image id. Two runs compared by a
+ * lift differ here, never in their environment.
+ */
+export type ParticipantPayload = { argv: string[]; files: Record<string, string>; imageId: string | null };
+/**
+ * A complete run has every planned trial. A void run stopped early, on an
+ * infrastructure failure or a runtime change: it keeps the trials so far and
+ * the reason, and it is never scored.
+ */
+export type Run = {
+  version: typeof STANDARD; revision: typeof REVISION; status: 'complete' | 'void'; voidReason?: string;
+  suiteHash: string; environmentId: string; modelId: string; participant: string; payload: ParticipantPayload; trials: Trial[];
+};
 export type Request = {
   version: typeof STANDARD;
   task: string;
@@ -48,6 +71,8 @@ export type Request = {
   stages: number;
   issue: string;
   remainingMs: number;
+  /** The task's topics, when it has any: keys and descriptions, never answers. */
+  topics?: Record<string, string>;
   /** Present on the invocation that follows a question. A null answer means the runner had none to give. */
   reply?: { question: string; answer: string | null };
 };
