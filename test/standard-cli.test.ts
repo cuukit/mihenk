@@ -1,10 +1,29 @@
-import { cp, readFile, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main } from '../src/cli.js';
+import { prepareDockerIsolation, type DockerIsolation } from '../src/standard/docker.js';
+import { evaluateTrial } from '../src/standard/engine.js';
 import { loadSuite, parseSuite } from '../src/standard/suite.js';
-import { order } from '../src/standard/cli.js';
+import { order, runtimeIdentity } from '../src/standard/cli.js';
+import { REVISION, STANDARD, type Run, type Task, type Trial } from '../src/standard/types.js';
 import { tempDir } from './helpers/env.js';
+
+// Both stay real unless a test replaces them: no test here starts a container.
+vi.mock('../src/standard/docker.js', async (actual) => {
+  const real = await actual<typeof import('../src/standard/docker.js')>();
+  return { ...real, prepareDockerIsolation: vi.fn(real.prepareDockerIsolation) };
+});
+vi.mock('../src/standard/engine.js', async (actual) => {
+  const real = await actual<typeof import('../src/standard/engine.js')>();
+  return { ...real, evaluateTrial: vi.fn(real.evaluateTrial) };
+});
+const realDocker = await vi.importActual<typeof import('../src/standard/docker.js')>('../src/standard/docker.js');
+const realEngine = await vi.importActual<typeof import('../src/standard/engine.js')>('../src/standard/engine.js');
+afterEach(() => {
+  vi.mocked(prepareDockerIsolation).mockReset().mockImplementation(realDocker.prepareDockerIsolation);
+  vi.mocked(evaluateTrial).mockReset().mockImplementation(realEngine.evaluateTrial);
+});
 
 const example = path.resolve('standard/example');
 const reference = [process.execPath, path.join(example, 'reference.cjs')];
@@ -13,6 +32,35 @@ async function cli(...args: string[]) {
   let out = '';
   await main(['standard', ...args], s => out += s);
   return JSON.parse(out);
+}
+
+const MiB = 1024 * 1024;
+const isolation = (over: Partial<DockerIsolation> = {}): DockerIsolation => ({
+  imageId: 'sha256:' + 'a'.repeat(64), judgeImageId: 'sha256:' + 'b'.repeat(64), platform: 'linux/arm64',
+  dockerVersion: '27.0.0', uid: 501, gid: 20, limits: { memoryBytes: 512 * MiB, cpuLimit: 1.5, pidsLimit: 64 }, ...over,
+});
+
+/** A passing trial as the engine would record it, resources included in Docker mode. */
+function passing(task: Task, repeat: number, docker: boolean): Trial {
+  return {
+    task: task.id, repeat, outcome: 'passed', help: 0, clarifications: 0, elapsedMs: 5,
+    ...(docker ? { resources: { stages: task.stages.map((_, i) => ({
+      stage: i + 1, invocation: 1, wallMs: 1, peakMemoryBytes: 100, meanCpuPercent: 10, samples: 1, oomKilled: false, pidsExhausted: false,
+    })) } } : {}),
+  };
+}
+
+/** A run file written by hand, so these checks do not depend on a live engine. */
+async function craft(file: string, over: { run?: Record<string, unknown>; runtime?: Record<string, unknown>; docker?: DockerIsolation } = {}) {
+  const { suite, suiteHash } = await loadSuite(example);
+  const run: Record<string, unknown> = {
+    version: STANDARD, revision: REVISION, suiteHash, participant: 'one', modelId: 'model', environmentId: 'env',
+    trials: suite.tasks.flatMap(task => [1, 2, 3].map(repeat => passing(task, repeat, !!over.docker))), ...over.run,
+  };
+  for (const key of Object.keys(run)) if (run[key] === undefined) delete run[key];
+  const runtime = { ...(await runtimeIdentity(over.docker)), ...over.runtime };
+  await writeFile(file, JSON.stringify({ runtime, runs: [run] }));
+  return file;
 }
 
 it('checks the calibration bases and references, balances the order and recomputes scores from raw records', async () => {
@@ -27,6 +75,8 @@ it('checks the calibration bases and references, balances the order and recomput
     expect(result).toMatchObject({ publishable: false, suiteHash: checked.suiteHash, harnessLift: { difference: 100, wins: 6, losses: 0 } });
     expect(result.results.map((r: any) => r.mihenkScore.value)).toEqual([0, 100]);
     const saved = JSON.parse(await readFile(file, 'utf8'));
+    expect(saved.runs.map((r: Run) => r.revision)).toEqual([REVISION, REVISION]);
+    expect(saved.runtime.execution).toEqual({ mode: 'trusted-local' });
     saved.report = { publishable: true, score: -1000 };
     await writeFile(file, JSON.stringify(saved));
     expect(await cli('score', example, file)).toEqual(result);
@@ -72,4 +122,157 @@ it('fingerprints tests, fixtures and stages and rejects traversal, duplicate tas
   } finally {
     await t.cleanup();
   }
+});
+
+describe('score and lift from raw records', () => {
+  it('scores a run of the current revision and refuses another revision by name', async () => {
+    const t = await tempDir('standard-revision');
+    try {
+      const result = await cli('score', example, await craft(path.join(t.dir, 'ok.json')));
+      expect(result).toMatchObject({ revision: REVISION, status: 'experimental', publishable: false, results: [{ mihenkScore: { value: 100 } }] });
+      expect(result.results[0].operationalMetrics.resources).toBeNull();
+      await expect(cli('score', example, await craft(path.join(t.dir, 'r1.json'), { run: { revision: undefined } })))
+        .rejects.toThrow(/revision 1 \(it has no revision field\);.*only revision 2/);
+      await expect(cli('score', example, await craft(path.join(t.dir, 'r0.json'), { run: { revision: 1 } }))).rejects.toThrow(/revision 1;/);
+      await expect(cli('score', example, await craft(path.join(t.dir, 'r3.json'), { run: { revision: 3 } }))).rejects.toThrow(/revision 3;/);
+      await expect(cli('lift', example, path.join(t.dir, 'ok.json'), path.join(t.dir, 'r3.json'))).rejects.toThrow(/revision 3;/);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it.each<[string, { run?: Record<string, unknown>; runtime?: Record<string, unknown>; docker?: DockerIsolation }, RegExp]>([
+    ['model', { run: { modelId: 'other' } }, /modelId differs/],
+    ['environment', { run: { environmentId: 'other' } }, /environmentId differs/],
+    ['suite', { run: { suiteHash: 'f'.repeat(64) } }, /suiteHash differs/],
+    ['host runtime', { runtime: { node: 'v0.0.0' } }, /runtime node differs/],
+    ['execution mode', { docker: isolation() }, /execution mode differs/],
+  ])('refuses a lift across a different %s and names it', async (_, over, reason) => {
+    const t = await tempDir('standard-lift');
+    try {
+      const a = await craft(path.join(t.dir, 'a.json'));
+      const b = await craft(path.join(t.dir, 'b.json'), { ...over, run: { participant: 'two', ...over.run } });
+      await expect(cli('lift', example, a, b)).rejects.toThrow(reason);
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it.each<[string, Partial<DockerIsolation>, RegExp]>([
+    ['participant image', { imageId: 'sha256:' + 'c'.repeat(64) }, /execution imageId differs/],
+    ['judge image', { judgeImageId: 'sha256:' + 'c'.repeat(64) }, /execution judgeImageId differs/],
+    ['limits', { limits: { memoryBytes: 256 * MiB, cpuLimit: 1.5, pidsLimit: 64 } }, /execution limits differs/],
+    ['platform', { platform: 'linux/amd64' }, /execution platform differs/],
+    ['daemon version', { dockerVersion: '28.0.0' }, /execution dockerVersion differs/],
+    ['uid', { uid: 0 }, /execution uid differs/],
+    ['gid', { gid: 0 }, /execution gid differs/],
+  ])('refuses a Docker lift across a different %s', async (_, change, reason) => {
+    const t = await tempDir('standard-lift-docker');
+    try {
+      const a = await craft(path.join(t.dir, 'a.json'), { docker: isolation() });
+      const b = await craft(path.join(t.dir, 'b.json'), { docker: isolation(change), run: { participant: 'two' } });
+      await expect(cli('lift', example, a, b)).rejects.toThrow(reason);
+      const same = await craft(path.join(t.dir, 'same.json'), { docker: isolation(), run: { participant: 'two' } });
+      const lifted = await cli('lift', example, a, same);
+      expect(lifted.harnessLift).toMatchObject({ difference: 0, referenceScore: 100, participantScore: 100 });
+      expect(lifted.operationalDelta).toMatchObject({ peakMemoryBytes: 0 });
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('refuses a runtime file without uid and gid in Docker mode', async () => {
+    const t = await tempDir('standard-runtime');
+    try {
+      const { uid: _u, gid: _g, ...rest } = (await runtimeIdentity(isolation())).execution as Record<string, unknown>;
+      const file = await craft(path.join(t.dir, 'a.json'), { docker: isolation(), runtime: { execution: rest } });
+      await expect(cli('score', example, file)).rejects.toThrow(/isolation identity/);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
+describe('run output and Docker options', () => {
+  const config = (out: string) => ['--participant', 'p', '--model', 'm', '--environment', 'e', '--out', out];
+
+  it('refuses to overwrite a result file before running anything', async () => {
+    const t = await tempDir('standard-out');
+    try {
+      const out = path.join(t.dir, 'kept.json');
+      await writeFile(out, 'previous');
+      await expect(cli('run', example, ...config(out), '--', ...reference)).rejects.toThrow(/Refusing to overwrite/);
+      expect(await readFile(out, 'utf8')).toBe('previous');
+      expect(evaluateTrial).not.toHaveBeenCalled();
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it.each<[string, string[], RegExp]>([
+    ['limits without an image', ['--memory-mib', '512'], /require --docker-image/],
+    ['a judge without an image', ['--judge-image', 'judge'], /require --docker-image/],
+    ['a non-numeric CPU limit', ['--docker-image', 'img', '--cpus', 'abc'], /Invalid --cpus/],
+    ['a zero CPU limit', ['--docker-image', 'img', '--cpus', '0'], /Invalid --cpus/],
+    ['a negative CPU limit', ['--docker-image', 'img', '--cpus=-1'], /Invalid --cpus/],
+    ['an exponent', ['--docker-image', 'img', '--cpus', '1e3'], /Invalid --cpus/],
+    ['a fractional PID limit', ['--docker-image', 'img', '--pids', '1.5'], /Invalid --pids/],
+    ['a hexadecimal memory limit', ['--docker-image', 'img', '--memory-mib', '0x10'], /Invalid --memory-mib/],
+  ])('refuses %s without contacting Docker', async (_, flags, message) => {
+    const t = await tempDir('standard-flags');
+    try {
+      await expect(cli('run', example, ...config(path.join(t.dir, 'o.json')), ...flags, '--', '/bin/p')).rejects.toThrow(message);
+      expect(prepareDockerIsolation).not.toHaveBeenCalled();
+      expect(evaluateTrial).not.toHaveBeenCalled();
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('passes parsed limits to Docker, runs every trial isolated and records the execution identity', async () => {
+    const t = await tempDir('standard-docker-run');
+    try {
+      const out = path.join(t.dir, 'run.json');
+      vi.mocked(prepareDockerIsolation).mockImplementation(async () => isolation());
+      vi.mocked(evaluateTrial).mockImplementation(async (task, repeat) => passing(task, repeat, true));
+      const result = await cli('run', example, ...config(out),
+        '--docker-image', 'img', '--judge-image', 'judge', '--memory-mib', '512', '--cpus', '1.5', '--pids', '64', '--', '/bin/p');
+      expect(vi.mocked(prepareDockerIsolation).mock.calls[0]).toEqual(['img', { memoryBytes: 512 * MiB, cpuLimit: 1.5, pidsLimit: 64 }, 'judge']);
+      // The runtime is resolved again after the run, by the immutable ids.
+      expect(vi.mocked(prepareDockerIsolation).mock.calls[1]).toEqual([isolation().imageId, isolation().limits, isolation().judgeImageId]);
+      expect(evaluateTrial).toHaveBeenCalledTimes(18);
+      for (const call of vi.mocked(evaluateTrial).mock.calls) expect((call as unknown[])[5]).toEqual(isolation());
+      const saved = JSON.parse(await readFile(out, 'utf8'));
+      expect(saved.runs.map((r: Run) => r.revision)).toEqual([REVISION]);
+      expect(saved.runtime.execution).toEqual({ mode: 'docker', ...isolation() });
+      expect(result).toMatchObject({ revision: REVISION, status: 'experimental', publishable: false });
+      expect(result.results[0].operationalMetrics.resources).toMatchObject({ peakMemoryBytes: 100 });
+      expect(await cli('score', example, out)).toEqual({ ...result });
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('refuses a run whose Docker runtime changed during evaluation and keeps no result', async () => {
+    const t = await tempDir('standard-docker-changed');
+    try {
+      const out = path.join(t.dir, 'run.json');
+      vi.mocked(prepareDockerIsolation).mockImplementationOnce(async () => isolation()).mockImplementationOnce(async () => isolation({ dockerVersion: '28.0.0' }));
+      vi.mocked(evaluateTrial).mockImplementation(async (task, repeat) => passing(task, repeat, true));
+      await expect(cli('run', example, ...config(out), '--docker-image', 'img', '--', '/bin/p'))
+        .rejects.toThrow(/Runtime changed during evaluation \(execution dockerVersion differs\)/);
+      await expect(access(out)).rejects.toThrow();
+    } finally {
+      await t.cleanup();
+    }
+  });
+
+  it('checks in Docker mode with an image-side no-op and prints no official result', async () => {
+    vi.mocked(prepareDockerIsolation).mockImplementation(async () => isolation());
+    vi.mocked(evaluateTrial).mockImplementation(async (task, repeat, _root, command) =>
+      command[0] === 'node' ? { ...passing(task, repeat, true), outcome: 'failed' } : passing(task, repeat, true));
+    const checked = await cli('check', example, '--docker-image', 'img', '--', '/bin/p');
+    expect(checked).toMatchObject({ checked: 6, revision: REVISION, status: 'experimental', publishable: false });
+    expect(checked.runtime.execution).toMatchObject({ mode: 'docker', uid: 501, gid: 20 });
+  });
 });

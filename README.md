@@ -11,14 +11,27 @@
 
 ## Mihenk 1.0 candidate
 
-The [experimental standard](docs/standard.md) scores a single harness on
-autonomy, reliability, verification, coordination, recovery and long-horizon
-work. Any executable can implement the JSON interface. The **Mihenk Score**
-weights the six tracks equally. **Harness Lift** compares two participants
-chosen by the evaluator and never changes either score.
+The [experimental standard](docs/standard.md) (method revision 2) scores a
+single harness on autonomy, reliability, verification, coordination, recovery
+and long-horizon work, by outcomes only. Any executable can implement its JSON
+interface: it finishes a stage or asks a question, and the runner counts the
+questions it can and cannot answer. The **Mihenk Score** weights the six
+tracks equally. **Harness Lift** is a separate signed difference against a
+reference the evaluator chooses, only between runs of the same revision,
+suite, model, environment and execution identity, and it never changes either
+score. Intervals come from a bootstrap of independent task families and are
+withheld, with the reason, when the families cannot support one. Operational
+metrics (time, timeouts, questions, resources) sit beside the score, never in
+it.
 
-Run `node dist/cli.js standard --help` after building. The bundled examples
-calibrate the runner. No official 1.0 results have been issued.
+Local mode is for trusted scripts only. Docker mode isolates the participant
+and the judge with no network, so it is for offline participants only for now.
+
+This is an experimental candidate: every result is `publishable: false`,
+there is no leaderboard, and the equal weights and three repeats are design
+proposals, not validated constants. Run `node dist/cli.js standard --help`
+after building. The bundled suites calibrate the runner. No official 1.0
+results have been issued.
 
 ## Existing issue-to-branch experiments
 
