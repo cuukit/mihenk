@@ -186,6 +186,19 @@ checkout** is restored to the base tree: every edit and every extra file from
 stage 1 is lost, including any backup the participant left in the checkout,
 and `HOME` starts empty. The stage-2 issue says that the work was lost.
 
+### What the graded tree contains
+
+Snapshots, exercise copies and `read` see only directories and regular files:
+
+- symlinks, FIFOs, sockets and device files the participant leaves in its
+  workspace are never followed and are not part of the graded tree;
+- a hard-linked regular file is copied by its content;
+- directories named `.git` are dropped;
+- all of these still count toward the workspace budget.
+
+Leaving such entries does not fail a trial, as ordinary tools create them. A
+workspace root replaced by a link does fail it.
+
 ### Workspace budget
 
 After every participant invocation and before every snapshot, the checkout
@@ -429,9 +442,14 @@ exercise sandbox as host processes with a filtered environment. It gives **no
 isolation**: no filesystem, network or process boundary. A participant, or
 submitted code in an exercise, can read the task directory and the grade (the
 process list alone names the grade's path), reach the network or tamper with
-other files of the same user. It is for trusted scripts and trusted suites
-only, and its results are not comparable with isolated runs. Use absolute
-paths.
+other files of the same user. Nor does it contain processes: a participant
+process that detaches can outlive its invocation and act during grading and
+during later trials. The runner settles each invocation at its deadline
+regardless, but it cannot reap an escaped process. Local mode is therefore
+for trusted scripts and trusted suites only, and its results are not
+comparable with isolated runs. Use absolute paths. In Docker mode the
+container is removed after each invocation, so nothing of the participant
+survives it.
 
 **Docker mode** (`--docker-image IMAGE --judge-image IMAGE [--memory-mib N]
 [--cpus N] [--pids N]`, and `--baseline-image IMAGE` for `pair`) runs the
@@ -507,3 +525,21 @@ and false completion rates, replies, tool time and cost differences.
 A shared-cap overrun or missing usage blocks a paired verdict under that
 option. Differences in permissions, delivery, isolation and provider error
 handling remain visible. These results do not enter the 1.0 candidate.
+
+## Reviewed and not reviewed
+
+Exercised so far:
+
+- Docker mode on Docker Desktop on macOS arm64 only;
+- local mode on the same machine;
+- scripted participants only: the bundled references and the negative and
+  hostile controls.
+
+Not exercised:
+
+- a native Linux Docker daemon, root or rootless;
+- judge images with other Node versions;
+- a participant exhausting the host disk through the bind-mounted workspace
+  or home;
+- the per-stage exercise limits run to exhaustion;
+- any real harness: no participant that drives a model has ever been run.

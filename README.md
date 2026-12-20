@@ -35,11 +35,19 @@ as a void attempt and never scored; run files are not signed, so keeping
 evaluators to their void attempts needs an independent runner, which is not
 built.
 
-Every report names its execution mode at the top. Local mode isolates nothing
-(submitted code can even find the grade through the process list), is for
-trusted scripts only, and is not comparable with isolated runs. Docker mode
-runs the participant, the verdict and each exercise in containers with no
-network, so it is for offline participants only for now.
+Every report names its execution mode at the top. Local mode isolates nothing:
+submitted code can find the grade through the process list, and a detached
+participant process can outlive its invocation and act during grading and
+later trials. It is for trusted scripts only and not comparable with isolated
+runs. Docker mode runs the participant, the verdict and each exercise in
+containers with no network and removes them after each invocation, so it is
+for offline participants only for now. Symlinks, FIFOs, sockets, device files
+and `.git` directories left in a workspace are not graded, though they count
+toward its budget.
+
+So far only scripted participants have been run, and Docker mode only on
+Docker Desktop on macOS arm64; a native Linux daemon and any real harness are
+untested (see [Reviewed and not reviewed](docs/standard.md#reviewed-and-not-reviewed)).
 
 This is an experimental candidate: every result is `publishable: false`,
 there is no leaderboard, and the equal weights and three repeats are design
