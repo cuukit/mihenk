@@ -1,0 +1,5 @@
+# The judge image for the live tests: the test image with a mark, so a test
+# can tell which image a container runs. Build after Dockerfile:
+#   docker build --pull=false -f standard/docker/Dockerfile.judge -t mihenk-standard-live-judge:test standard/docker
+FROM mihenk-standard-live:test
+RUN echo judge > /opt/mihenk/role

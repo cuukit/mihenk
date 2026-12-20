@@ -1,0 +1,4 @@
+{
+  "freeThreshold": 5000,
+  "ratePercent": { "standard": 75, "express": 125 }
+}

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { killTree, ProcSet, reapLeftovers } from './procs.js';
 
 export type ExecOptions = {
@@ -19,6 +19,14 @@ export type ExecOptions = {
    * it left running when it ends. For tools and for tool-written code.
    */
   track?: boolean;
+  /**
+   * Resolve this many milliseconds after the command itself exits, even when
+   * a process it left behind still holds its output pipes (which `close`
+   * waits for, possibly forever); the pipes are then destroyed. Without it
+   * the result waits for `close`, as it always has. Output still arriving
+   * extends the wait, up to a hard cap (see `settleAfterExit`).
+   */
+  settleAfterExitMs?: number;
 };
 
 export type ExecResult = {
@@ -39,6 +47,58 @@ const DEFAULT_CAPTURE = 4 * 1024 * 1024;
 
 function tail(chunks: string, max: number): string {
   return chunks.length > max ? chunks.slice(chunks.length - max) : chunks;
+}
+
+/** How long, past the command's exit, output still arriving may hold the call open: at least this, or ten graces. */
+const SETTLE_CAP_MS = 5_000;
+
+/**
+ * After the child exits, give its pipes `graceMs` to close, then call
+ * `onSettle` (which destroys them) unless `close` came. Timers run before the
+ * poll phase, so a loop blocked past the grace would fire the timer before the
+ * last bytes were read: the check is deferred through the poll phase
+ * (`setImmediate`), and output that arrived since the timer was set starts a
+ * new grace from its last chunk. A leftover that keeps writing cannot hold the
+ * call open past the cap. Returns a function that cancels the pending check.
+ */
+export function settleAfterExit(
+  child: ChildProcess,
+  graceMs: number,
+  settled: () => boolean,
+  onSettle: (code: number | null, signal: NodeJS.Signals | null) => void,
+  capMs = Math.max(SETTLE_CAP_MS, 10 * graceMs),
+): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  let immediate: NodeJS.Immediate | undefined;
+  let lastData = 0;
+  let armedAt = 0;
+  const seen = () => { lastData = Date.now(); };
+  child.stdout?.on('data', seen);
+  child.stderr?.on('data', seen);
+  child.on('exit', (code, signal) => {
+    const exitedAt = Date.now();
+    const arm = (delay: number) => {
+      armedAt = Date.now();
+      timer = setTimeout(() => {
+        timer = undefined;
+        immediate = setImmediate(() => {
+          immediate = undefined;
+          if (settled()) return;
+          const now = Date.now();
+          if (lastData >= armedAt && now - exitedAt < capMs) {
+            arm(Math.max(1, Math.min(lastData + graceMs - now, exitedAt + capMs - now)));
+            return;
+          }
+          onSettle(code, signal);
+        });
+      }, delay);
+    };
+    arm(graceMs);
+  });
+  return () => {
+    if (timer) clearTimeout(timer);
+    if (immediate) clearImmediate(immediate);
+  };
 }
 
 /**
@@ -77,10 +137,12 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
     const tracked = new ProcSet();
     const poll = opts.track && child.pid ? setInterval(() => tracked.snapshot(child.pid!), 2_000) : undefined;
     poll?.unref();
+    let cancelSettle: (() => void) | undefined;
     const finish = (r: Omit<ExecResult, 'stdout' | 'stderr' | 'timedOut' | 'aborted' | 'ms'>) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      cancelSettle?.();
       if (poll) clearInterval(poll);
       if (opts.track && child.pid) {
         const left = reapLeftovers(child.pid, tracked);
@@ -120,6 +182,14 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
     });
     child.on('error', (err) => finish({ code: null, signal: null, spawnError: err.message }));
     child.on('close', (code, signal) => finish({ code, signal }));
+    if (opts.settleAfterExitMs !== undefined) {
+      cancelSettle = settleAfterExit(child, opts.settleAfterExitMs, () => settled, (code, signal) => {
+        // Whatever still holds the pipes is not the command: stop listening to it.
+        child.stdout!.destroy();
+        child.stderr!.destroy();
+        finish({ code, signal });
+      });
+    }
     child.stdin!.on('error', () => {
       // the child may exit before reading its input
     });

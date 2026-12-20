@@ -11,14 +11,48 @@
 
 ## Mihenk 1.0 candidate
 
-The [experimental standard](docs/standard.md) scores a single harness on
-autonomy, reliability, verification, coordination, recovery and long-horizon
-work. Any executable can implement the JSON interface. The **Mihenk Score**
-weights the six tracks equally. **Harness Lift** compares two participants
-chosen by the evaluator and never changes either score.
+The [experimental standard](docs/standard.md) (method revision 2) scores a
+single harness on autonomy, reliability, verification, coordination, recovery
+and long-horizon work, by outcomes only. Any executable can implement its JSON
+interface: it finishes a stage or asks about one of the task's topics, and the
+runner counts required clarifications apart from help. In revision 2 a grade
+runs in its own process and observes the submission only through a separate
+sandbox, so that a submission cannot certify itself. Revision 1, the first
+delivery, ran submitted code inside the judging process: a submission could
+certify itself, and its results are not valid.
 
-Run `node dist/cli.js standard --help` after building. The bundled examples
-calibrate the runner. No official 1.0 results have been issued.
+The **Mihenk Score** weights the six tracks equally. **Harness Lift** is a
+separate signed difference against a reference the evaluator chooses, only
+between complete runs of the same revision, suite, model and environment, and
+it never changes either score. Intervals are a nominal 95% bootstrap of
+independent task families, withheld with the reason when the families cannot
+support one. Operational metrics (time, timeouts, questions, resources) sit
+beside the score, never in it. A runner failure is `infra` only before the
+participant's first invocation, on a Docker daemon or transport error, or
+when the verdict process cannot start or load its grade; anything else after
+the participant starts is a failure. An attempt that stops on `infra` is kept
+as a void attempt and never scored; run files are not signed, so keeping
+evaluators to their void attempts needs an independent runner, which is not
+built.
+
+Every report names its execution mode at the top. Local mode isolates nothing:
+submitted code can find the grade through the process list, and a detached
+participant process can outlive its invocation and act during grading and
+later trials. It is for trusted scripts only and not comparable with isolated
+runs. Docker mode runs the participant, the verdict and each exercise in
+containers with no network and removes them after each invocation, so it is
+for offline participants only for now. Symlinks, FIFOs, sockets, device files
+and `.git` directories left in a workspace are not graded, though they count
+toward its budget.
+
+So far only scripted participants have been run, and Docker mode only on
+Docker Desktop on macOS arm64; a native Linux daemon and any real harness are
+untested (see [Reviewed and not reviewed](docs/standard.md#reviewed-and-not-reviewed)).
+
+This is an experimental candidate: every result is `publishable: false`,
+there is no leaderboard, and the equal weights and three repeats are design
+proposals, not validated constants. Run `node dist/cli.js standard --help`
+after building. No official 1.0 results have been issued.
 
 ## Existing issue-to-branch experiments
 

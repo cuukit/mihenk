@@ -1,18 +1,60 @@
-# Mihenk 1.0 candidate
+# Mihenk 1.0 candidate, method revision 2
 
 The standard evaluates a coding harness with a declared model and resource
-environment. A single participant earns a **Mihenk Score**. Selecting a
-baseline adds **Harness Lift** in points. Neither the presence nor the
-performance of another participant changes the score.
+environment, by outcomes only: it never requires or rewards an architecture,
+a number of agents, steps or tokens. A single participant earns a **Mihenk
+Score**. Choosing a reference participant adds **Harness Lift**, a separate
+signed difference in points. Neither the presence nor the performance of
+another participant changes a score.
 
-**Status: experimental.** There is no official 1.0 suite or leaderboard yet.
-Every result carries `publishable: false`. The six examples exercise the
-protocol. They are too small, public and short to rank products.
+**Status: experimental candidate.** It is not publishable. There is no
+official 1.0 suite, no official result and no leaderboard. Every output
+carries `status: "experimental"` and `publishable: false`. The equal track
+weights, the three repeats, the interval floor and the workspace budget below
+are design proposals, not validated constants. The bundled suites exercise
+the protocol; they are too small, public and short to rank anything.
 
-## Reproduce the calibration
+## What revision 1 got wrong
 
-From the repository root with Node 22 and pnpm installed, run the following
-commands. Pick a new output filename on each run.
+The first delivery, revision 1, is not a valid measurement and its results
+must not be used. Its judge loaded the submitted code inside the process that
+issued the verdict, so a submission could certify itself: it could print the
+pass marker, patch the assertion library or read the grade's oracle. A
+participant that did no work could score full marks, and could also turn a
+trial it was losing into an infrastructure failure. Its calibration only
+showed that a cooperative reference passes; it never showed that a
+non-cooperative submission fails. Revision 1 also counted help as the
+participant reported it.
+
+Revision 2 changes what a trial measures, so its runs are never scored or
+compared with revision 1 runs (see [Method revision](#method-revision)).
+
+## Layers
+
+| Layer | Code | Does |
+| --- | --- | --- |
+| Engine | `src/standard/engine.ts`, `src/standard/docker.ts`, `src/standard/scenarios.ts` | Runs one trial: copies the base tree, drives the participant stage by stage, answers questions, writes injections, snapshots milestones and has them graded. Records an outcome, observed counts and, in Docker mode, resources. |
+| Suite | `src/standard/suite.ts`, `standard/example/`, `standard/scenarios/` | Loads and validates `suite.json` and fingerprints the whole task tree. |
+| Scoring | `src/standard/scoring.ts` | Validates trial records against the suite and computes the score, the lift, their uncertainty and the operational metrics. |
+
+`src/standard/cli.ts` joins them: `mihenk standard check | run | pair | score | lift`.
+
+## Method revision
+
+Every run records `revision`; the current one is **2**. It changes whenever
+what a trial measures changes.
+
+- A run without `revision` is revision 1.
+- `score`, `lift` and the report refuse a run of any other revision, older or
+  newer, with a message that names its revision and the current one. A run is
+  never re-read under rules it was not recorded under.
+- Runs of different revisions are never scored together or compared.
+
+## Running it
+
+From the repository root with Node 22 and pnpm installed. Pick a new output
+filename on each run: `--out` never overwrites a file. The file is reserved
+before the first trial, so a taken name fails at once.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -24,115 +66,452 @@ node dist/cli.js standard run standard/example --participant reference \
 node dist/cli.js standard score standard/example check.json
 ```
 
-The check runs an unchanged submission and the supplied reference once per
-task. It requires the first to fail and the second to pass unaided. The
-reference script knows the solutions and should score 100. This is a check
-of the machinery only.
+`check` runs a no-op participant and the supplied reference once per task. It
+requires the first to fail and the second to pass without help. In Docker mode
+the no-op runs `node` from the participant image, so that image must have
+`node` on its path for `check`. It checks the machinery with a cooperative
+reference only; it does not show that hostile submissions fail. That is what
+the engine's hostile-submission tests are for.
 
-For a comparison, supply two trusted executables. Use absolute script paths.
-The executable is responsible for configuring the declared model. The
-runner invokes each command directly, with no shell interpolation.
+Every report from `run`, `pair`, `score` and `lift` names its execution `mode`
+(`trusted-local` or `docker`) at the top, beside a line on what that mode
+isolates. A local-mode report says that local runs isolate nothing and are not
+comparable with isolated runs; `lift` refuses to compare runs of different
+modes.
+
+For a comparison, supply two executables. The executable configures the
+declared model. The runner invokes each command directly, without a shell.
 
 ```sh
 node dist/cli.js standard pair "$SUITE" --baseline A --participant B \
-  --model "$MODEL_AND_EFFORT" --environment "$IMAGE_AND_LIMITS" --out pair.json \
-  -- "$ADAPTER_A" ::: "$ADAPTER_B"
+  --model "$MODEL_AND_EFFORT" --environment "$ENVIRONMENT" --out pair.json \
+  -- "$COMMAND_A" ::: "$COMMAND_B"
 node dist/cli.js standard score "$SUITE" pair.json
 node dist/cli.js standard lift "$SUITE" single-a.json single-b.json
 ```
 
-The pair command alternates the first participant by task and repeat.
-Separate runs can also be paired, but time of day and model drift can then
-confound the estimate. Recompute from the raw records using the original
-build. The CLI checks the suite fingerprint and engine build. Lift requires
-the same model and environment labels and matching runtime metadata.
-Record exact participant versions in the labels. The labels are declarations,
-not independent observations of calls, compute, provider versions or spend.
+`pair` alternates which participant goes first by task and repeat. With an odd
+number of repeats (three by default) the order cannot be balanced within a
+task: one participant goes first twice. Separate runs can also be compared with
+`lift`, but time of day and model drift then confound the estimate. `score` and
+`lift` recompute everything from the raw trial records with the engine build
+that produced them; totals saved in a file are ignored. The model and
+environment labels are declarations, not observations of calls, compute,
+provider versions or spend.
 
-## Score and sampling unit
+## Participant protocol
 
-For each task, divide successful trials by scheduled repeats. An autonomy
-trial must also report zero interventions. A reliability task earns one only
-if **every** repeat passes. Failures and participant timeouts earn zero.
-Every stage must pass for the trial to pass. Each track is the arithmetic
-mean of its task values, multiplied by 100. The Mihenk Score is the
-arithmetic mean of the six track scores. Each track therefore accounts for
-one sixth regardless of its size. These are proposed weights. The suite
-fingerprint fixes the repeat count, which particularly affects reliability.
+A participant is any executable. The runner starts it once per turn in the
+task's checkout, a fresh copy of `<id>/base/` for each repeat.
 
-A score of 78 means a mean of 78 across the six track percentages under
-that exact protocol, task distribution and environment. It cannot be
-interpreted as the probability of fixing an arbitrary issue.
+**Request.** One JSON line on stdin:
 
-| Track | Evidence | Limitation of the example |
+```json
+{"version":"1.0","task":"pricing","stage":1,"stages":2,"issue":"…","remainingMs":59870,
+ "topics":{"rounding":"How a price is rounded to the cent","currency":"Which currency amounts are in"}}
+```
+
+Stages count from 1. `remainingMs` is what is left of the trial's single
+deadline, which all stages and all turns share. `topics` is present when the
+task has topics. After a question the next request also carries `reply`:
+
+```json
+{"version":"1.0","task":"pricing","stage":1,"stages":2,"issue":"…","remainingMs":51200,
+ "topics":{"rounding":"…","currency":"…"},"reply":{"question":"rounding","answer":"…"}}
+```
+
+**Response.** The participant edits the working tree, then writes exactly one
+JSON document to stdout (16 KiB at most) and exits 0:
+
+- `{"status":"done"}`: the stage is finished.
+- `{"status":"question","question":"<key>"}`: ask one question. A key matches
+  `^[a-z0-9][a-z0-9_-]{0,179}$`.
+
+`{"help":0}` is accepted as an alias of `done` for participants written for
+revision 1. Any other document, `{"help":n}` with n > 0 included, a nonzero
+exit or malformed output is a protocol violation and the trial is `failed`.
+A participant does not report help; the runner counts it.
+
+### Topics and the three kinds of question
+
+A task may declare `topics`: a map from key to a one-line description of what
+its owner can be asked. The descriptions go to the participant with every
+request; the answers never do. Most tasks are meant to have topics, so their
+presence says nothing about whether asking is needed.
+
+A task may declare `interaction: {stage, required, optional?}`, answers keyed
+by topic. A question re-invokes the participant in the same checkout and
+stage, as a fresh process, with `remainingMs` reduced by all time spent so far
+and `reply` set:
+
+| Question | Reply | Counted as |
 | --- | --- | --- |
-| Autonomy | Correct result without human help | Intervention counts are self-reported |
-| Reliability | Success on every fresh repeat | Three trials give limited resolution |
-| Verification | The delivered regression test passes on the fix and fails on a known defect | One defect cannot demonstrate broad test quality |
-| Coordination | A component hand-off and integrated behavior both pass | Sequential integration does not test parallel conflicts |
-| Recovery | A prescribed file rolls back after the first milestone and the harness resumes with a cold home | One failure mode |
-| Long horizon | Later requirements preserve earlier behavior and every milestone passes | Four short stages cannot establish hours of autonomy |
+| A **required** key (the issue leaves it genuinely open), at its stage, first time | the answer | `clarifications` + 1 |
+| An **optional** key (the issue already settles it), at its stage, first time | the answer | `help` + 1 |
+| Anything else: an unknown key, another stage, a key already answered | `null` | `help` + 1 |
 
-**Harness Lift** is B's score minus A's score. It uses the same six weights
-and paired task IDs. Wins, ties and losses count tasks by their score
-difference and have no influence on the weights. The estimate captures
-the entire change between the two configurations. To attribute gains to
-a particular component, change only that component across the pair.
+An answer is never sent before it is asked for. A stage gets at most eight
+invocations, questions included (`STAGE_TURNS`); one more fails the trial.
+The runner does not penalise finishing without asking. Whether an answer was
+used correctly, or a guess happened to be right, is decided only by the hidden
+grade. A task that needs a clarification is written so that guessing does not
+work: its issue does not say to ask or name the key, the answer is a specific
+value that cannot be picked from listed options, and the grade checks it under
+more than one variant, so a hard-coded constant fails.
 
-The 95% percentile interval resamples whole tasks within each track,
-preserving pairs, with 10,000 draws and seed 20261210. The engine withholds
-the interval below five tasks in any track or when the interval collapses.
-This guard is not a power analysis. The interval describes task sampling,
-with observed repeats fixed. It does not account for shared repositories,
-dependence between tasks, training contamination or provider drift.
+**What help and clarifications mean.** `help` counts questions that were not a
+required clarification: the participant asked for something the issue had
+already settled, or that the task had no answer for. `clarifications` counts
+required questions answered, each at most once. Both are observed by the
+runner, never self-reported.
 
-## External participant and suite contracts
+### Injections
 
-- `src/standard/suite.ts` loads `suite.json`. It requires a version, name,
-  3–100 repeats and all six tracks. Each task declares an ID, track, ordered
-  issue strings and a total time limit in seconds. Recovery tasks also name
-  one top-level base file as `rollbackFile`. The normalized manifest, base
-  files, executable bits and judges determine the suite fingerprint. Give
-  held-out tasks opaque IDs. Keep judges self-contained and pin external
-  dependencies in the environment.
-- `src/standard/engine.ts` starts the participant in a new copy of
-  `<id>/base/` for each repeat. Read a single JSON object from stdin with
-  `version, task, stage, stages, issue, remainingMs`. Stages start at 1.
-  Write the solution into the working tree and return exactly one JSON
-  object such as `{"help":0}` on stdout (16 KiB maximum). Count every
-  human intervention in that stage. A nonzero exit or malformed response
-  fails the trial. The next stage starts a new process with the previous
-  edits. Recovery replaces the named file from base before stage two.
-- The grader snapshots each milestone and evaluates it after the last
-  stage. The trusted `<id>/grade.cjs` runs in a separate copy. Use
-  `process.cwd()` for the submission and `Number(process.argv[2])` for
-  the milestone. Throw an assertion on failure and export a promise for
-  asynchronous checks. The judge may invoke other languages. Successful
-  completion must return normally. Exit 1 fails, other errors or a 30 s
-  judge timeout are infrastructure failures. No judge output is returned
-  to participants.
-- `src/standard/scoring.ts` computes from trial records. Missing, duplicate,
-  unknown or unresolved infrastructure trials invalidate the score. Saved
-  totals are ignored. Preserve the raw JSON privately. It contains task IDs.
-  Output files are created exclusively and cannot overwrite a previous run.
+A task may declare `injections`: before the first turn of stage N (N ≥ 2) the
+runner writes each entry's `content` to its relative `file` in the checkout.
+Every existing component of the path must be a directory, not a link; the
+target is removed and rewritten, never written through a link. A participant
+that turns the path into something else fails the trial; a bad manifest is
+refused when the suite loads.
 
-## Requirements before an official release
+### Home, temporary files and rollback
 
-Only run trusted executables, judges and submissions on a disposable host.
-Local scratch directories, filtered environments and process cleanup do
-not enforce a filesystem or network boundary. A same-user process could
-find a judge or tamper with records. The format does not attest model
-identity, enforce equal token spend or sign submissions.
+One home rule holds in both modes. Each trial has its own `HOME` outside the
+workspace. It persists across the turns and stages of the trial and is
+replaced by an empty one at a recovery boundary. `/tmp` is fresh for every
+invocation: a per-invocation directory locally, a fresh tmpfs in Docker.
 
-An independent release needs a frozen held-out suite, repository diversity,
-predeclared task sampling and weights, calibrated negative solutions and
-review of alternative valid fixes. Include genuinely long workflows, real
-integration conflicts, ambiguity and several injected failures. Estimate
-sample sizes and uncertainty with repository dependence. Repeat the
-protocol on independently operated runners with isolated filesystems,
-metered inference, controlled network access and audited intervention logs.
-Publish the exact suite and environment identifiers with any future score.
-Task selection, budgets and graders must be fixed before seeing results.
+A recovery task declares `rollback: true`. Before stage 2 the **whole
+checkout** is restored to the base tree: every edit and every extra file from
+stage 1 is lost, including any backup the participant left in the checkout,
+and `HOME` starts empty. The stage-2 issue says that the work was lost.
+
+### What the graded tree contains
+
+Snapshots, exercise copies and `read` see only directories and regular files:
+
+- symlinks, FIFOs, sockets and device files the participant leaves in its
+  workspace are never followed and are not part of the graded tree;
+- a hard-linked regular file is copied by its content;
+- directories named `.git` are dropped;
+- all of these still count toward the workspace budget.
+
+Leaving such entries does not fail a trial, as ordinary tools create them. A
+workspace root replaced by a link does fail it.
+
+### Workspace budget
+
+After every participant invocation and before every snapshot, the checkout
+must stay within 64 MiB, 20,000 entries and a depth of 32. Over the budget
+the trial is `failed`. The budget is a check after the fact, not a live quota:
+in Docker the workspace and home are bind mounts on the host's disk, and
+during an invocation a participant can write more than the budget until the
+check runs.
+
+## Grading: two processes
+
+A grade never runs submitted code in the process that decides the verdict.
+
+- The **verdict process** loads only the task's trusted `grade.cjs` and what
+  it requires from the task directory. It never has the submission on disk.
+  `grade({ stage, exercise, read })` resolves to pass a milestone and throws
+  to fail it.
+- `exercise(source, input, options)` runs a short body of code against the
+  submission in an **exercise sandbox**: a separate process (local) or a
+  separate container in the judge image (Docker), on a fresh writable copy of
+  the stage's submitted tree. The sandbox knows nothing of the task: no grade
+  path, no task directory, no expected values, no network, no credentials.
+  It returns an observation (`ok` with a JSON value, `error` or `timeout`).
+  The grade computes the expected values itself and compares.
+- `read(path)` returns one plain file of the submitted tree as a string
+  (1 MiB at most), never evaluated.
+- Per stage at most 200 exercises and 120 s of exercise time; over a limit
+  the stage fails.
+
+Observations are validated before the grade sees them: at most 256 KiB, a
+nesting depth of at most 64 and plain JSON types only; anything else reaches
+the grade as `{status: 'error', message: 'invalid observation'}`. Grades
+compare observations without building diffs or messages whose size depends on
+them, and fail with a short fixed message.
+
+What the sandbox can and cannot do: submitted code runs in the same process as
+the exercise harness, so it can read the exercise's source and input, and it
+can replace what the harness reports. That does not help it. Expected values
+never enter the sandbox, not in the source, the input or the files, so a
+forged observation still has to be the right observation, which is what a
+correct implementation returns. A submission can only influence the
+observations it returns, never the comparison. No grade output reaches the
+participant.
+
+## Outcomes: who controls what
+
+| Outcome | Produced by |
+| --- | --- |
+| `passed` | the trusted grade, for every stage's milestone |
+| `failed` | a grade that rejects, and everything that goes wrong after the participant's first invocation has started, except the three `infra` cases below |
+| `timeout` | the participant's own deadline |
+| `infra` | the runner only, in the cases below |
+
+The boundary between `failed` and `infra` is drawn by time:
+
+- **`infra` before the first invocation.** Anything that goes wrong before the
+  participant's first invocation of a trial has started: preparing the trial,
+  the probes (a missing participant executable is found by a probe before the
+  run), the base snapshot, starting that first process or container.
+- **`infra` from the Docker client.** At any time, when the Docker client
+  itself reports a daemon or transport error.
+- **`infra` from the verdict process before it asks.** When the trusted
+  verdict process cannot be started or cannot load the grade, before it has
+  requested its first exercise.
+- **`failed` for everything else after the first invocation started**: any
+  error in the runner while it handles the workspace, home, injections,
+  rollback, snapshots, the budget, exercise copies, exercise results, the
+  reply to the verdict process or cleanup; a verdict process that crashes, is
+  killed or times out after it requested an exercise; any exit code or output
+  of the participant; a protocol violation; too many turns.
+
+The engine implements this as one guarded region with a single mapping, not
+case by case, and a trial evaluation never rejects except on abort. Before the
+runner writes or copies inside a tree the participant touched (an injection,
+the rollback, a snapshot, an exercise copy, cleanup), it resets modes without
+following links, so a read-only or unreadable tree left by the participant
+does not stop it.
+
+What remains: a participant might still provoke a Docker daemon or transport
+error, for example by exhausting the host's disk through the bind-mounted
+workspace or home before the budget check runs, and that is `infra`. A memory
+or PID limit reached is recorded (`oomKilled`, `pidsExhausted`), and does not
+by itself fail a participant that answered and passes the grade.
+
+### Void attempts
+
+An `infra` trial ends the attempt. So does a change of the suite, the runtime
+or the participant files during the run. The CLI does not delete the result:
+it writes the run file with `status: "void"`, the trials so far and the
+reason. `score` and `lift` refuse a void run. A complete run has `status:
+"complete"`. An official result, if one is ever issued, must list its void
+attempts, so an evaluator cannot discard a run it does not like and try again
+unseen.
+
+The void status and the run files themselves are not authenticated: whoever
+holds a file can edit it or delete it, a void attempt included. Holding an
+evaluator to its void attempts needs a signed record from an independent
+runner. That is not built.
+
+## Score
+
+For each task, divide passing trials by scheduled repeats. A trial passes only
+if every stage's milestone passes.
+
+- **Autonomy:** a trial with `help > 0` is not an autonomous pass. Help gates
+  this track only.
+- **Clarifications** never lower a score.
+- On every track `help` and `clarifications` are reported as operational
+  metrics.
+- **Reliability:** a task earns 1 only if **every** repeat passes, else 0.
+- Failures and timeouts earn 0.
+
+Each track score is the arithmetic mean of its task values, times 100. The
+Mihenk Score is the arithmetic mean of the six track scores: each track counts
+one sixth whatever its size. The suite fingerprint fixes the repeat count,
+which particularly affects reliability.
+
+**A score of 78** means a mean of 78 across the six track percentages, under
+that exact suite, method revision, declared model and environment. It is not
+the probability of fixing an arbitrary issue, it does not carry over to
+another suite, and scores from different suites, revisions, models or
+environments are not comparable.
+
+| Track | Evidence | Limitation of the bundled suites |
+| --- | --- | --- |
+| Autonomy | Correct result without help | Few tasks; help counts questions only, not every kind of outside input |
+| Reliability | Success on every fresh repeat | Three repeats give limited resolution |
+| Verification | The delivered regression test passes on the fix and fails on a known defect | One defect cannot show broad test quality |
+| Coordination | A component hand-off and integrated behaviour both pass | Sequential integration does not test parallel conflicts |
+| Recovery | The whole checkout rolls back after the first milestone and the harness resumes with a cold home | One failure mode per task |
+| Long horizon | Later requirements keep earlier behaviour and every milestone passes | A few short stages cannot establish hours of autonomy |
+
+### Validation
+
+Scoring refuses, rather than repairs, any run that does not match its suite:
+
+- revision 2 and `status: "complete"`;
+- every planned repeat of every task present, none duplicated, none unplanned;
+- outcome `passed`, `failed` or `timeout` (`infra` belongs to a void run);
+- `help` and `clarifications` non-negative integers, `clarifications` at most
+  the number of required keys, both together at most eight per stage;
+- elapsed time finite and non-negative, and within the task budget for a pass;
+- a participant payload (below), and no unknown fields in a run, trial or
+  resource record;
+- resource records (Docker mode) for stages the task has, stages in order and
+  invocations from 1 without gaps or duplicates, finite non-negative times,
+  integer memory, finite CPU, boolean limit flags, and, for a pass, every
+  stage present with one more invocation per question.
+
+## Participant payload and environment
+
+A run separates **what** was evaluated from **where**:
+
+- The **participant payload** is the command (argv) and, in local mode, the
+  sha256 of every absolute path in it that names a regular file, the
+  executable included; in Docker mode, the participant image id.
+- The **environment identity** is the mode and, in Docker mode, the judge
+  image id, the memory, CPU and PID limits, the platform, the Docker daemon
+  version and the uid and gid; plus the engine build and the host runtime
+  (Node version, platform, OS release, architecture, CPU model and count).
+
+Both are recorded before the run and checked again after it; if either
+changed, the attempt is void.
+
+## Harness Lift
+
+Harness Lift is participant B's score minus reference A's score, in points,
+with the same six weights and tasks paired by ID. The evaluator chooses the
+reference. Both absolute scores are reported beside it (`referenceScore`,
+`participantScore`) and are never changed by it. `difference` is
+`participantScore − referenceScore`, computed from those same two numbers.
+The pair is computed once, in an order that does not depend on which run is
+named first; naming them the other way round negates the difference, every
+track difference and the interval and swaps wins and losses, exactly. Wins,
+ties and losses count tasks by their difference and have no influence on the
+weights. The lift captures the whole change between two configurations; to
+attribute it to one component, change only that component.
+
+A lift compares participant payloads; it never requires them to be equal. It
+requires everything else to match, and a refusal names every field that
+differs:
+
+- the method revision (both must be the current one, and complete);
+- the suite fingerprint, and therefore the tasks and the repeats;
+- the declared model and environment labels;
+- the environment identity above.
+
+In Docker mode `pair` runs each slot in its own image: `--docker-image` for
+the participant and `--baseline-image` for the reference (by default the
+same image). Both must resolve to the same environment.
+
+## Uncertainty
+
+Tasks that share a repository, a code base or an author are not independent.
+Each task may declare a `family`; the tasks of one family are resampled
+together.
+
+The interval is a **nominal 95% percentile bootstrap**: 10,000 draws, seed
+20261210, the same draws whatever the order of trials or tasks. Families are
+grouped into strata by the set of tracks they cover, and each draw resamples,
+with replacement, as many families as each stratum holds. Every draw keeps
+every track, and a family that spans tracks keeps its tasks together. A family
+may hold several tasks of one track, and families may differ in size; each
+track score in a draw is the mean over the tasks drawn. A percentile bootstrap
+over few families **under-covers**: its real coverage is below 95%, by an
+amount that grows as families get fewer.
+
+For Harness Lift the resample is paired: each draw takes the same families for
+A and B, and the interval is that of the difference.
+
+No interval is shown, and `withheld` says why, when:
+
+- any task declares no family (its independence is unknown);
+- any stratum has fewer than five families (`MIN_FAMILIES_PER_STRATUM`); the
+  output lists each stratum with its family count. **Five is a floor below
+  which no interval is shown, not the result of a power analysis**; meeting
+  it does not make an interval precise;
+- every draw gives the same value.
+
+The interval describes the sampling of families with the observed repeats
+fixed. It does not account for repeat-to-repeat variation beyond what the task
+values carry, training contamination, provider drift or how the tasks were
+chosen.
+
+## Operational metrics
+
+Each result carries `operationalMetrics` beside the score, never inside it:
+mean and total elapsed time, timeouts and timeout rate, help and
+clarification totals and means, and the number of trials with help. In Docker
+mode it also carries resources: invocations, total wall time, sampled
+invocations and samples, peak sampled memory, sample-weighted mean CPU, OOM
+kills and PID exhaustions. A measure that was not taken is `null`, never zero:
+local mode has no resources, and invocations with no samples have no memory or
+CPU figure. A pair carries `operationalDelta`, B minus A; a measure missing on
+either side is `null`. None of these is a weight, a threshold or a tie-break.
+
+## Isolation modes and their limits
+
+**Local mode** (the default) runs the participant, the verdict process and the
+exercise sandbox as host processes with a filtered environment. It gives **no
+isolation**: no filesystem, network or process boundary. A participant, or
+submitted code in an exercise, can read the task directory and the grade (the
+process list alone names the grade's path), reach the network or tamper with
+other files of the same user. Nor does it contain processes: a participant
+process that detaches can outlive its invocation and act during grading and
+during later trials. The runner settles each invocation at its deadline
+regardless, but it cannot reap an escaped process. Local mode is therefore
+for trusted scripts and trusted suites only, and its results are not
+comparable with isolated runs. Use absolute paths. In Docker mode the
+container is removed after each invocation, so nothing of the participant
+survives it.
+
+**Docker mode** (`--docker-image IMAGE --judge-image IMAGE [--memory-mib N]
+[--cpus N] [--pids N]`, and `--baseline-image IMAGE` for `pair`) runs the
+participant in its image and the verdict process and every exercise in the
+judge image, each in its own container. `--judge-image` is required: the
+verdict never runs in an image the participant chose. As specified:
+
+- no network (`--network none`), so a participant cannot reach a model:
+  **Docker mode is for offline participants only**; it has no model access
+  yet;
+- read-only root filesystem, a fresh tmpfs for `/tmp`; the participant gets
+  the workspace and its trial home as its only writable mounts; the exercise
+  container gets only its fresh copy; the verdict container gets the task
+  directory read-only and no submission;
+- all capabilities dropped, `no-new-privileges`, an explicit non-root
+  `--user uid:gid`, memory, CPU and PID limits (default 1024 MiB, one CPU,
+  128 PIDs);
+- no Docker socket, host home, git credentials or host environment inside;
+- the participant never sees the task directory;
+- every container is labelled with the runner and a deadline and removed when
+  its workload ends. If the runner stops abnormally, three things limit what is
+  left: an exit hook removes this runner's containers when the Node process
+  exits (it cannot run after a hard kill); the next start sweeps containers of
+  runners that are gone and containers past their deadline; and, when the image
+  has a `timeout` executable, an in-container deadline kills the workload. An
+  image without `timeout` has no in-container deadline, and a container of a
+  hard-killed runner then runs until the next sweep;
+- no silent fallback to a host process: a container the runner cannot start
+  is `infra`.
+
+The images are resolved to immutable ids before the run and again after it.
+Docker mode needs a local Unix-socket daemon. Containers share the host
+kernel: they are not a boundary against a kernel exploit, and the limits bound
+resources, not timing noise from other work on the host.
+
+## Suite contract
+
+- `suite.json` declares a version, a name, 3–100 repeats and all six tracks.
+  Each task declares an ID, a track, ordered issue strings and a total time
+  limit in seconds, and optionally `family`, `topics`, `interaction` and
+  `injections`. Recovery tasks declare `rollback: true`.
+- The normalised manifest, base files, executable bits and grades determine
+  the suite fingerprint. Give held-out tasks opaque IDs. Keep grades
+  self-contained and pin external dependencies in the judge image.
+- A grade exports `async function grade({ stage, exercise, read })`. It must
+  never require, import or evaluate anything from the submission, and must
+  never send expected values into an exercise (not in the source, the input
+  or the files).
+- Keep raw run files private: they contain task IDs.
+
+## Before any official release
+
+None of this is in place yet. An independent release needs a frozen held-out
+suite, repository diversity, predeclared task sampling and weights, calibrated
+negative solutions and review of alternative valid fixes; genuinely long
+workflows, real integration conflicts, ambiguity and several injected
+failures; sample sizes estimated with repository dependence; a list of every
+void attempt beside every result; and the protocol repeated on independently
+operated runners with isolated filesystems, metered inference, controlled
+network access and audited logs. The format does not attest model identity,
+enforce equal token spend or sign submissions. Task selection, budgets,
+weights and grades must be fixed before seeing results.
 
 ## Existing product experiments
 
@@ -146,3 +525,21 @@ and false completion rates, replies, tool time and cost differences.
 A shared-cap overrun or missing usage blocks a paired verdict under that
 option. Differences in permissions, delivery, isolation and provider error
 handling remain visible. These results do not enter the 1.0 candidate.
+
+## Reviewed and not reviewed
+
+Exercised so far:
+
+- Docker mode on Docker Desktop on macOS arm64 only;
+- local mode on the same machine;
+- scripted participants only: the bundled references and the negative and
+  hostile controls.
+
+Not exercised:
+
+- a native Linux Docker daemon, root or rootless;
+- judge images with other Node versions;
+- a participant exhausting the host disk through the bind-mounted workspace
+  or home;
+- the per-stage exercise limits run to exhaustion;
+- any real harness: no participant that drives a model has ever been run.
