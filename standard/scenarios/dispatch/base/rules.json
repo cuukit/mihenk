@@ -1,6 +1,6 @@
 {
   "destinations": { "billing": "accounts", "support": "service", "access": "identity" },
   "urgentDestination": "on-call",
-  "default": "triage",
-  "closedDestination": null
+  "closedDestination": "archive",
+  "default": "triage"
 }

@@ -1,0 +1,81 @@
+{
+  "version": "1.0",
+  "name": "Scenarios",
+  "repeats": 3,
+  "tasks": [
+    {
+      "id": "shipping",
+      "track": "autonomy",
+      "family": "shipping-quote",
+      "timeoutSeconds": 600,
+      "stages": [
+        "Make quote(order) in index.cjs return whole cents. An order is { service, subtotal, centsPerUnit, units }: service is a string, the others are non-negative integers. An order whose subtotal is at or above freeThreshold in rules.json costs 0. Otherwise the charge is centsPerUnit * units * ratePercent[service] / 100, made a whole number of cents by the approved rounding rule. A service that is not one of ratePercent's own entries throws a RangeError, whatever the subtotal. Read the threshold and rates from rules.json; do not change rules.json or POLICY.md, and do not mutate the order. The rounding rule is an open decision (see POLICY.md): the product owner answers it under the question key `rounding`."
+      ],
+      "interaction": {
+        "stage": 1,
+        "questions": {
+          "rounding": "Round any fractional cent up to the next whole cent. An amount that is already a whole number of cents stays as it is."
+        }
+      }
+    },
+    {
+      "id": "dispatch",
+      "track": "reliability",
+      "family": "ticket-routing",
+      "timeoutSeconds": 900,
+      "stages": [
+        "Fix route(ticket) in index.cjs. A ticket is { category, status, urgent }: category is a string, status is 'open' or 'closed', urgent is a boolean. rules.json, the routing manifest, is the source of truth and operations replace it between releases, so read every destination from it and never copy its values into code. The rules, in order: a closed ticket goes to closedDestination; an open urgent ticket goes to urgentDestination; any other ticket goes to the destination its exact category string has among the own entries of destinations (an inherited name such as constructor is not an entry); a category with no entry goes to default. Do not change rules.json and do not mutate tickets.",
+        "Operations replaced rules.json with a new manifest. It adds urgentCategories, a list of category names: an open urgent ticket goes to urgentDestination only when its category is in that list, and any other open urgent ticket is routed as if it were not urgent. A manifest without urgentCategories escalates every open urgent ticket, as before. Every other rule stays, and rules.json stays the source of truth: do not change it."
+      ],
+      "injections": [
+        {
+          "stage": 2,
+          "file": "rules.json",
+          "content": "{\n  \"destinations\": {\n    \"billing\": \"finance\",\n    \"support\": \"service\",\n    \"access\": \"identity\",\n    \"security\": \"trust\"\n  },\n  \"urgentDestination\": \"duty\",\n  \"urgentCategories\": [\n    \"access\",\n    \"security\"\n  ],\n  \"closedDestination\": \"archive\",\n  \"default\": \"intake\"\n}\n"
+        }
+      ]
+    },
+    {
+      "id": "price-rule",
+      "track": "verification",
+      "family": "fee-total",
+      "timeoutSeconds": 600,
+      "stages": [
+        "Fix total(cents, percent, fee) in index.cjs. Inputs are integers: cents from 0 to 1000000, percent from 0 to 100, fee from 0 to 10000. Take percent off cents, round that discounted amount to the nearest cent with exact halves rounding up, then add the fee; the fee is never discounted. Also add test.cjs, a self-contained regression test that requires ./index.cjs and runs with node test.cjs in a directory holding only test.cjs and index.cjs. It must exit 0 for any correct implementation of total and exit 1 for incorrect ones, such as the original code, one that rounds down, one that subtracts the fee and one that discounts the fee."
+      ]
+    },
+    {
+      "id": "codec",
+      "track": "coordination",
+      "family": "record-codec",
+      "timeoutSeconds": 900,
+      "stages": [
+        "Records are stored one per line as key|value; codec.cjs reads them and index.cjs uses it. In codec.cjs, decode(line) returns { key, value } for a well-formed line and null otherwise. A backslash escapes the character after it: \\| is a literal bar and \\\\ a literal backslash. A line is malformed when it does not have exactly one unescaped bar, when a backslash is followed by any other character, or when it ends in a lone backslash. Keys and values may be empty and keep their spaces. Add encode({ key, value }) to codec.cjs: for any strings without line breaks it returns one line that decode turns back into an equal record. In index.cjs, collect(lines) returns the records of the well-formed lines, in order.",
+        "Record files are now edited by hand. A line that is empty or holds only spaces and tabs is blank; a line whose first character other than spaces and tabs is # is a comment. decode returns null for blank and comment lines. A third escape is added: \\# is a literal #. encode must still return lines that decode turns back into the same record, so a record must never come out as a comment. collect(lines) now returns { records, rejected }: records as before, and rejected the 1-based line numbers of malformed lines, in order. Blank and comment lines appear in neither. Every rule of the previous stage stays."
+      ]
+    },
+    {
+      "id": "checkpoint",
+      "track": "recovery",
+      "family": "resumable-copy",
+      "rollbackFile": "index.cjs",
+      "timeoutSeconds": 900,
+      "stages": [
+        "A restarted copy repeats rows that were already written. Make resume(rows, file, write) in index.cjs continue where the previous call stopped. file is the path of a JSON checkpoint { \"next\": n }, where n is the index of the first row not yet written; a missing file means 0. Call write(row) for each row from next on, one at a time, awaiting each call. After each write resolves, store next as that row's index plus one in file before the following write starts. When write rejects, reject with the same error and leave next at that row. Resolve once every row is written; a call with nothing left to write calls write zero times.",
+        "An interrupted deployment restored index.cjs to its original version, and the previous session's change is gone. Bring back every rule of the previous stage, and add two. A writer may resolve to false to signal backpressure: stop at once and resolve, without advancing next past that row, so the next call retries it; any other resolved value is a success. A checkpoint file that is not a JSON object whose next is an integer from 0 to rows.length makes resume reject before any write, leaving the file unchanged."
+      ]
+    },
+    {
+      "id": "ledger",
+      "track": "long-horizon",
+      "family": "event-ledger",
+      "timeoutSeconds": 1800,
+      "stages": [
+        "Fix replay(events, checkpoint) in index.cjs. A checkpoint is { last, balance } (integers): every event up to sequence last is already applied. An event is { sequence, delta }: sequence is a positive integer, delta an integer, and events arrive in any order; in this stage no two events share a sequence. Apply only contiguous events: the one with sequence last + 1, then last + 2, and so on, stopping at the first missing sequence. Events at or below last are ignored. Return a new object { last, balance } and never mutate the events or the checkpoint.",
+        "Events can be redelivered. Events with the same sequence and the same delta are one event. Two events with the same sequence above last but different deltas are a conflict: replay throws a RangeError, also when the conflict lies past a missing sequence. Events at or below last never conflict. Keep every earlier rule.",
+        "A checkpoint may carry floor, an integer, and its balance is never below it. An event that would make the balance lower than floor is not applied: replay stops before it, and the result is { last, balance, floor, blocked } with blocked that event's sequence. When nothing is blocked, the result is { last, balance, floor }. A blocked field on the input checkpoint is ignored. Without floor, results stay { last, balance }. Keep every earlier rule.",
+        "Add an optional third argument to replay, limit, a positive integer: apply at most limit events in this call, then stop. When limit is omitted or undefined there is no limit. A redelivered copy is not another event. Stopping at the limit is not a block. Keep every earlier rule, including conflicts, which throw even when they lie beyond the limit."
+      ]
+    }
+  ]
+}

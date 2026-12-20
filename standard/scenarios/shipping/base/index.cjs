@@ -1,3 +1,4 @@
+// Shipping quotes in integer cents. rules.json holds the approved settings.
 const rules = require('./rules.json');
 exports.quote = ({ service, subtotal, centsPerUnit, units }) => {
   if (subtotal >= rules.freeThreshold) return 0;

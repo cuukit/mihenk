@@ -8,7 +8,9 @@ export type ParticipantResponse =
   | { status: 'question'; question: string };
 
 /** Accept complete, bounded protocol responses. Counts are derived from the
- * dialogue by the runner. The original zero-help completion is an alias. */
+ * dialogue by the runner. The original zero-help completion is an alias of
+ * done; a self-reported help count above zero, or any other document, is a
+ * protocol violation. */
 export function parseParticipantResponse(stdout: string): ParticipantResponse | undefined {
   if (Buffer.byteLength(stdout) > RESPONSE_LIMIT) return;
   try {
@@ -26,8 +28,9 @@ export function parseParticipantResponse(stdout: string): ParticipantResponse | 
   }
 }
 
-/** Secret answers enter a stage only through one predeclared question key.
- * The engine enforces the turn budget and records the successful exchange. */
+/** Secret answers enter a stage (1-based) only through one predeclared question key.
+ * The engine enforces the turn budget, answers each key once per trial and
+ * records the exchange. */
 export function answerQuestion(task: Task, stage: number, question: string): string | undefined {
   const interaction = task.interaction;
   if (interaction?.stage !== stage || !Object.hasOwn(interaction.questions, question)) return;
