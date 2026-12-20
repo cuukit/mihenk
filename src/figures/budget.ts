@@ -26,6 +26,9 @@ const money = (x: number) => `$${x.toFixed(x < 1 ? 4 : 2)}`;
  * from which run, or that it was not.
  */
 export function fairnessLines(meta: RunMeta): string[] {
+  if (meta.options.sharedBudgetUsd !== undefined) {
+    return [`Every arm gets $${meta.options.sharedBudgetUsd} per attempt or the lower task limit. Enforcement varies by adapter and spending can exceed the cap.`];
+  }
   const honours = meta.budget?.honours ?? {};
   const b = meta.budget?.match ?? null;
   const tiersUsed = new Set(Object.values(meta.taskset.tasks).filter(isScoringTask).map((t) => t.tags.complexity));

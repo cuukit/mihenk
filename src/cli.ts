@@ -36,6 +36,7 @@ import { trustCheckedSlots } from './workspace/deps.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
+  mihenk standard --help                            independent 1.0 candidate and Harness Lift
   mihenk validate [task...] [--tasks <root>] [--offline] [--json] [--timings]
                   [--jobs n] [--min-free GB] [--quick]
                                                     prove tasks before they are admitted (merge tasks
@@ -57,8 +58,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     tasks, like validate, tolerate unwritten others)
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
-             [--match-budget <run>[:<arm>]] [--offline]
+             [--match-budget <run>[:<arm>] | --shared-budget-usd <amount>] [--offline]
              arms: lonca, claude-code (the headline baseline), claude-code/prompted (a reference, never public)
+             --shared-budget-usd asks every arm to use this USD limit per attempt or the lower task limit
              --match-budget caps the arms that honour a cap (claude-code/prompted) at <arm>'s median cost
              per complexity tier (default lonca) in an earlier run
   mihenk run --resume <id> [--tasks <root>] [--runs <dir>] [--retry-infra] [--force-resume]
@@ -158,6 +160,7 @@ function need<T>(v: T | undefined, what: string): T {
 }
 
 export async function main(argv: string[], write: (s: string) => unknown = (s) => process.stdout.write(s)): Promise<number> {
+  if (argv[0] === 'standard') return (await import('./standard/cli.js')).standardMain(argv.slice(1), write);
   const [cmd, ...rest] = argv;
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
     write(USAGE);
@@ -187,6 +190,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       'retry-infra': { type: 'boolean' },
       'force-resume': { type: 'boolean' },
       'match-budget': { type: 'string' },
+      'shared-budget-usd': { type: 'string' },
       json: { type: 'boolean' },
       html: { type: 'boolean' },
       out: { type: 'string' },
@@ -233,6 +237,14 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
   if ((v['retry-infra'] || v['force-resume']) && !v.resume) throw new UsageError('--retry-infra and --force-resume go with --resume <id>');
   if (v['match-budget'] !== undefined && v.resume) throw new UsageError('--match-budget goes with a new run: a resumed run keeps the caps it started with');
 
+  const shared = v['shared-budget-usd'];
+  if (shared !== undefined) {
+    if (cmd !== 'run' || v.resume !== undefined) throw new UsageError('--shared-budget-usd requires a new per-task run');
+    if (v['match-budget'] !== undefined) throw new UsageError('--shared-budget-usd and --match-budget cannot be combined');
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(shared.trim()) || !Number.isFinite(Number(shared)) || Number(shared) <= 0) {
+      throw new UsageError('--shared-budget-usd must be a positive USD amount');
+    }
+  }
   if (v.offline && !['run', 'validate', 'batch', 'merge-batch'].includes(cmd)) throw new UsageError('--offline goes with run, batch, merge-batch or validate');
   if (v.batch !== undefined && cmd !== 'batch') throw new UsageError('--batch goes with batch');
   if (v['merge-batch'] !== undefined && cmd !== 'merge-batch' && cmd !== 'validate') throw new UsageError('--merge-batch goes with merge-batch or validate');
@@ -366,6 +378,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         ...(sets.length ? { sets } : {}),
         ...(v.task?.length ? { taskIds: v.task } : {}),
         ...(matchBudget ? { matchBudget } : {}),
+        ...(shared !== undefined ? { sharedBudgetUsd: Number(shared) } : {}),
       });
       out(renderRun(paint, runFigures(r.meta, r.records), cols));
       out(paint('quiet', `stored in ${r.dir}\n`));

@@ -132,6 +132,8 @@ export type RunMeta = {
   taskset: { version: string; fingerprint: string; tasks: Record<string, TaskMeta> };
   /** `margin` is δ in points, declared before the run for later comparisons. */
   options: {
+    /** A common per-attempt ceiling. A lower task cap always wins. */
+    sharedBudgetUsd?: number;
     repeats: number;
     concurrency: number;
     sets: TaskSet[];
@@ -261,5 +263,7 @@ export type AttemptRecord = {
   infraTries?: { reason: string; costUsd: number | null }[];
   startedAt: string;
   endedAt: string;
+  /** Runner monotonic timer around adapter.run alone. Absent on earlier runs. */
+  toolMs?: number;
   wallMs: number;
 };

@@ -45,6 +45,7 @@ export type RunContext = {
   /** Where runs are stored: a place no tool may name. */
   runsDir: string;
   /** Per arm, the money cap per complexity tier that `--match-budget` set; absent: the task's own budget. */
+  sharedBudgetUsd?: number;
   budgetCaps?: Record<string, Partial<Record<string, number | null>>>;
 };
 
@@ -280,6 +281,7 @@ export type ToolTry = {
   adapterThrew?: string;
   /** What an adapter that threw had recorded (an error's `details`), kept so the record says what it saw. */
   thrownDetails?: Record<string, unknown>;
+  toolMs?: number;
   result?: AttemptResult;
   diff: string;
   branch: string | null;
@@ -292,9 +294,10 @@ export type ToolTry = {
   budget: { minutes: number; usd?: number };
 };
 
-/** The money cap `--match-budget` gives this arm on this task's complexity tier, else the task's own budget. */
-export function budgetFor(ctx: Pick<RunContext, 'budgetCaps'>, arm: string, task: LoadedTask): { minutes: number; usd?: number } {
+/** Shared caps can only lower task budgets. Historical matches replace the task cap on participating arms. */
+export function budgetFor(ctx: Pick<RunContext, 'budgetCaps' | 'sharedBudgetUsd'>, arm: string, task: LoadedTask): { minutes: number; usd?: number } {
   const own = task.spec.budget;
+  if (ctx.sharedBudgetUsd !== undefined) return { ...own, usd: Math.min(ctx.sharedBudgetUsd, own.usd ?? Infinity) };
   const caps = ctx.budgetCaps?.[arm];
   if (!caps) return own;
   const cap = caps[task.spec.tags.complexity];
@@ -379,6 +382,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     }, t.budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
     // marked here as well as in the adapters: the grader never starts while this tool works, whatever the adapter does
     const release = toolStarted();
+    const start = performance.now();
     try {
       t.result = await adapter.run({ ...input, signal: ac.signal });
       t.resultBeforeStop = !ctx.signal.aborted;
@@ -387,6 +391,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       const d = (e as { details?: unknown }).details;
       if (d && typeof d === 'object') t.thrownDetails = d as Record<string, unknown>;
     } finally {
+      t.toolMs = performance.now() - start;
       release();
       clearTimeout(hard);
       ctx.signal.removeEventListener('abort', onRunAbort);
@@ -526,6 +531,7 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
     ...(t.infraTries.length ? { infraTries: t.infraTries } : {}),
     startedAt: t.startedAt.toISOString(),
     endedAt: endedAt.toISOString(),
+    ...(t.toolMs !== undefined ? { toolMs: t.toolMs } : {}),
     wallMs: endedAt.getTime() - t.startedAt.getTime(),
   };
   const transcripts = path.join(t.dir, 'transcripts');
@@ -633,6 +639,7 @@ export type RunOptions = {
   runsDir: string;
   view: RunView;
   signal: AbortSignal;
+  sharedBudgetUsd?: number;
   repeats?: number;
   concurrency?: number;
   /** δ for comparisons against this run, declared now (default 10 points). */
@@ -673,6 +680,10 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
   // a run's fingerprint covers the whole listed set: a set with unwritten tasks has none
   if (o.repo.unwritten?.length) throw new Error(`the task set is not complete (no folder for ${o.repo.unwritten.join(', ')}): a run needs every listed task written`);
   // the caps are fixed when a run starts; a resume keeps the ones it recorded
+  if (o.sharedBudgetUsd !== undefined) {
+    if (o.resumeDir || o.matchBudget) throw new Error('--shared-budget-usd cannot be combined with --resume or --match-budget');
+    if (!Number.isFinite(o.sharedBudgetUsd) || o.sharedBudgetUsd <= 0) throw new Error('--shared-budget-usd must be a positive USD amount');
+  }
   if (o.matchBudget && o.resumeDir) throw new Error('--match-budget goes with a new run, not with --resume: the run keeps the caps it started with');
   let meta: RunMeta;
   let dir: string;
@@ -686,6 +697,10 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     }
     // a run of an earlier protocol has arms and rules that no longer run: it is never resumed, forced or not
     assertResumable(meta);
+    const shared = meta.options.sharedBudgetUsd;
+    if (shared !== undefined && (!Number.isFinite(shared) || shared <= 0 || meta.budget?.match)) {
+      throw new ResumeRefused('refused to resume a run with an invalid or conflicting shared USD budget');
+    }
     // versions are read again: a tool updated between the start and the resume would mix two measurements
     const diffs = resumeDifferences(meta, {
       fingerprint: o.repo.fingerprint,
@@ -740,6 +755,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
       },
       options: {
         repeats,
+        ...(o.sharedBudgetUsd !== undefined ? { sharedBudgetUsd: o.sharedBudgetUsd } : {}),
         concurrency: o.concurrency ?? 1,
         sets,
         tasks: o.taskIds?.length ? o.taskIds : null,
@@ -837,6 +853,7 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     view: o.view,
     signal: o.signal,
     runsDir: o.runsDir,
+    sharedBudgetUsd: meta.options.sharedBudgetUsd,
     ...(meta.budget?.match ? { budgetCaps: capsOf(meta.budget.match) } : {}),
   };
   const n = Math.max(1, o.concurrency ?? meta.options.concurrency);

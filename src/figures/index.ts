@@ -1,3 +1,5 @@
+import { conditions, type Conditions } from './conditions.js';
+import { completePair, tradeoffs, type Tradeoffs } from './tradeoffs.js';
 import { OUTCOMES, type Outcome } from '../grader/outcome.js';
 import type { AttemptRecord, ProfileInfo, ProfileSeen, ProfileSummary, RunMeta, TaskMeta, TaskSource } from '../runner/types.js';
 import { budgetMatchedFor, fairnessLines } from './budget.js';
@@ -255,6 +257,8 @@ export type ArmFigures = {
  * baseline that does not.
  */
 export type LiftFigure = {
+  conditions: Conditions;
+  tradeoffs: Tradeoffs | null;
   arm: string;
   baseline: string;
   /** headline: the pair a public figure needs; reference: never public; legacy: a protocol-1 baseline. */
@@ -807,13 +811,14 @@ export function modelsRan(meta: RunMeta, records: AttemptRecord[]): ModelRan[] {
 
 /** A run made from `--task` or a narrowed `--set`; runs stored before `subset` was recorded are judged by `--task`. */
 export function isSubset(meta: RunMeta): boolean {
-  return meta.subset ?? meta.options.tasks !== null;
+  return !!meta.subset || meta.options.tasks !== null;
 }
 
 /** Why no verdict may rest on this run, whatever its figures say. */
 export function runBlocks(meta: RunMeta): string[] {
   const out: string[] = [];
   if (meta.status !== 'finished') out.push(`unfinished: run ${meta.id} is ${meta.status}`);
+  if (meta.resumes?.some((r) => r.forced?.length)) out.push(`forced resume: run ${meta.id} resumed across a change`);
   if (isSubset(meta)) out.push(`subset: run ${meta.id} ran a subset of its tier's tasks (--task or --set)`);
   return out;
 }
@@ -855,10 +860,42 @@ export function bootOf(meta: RunMeta, boot: BootstrapOptions): BootstrapOptions 
   return { ...(rec ? { seed: rec.seed, resamples: rec.resamples } : {}), ...boot };
 }
 
-/** Why an arm's figures may not carry a verdict: its planned scoring attempts are not all counted. */
+/** Compare the assigned budgets, regardless of which adapter received a matched cap. */
+function assignedCap(meta: RunMeta, arm: string, task: TaskMeta): number | undefined {
+  const match = meta.budget?.match;
+  const matched = match?.arms.includes(arm) ? match.tiers[task.tags.complexity]?.usd : undefined;
+  if (meta.options.sharedBudgetUsd !== undefined) return Math.min(meta.options.sharedBudgetUsd, task.budget.usd ?? Infinity);
+  return matched ?? task.budget.usd;
+}
+
+/** Shared by the publication gate and the paired verdict. Keep held-out identifiers out of reasons. */
+function pairBlocks(meta: RunMeta, records: AttemptRecord[], a: string, b: string): string[] {
+  const scoring = headlinePredicate(meta);
+  const out: string[] = [];
+  out.push(...conditions(meta, records, a, b, scoring).blockers);
+  if (meta.status === 'finished' && !completePair(meta, records, a, b, scoring)) {
+    out.push('incomplete or invalid pairing: each scoring task needs exactly one planned and counted attempt per arm and repeat with the recorded task hash');
+  }
+  if (Object.entries(meta.taskset.tasks).some(([id, t]) => scoring(id) && assignedCap(meta, a, t) !== assignedCap(meta, b, t))) {
+    out.push('the arms had different USD caps on scoring tasks');
+  }
+  return out;
+}
+
+function profileBlock(meta: RunMeta, records: AttemptRecord[], arm: string): string | null {
+  const profile = profileSummary(records.filter((r) => r.arm === arm && r.status === 'finished'));
+  if (meta.versions.arms[arm]?.claude && !profile.reported) return `${arm} reported no Claude profile`;
+  if (profile.kinds.includes('personal')) return `${arm} ran on the person's own Claude profile, not a dedicated one`;
+  if (profile.flags?.length || !profile.consistent) return `${arm} reported a flagged, partially missing or inconsistent Claude profile`;
+  return null;
+}
+
 function armBlocks(meta: RunMeta, records: AttemptRecord[], arm: string, run?: string): string[] {
   const c = completeness(meta, records, arm);
-  return c.complete ? [] : [`incomplete: ${arm}${run ? ` in run ${run}` : ''} has ${c.counted} of ${c.planned} scoring attempts counted`];
+  const out = c.complete ? [] : [`incomplete: ${arm}${run ? ` in run ${run}` : ''} has ${c.counted} of ${c.planned} scoring attempts counted`];
+  const profile = profileBlock(meta, records, arm);
+  if (profile) out.push(profile);
+  return out;
 }
 
 const isBaseline = (arm: string) => baselineRole(arm) !== null;
@@ -883,8 +920,8 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
     const base = taskOutcomes(records, baseline, scoring, planned(baseline));
     for (const arm of meta.arms) {
       if (arm === baseline || isBaseline(arm)) continue;
-      const blocked = [...runBlocks(meta), ...armBlocks(meta, records, baseline), ...armBlocks(meta, records, arm)];
-      const honours = !!meta.budget?.honours[baseline];
+      const blocked = [...runBlocks(meta), ...armBlocks(meta, records, arm), ...armBlocks(meta, records, baseline), ...pairBlocks(meta, records, arm, baseline)];
+      const honours = meta.options.sharedBudgetUsd === undefined && !!meta.budget?.honours[baseline];
       const budget = honours ? (budgetMatchedFor(meta, baseline).matched ? 'capped' : 'not capped') : null;
       const paired = comparePaired(base, taskOutcomes(records, arm, scoring, planned(arm)), { margin: meta.options.margin, ...boot, blocked });
       out.push({
@@ -893,6 +930,8 @@ export function liftFigures(meta: RunMeta, records: AttemptRecord[], boot: Boots
         role,
         label: role === 'reference' ? REFERENCE_LABEL : null,
         paired,
+        conditions: conditions(meta, records, baseline, arm, scoring),
+        tradeoffs: tradeoffs(meta, records, baseline, arm, scoring),
         budget,
         ...(budget === 'capped' && meta.budget?.match ? { cappedAt: meta.budget.match.arm } : {}),
         public: publicStatus(meta, records, [arm, baseline], paired.tasks, role),
@@ -918,14 +957,17 @@ export function publicStatus(meta: RunMeta, records: AttemptRecord[], arms: stri
   if (headlineSet(meta) !== 'heldout') reasons.push('it is a dev-set figure: the tools may have been tuned on these tasks; a public figure is computed on the held-out set');
   if (meta.tier !== 'full') reasons.push(`the ${meta.tier} tier: a public figure comes from the full tier`);
   const incomplete = arms.map((a) => [a, completeness(meta, records, a).label] as const).filter(([, l]) => l);
-  if (meta.status !== 'finished') reasons.push(`the run is ${meta.status}`);
-  else if (incomplete.length) reasons.push(`the run is incomplete (${incomplete.map(([a, l]) => `${a}: ${l}`).join('; ')})`);
+  reasons.push(...runBlocks(meta));
+  if (meta.status === 'finished' && incomplete.length) reasons.push(`the run is incomplete (${incomplete.map(([a, l]) => `${a}: ${l}`).join('; ')})`);
   const isHead = headlinePredicate(meta);
   const tasks = Object.entries(meta.taskset.tasks).filter(([id]) => isHead(id));
   const unsealed = tasks.filter(([, t]) => t.sealed !== true).length;
   if (unsealed) reasons.push(`${unsealed} of ${tasks.length} tasks were not sealed when the run started${tasks.some(([, t]) => t.sealed === undefined) ? ' (or the run did not record it)' : ''}`);
-  const personal = arms.filter((a) => profileSummary(records.filter((r) => r.arm === a && r.status === 'finished')).kinds.includes('personal'));
-  if (personal.length) reasons.push(`${personal.join(', ')} ran on the person's own Claude profile, not a dedicated one`);
+  for (const arm of arms) {
+    const profile = profileBlock(meta, records, arm);
+    if (profile) reasons.push(profile);
+  }
+  if (arms.length === 2) reasons.push(...pairBlocks(meta, records, arms[0]!, arms[1]!));
   if (paired === null) reasons.push(`no paired comparison with the headline baseline (${HEADLINE_BASELINE})`);
   else if (paired < PUBLIC_MIN_PAIRED) reasons.push(pairedShortfall(meta, paired));
   return { publishable: reasons.length === 0, reasons };
@@ -1100,6 +1142,7 @@ const buildOf = (m: RunMeta) => {
  */
 export function comparabilityDifferences(a: RunMeta, b: RunMeta): string[] {
   const out: string[] = [];
+  if (a.options.sharedBudgetUsd !== b.options.sharedBudgetUsd) out.push('the shared USD caps differ');
   const pa = a.provenance;
   const pb = b.provenance;
   // two protocols give the arms different information and different answers: their figures are other quantities

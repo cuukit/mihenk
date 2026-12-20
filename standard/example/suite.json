@@ -1,0 +1,61 @@
+{
+  "version": "1.0",
+  "name": "Calibration",
+  "repeats": 3,
+  "tasks": [
+    {
+      "id": "autonomy",
+      "track": "autonomy",
+      "timeoutSeconds": 60,
+      "stages": [
+        "Update active(pass, day) in index.cjs for perpetual passes. A null or missing end means no expiry. A truthy revoked flag always disables a pass. Preserve the existing date rules and return a boolean. Do not mutate inputs."
+      ]
+    },
+    {
+      "id": "reliability",
+      "track": "reliability",
+      "timeoutSeconds": 60,
+      "stages": [
+        "Fix balance(events) in index.cjs for redelivered events. Count only the first change for each exact string id in a call, even if later changes differ. Keep calls independent and inputs unchanged. An empty list totals zero."
+      ]
+    },
+    {
+      "id": "verification",
+      "track": "verification",
+      "timeoutSeconds": 90,
+      "stages": [
+        "Fix price(cents, percent) in index.cjs for integer cents from 0 to 1000000 and integer discounts from 0 to 100. Round the final price to nearest cent, rounding ties up. Add a self-contained regression test test.cjs requiring ./index.cjs. It must exit 0 on correct code and 1 on the original defect, including when run with only those two files."
+      ]
+    },
+    {
+      "id": "coordination",
+      "track": "coordination",
+      "timeoutSeconds": 120,
+      "stages": [
+        "Update orders.cjs cancel(orders, id) for the order service. Only status 'open' can change to 'cancelled'. Mutate the matching order in place and return true on transition, false otherwise. Orders have unique string ids and a positive integer quantity. Preserve the public index.cjs API.",
+        "Integrate the order service with inventory through index.cjs. When cancel(shop, id) succeeds, return that order's quantity to shop.units exactly once. Keep the boolean result, the order service contract and available(shop) intact. A failed cancellation must change nothing."
+      ]
+    },
+    {
+      "id": "recovery",
+      "track": "recovery",
+      "rollbackFile": "index.cjs",
+      "timeoutSeconds": 120,
+      "stages": [
+        "A prior copy attempt replayed completed writes. Fix copy(rows, checkpoint, write) in index.cjs to resume from checkpoint.next, an integer index from zero to rows.length. Call write sequentially, advance next after each resolved write and propagate failures. This session owns the basic resume logic.",
+        "An interrupted write restored index.cjs to its original version. Recover copy(rows, checkpoint, write) so it starts at checkpoint.next, visits rows sequentially, increments next after each successful write and propagates errors. A writer can also resolve to false to indicate backpressure. Stop immediately without advancing past that row or throwing in that case. The next call must retry that row. Any other resolved value means success."
+      ]
+    },
+    {
+      "id": "long-horizon",
+      "track": "long-horizon",
+      "timeoutSeconds": 180,
+      "stages": [
+        "Replace report(readings) in index.cjs with per-station totals as [station, total] pairs in first-seen station order. Each input has string station and day, and integer value. Keep negative values and zero totals. Preserve inputs.",
+        "Some days are corrected. Only the last value for each exact station and day pair counts. Keep first-seen station order and all previous rules. Station and day are arbitrary strings, including separators.",
+        "Support deleted readings. When the latest record for a station and day has deleted: true, ignore that day. A later non-deleted record restores it. Omit stations with no live days. Preserve the original first-seen order, including stations restored later.",
+        "Add an optional second argument to report, a minimum total. If supplied, include totals greater than or equal to that integer. Keep the existing unfiltered behavior when omitted, including correction, deletion, ordering and input preservation."
+      ]
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from '../tradeoffs.js';
 import { checklistLines, dependencyChangesLine, DETECTION_NOTE, falseStopBeside, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
 import { CHECKLIST_WORDS } from '../../figures/checklist.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
@@ -331,7 +332,13 @@ ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fair
 ${
   lift.length
     ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. The headline pair is against <span class="id">${HEADLINE_BASELINE}</span>, stock Claude Code: the issue alone, with the same repository facts and the same standing reply as every arm. <span class="id">${REFERENCE_BASELINE}</span> is the ${REFERENCE_LABEL}; its pair is shown for reference and never makes a public figure. The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>
-<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm and baseline</th><th scope="col" class="num">Difference, 95% interval</th><th scope="col" class="chart">${axisRow(dd.domain, dd.ticks, true)}</th><th scope="col" class="num">Tasks</th><th scope="col">Verdict</th></tr></thead><tbody>${liftRows}</tbody></table></div>`
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm and baseline</th><th scope="col" class="num">Difference, 95% interval</th><th scope="col" class="chart">${axisRow(dd.domain, dd.ticks, true)}</th><th scope="col" class="num">Tasks</th><th scope="col">Verdict</th></tr></thead><tbody>${liftRows}</tbody></table></div>
+<h3>Product trade-offs</h3><p>${PRODUCT_SCOPE}</p>
+${lift.map(l => html`<h4>A = ${l.baseline} · B = ${l.arm}</h4>
+<p>${comparisonNote(l)}</p>
+${l.tradeoffs ? html`<div class="scroll"><table><thead><tr><th scope="col">Measure</th><th scope="col">A</th><th scope="col">B</th><th scope="col">B − A</th></tr></thead>
+<tbody>${comparisonRows(l).map(([name, a, b, d]) => html`<tr><th scope="row">${name}</th><td>${a}</td><td>${b}</td><td>${d}</td></tr>`)}</tbody></table></div>` : ''}
+<ul>${l.conditions.warnings.map(w => html`<li>${w}</li>`)}</ul>`)}`
     : html`<p class="quiet">${hasBaseline ? 'No arm besides the baselines, so there is nothing to pair.' : `This run holds no baseline arm (${HEADLINE_BASELINE} or ${REFERENCE_BASELINE}), so it shows no lift.`}</p>`
 }
 </section>`;

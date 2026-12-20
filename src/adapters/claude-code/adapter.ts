@@ -368,6 +368,10 @@ export class ClaudeCodeAdapter implements Adapter {
       isolation: [...ISOLATION_FLAGS, ...Object.entries(ISOLATION_ENV).map(([k, v]) => `${k}=${v}`)],
     });
     const details: Record<string, unknown> = {
+      conditions: {
+        permissions: 'bypassPermissions', delivery: 'local changes including uncommitted work',
+        providerErrors: 'structured signal', capEnforcement: 'CLI per call',
+      },
       sessionId,
       rounds,
       roundLog,
