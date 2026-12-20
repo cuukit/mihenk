@@ -152,15 +152,18 @@ export function resolveGateway(config: GatewayConfig, env: NodeJS.ProcessEnv = p
 /** One meter line from the gateway, checked; anything else is not a measurement. */
 export function parseMeter(value: unknown): GatewayMeter | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { mihenk, requests, refused, requestBytes, responseBytes, byStatus, usage, ...extra } = value as Record<string, unknown>;
+  const { mihenk, requests, refused, requestBytes, responseBytes, byStatus, usage, usageUnread, ...extra } = value as Record<string, unknown>;
   const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
   if (mihenk !== 'meter' || Object.keys(extra).length || ![requests, refused, requestBytes, responseBytes].every(count)) return null;
   if (!byStatus || typeof byStatus !== 'object' || Array.isArray(byStatus) || Object.entries(byStatus).some(([k, v]) => !/^[1-5]\d\d$/.test(k) || !count(v))) return null;
   if (usage !== undefined && (!usage || typeof usage !== 'object' || Array.isArray(usage) ||
       Object.entries(usage).some(([k, v]) => !/^[a-z0-9_-]{1,64}$/.test(k) || !(v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0))))) return null;
+  // Usage and its unread count come together: a usage figure without it could pass for complete.
+  if ((usage === undefined) !== (usageUnread === undefined) || (usageUnread !== undefined && !count(usageUnread))) return null;
   return {
     requests: requests as number, refused: refused as number, requestBytes: requestBytes as number, responseBytes: responseBytes as number,
-    byStatus: { ...(byStatus as Record<string, number>) }, ...(usage !== undefined ? { usage: { ...(usage as Record<string, number | null>) } } : {}),
+    byStatus: { ...(byStatus as Record<string, number>) },
+    ...(usage !== undefined ? { usage: { ...(usage as Record<string, number | null>) }, usageUnread: usageUnread as number } : {}),
   };
 }
 
@@ -180,7 +183,7 @@ export function addMeters(a: GatewayMeter, b: GatewayMeter): GatewayMeter {
   return {
     requests: a.requests + b.requests, refused: a.refused + b.refused,
     requestBytes: a.requestBytes + b.requestBytes, responseBytes: a.responseBytes + b.responseBytes,
-    byStatus, ...(usage ? { usage } : {}),
+    byStatus, ...(usage ? { usage, usageUnread: (a.usageUnread ?? 0) + (b.usageUnread ?? 0) } : {}),
   };
 }
 

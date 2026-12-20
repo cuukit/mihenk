@@ -40,14 +40,14 @@ const isolation = (over: Partial<DockerIsolation> = {}): DockerIsolation => ({
   dockerVersion: '27.0.0', uid: 501, gid: 20, limits: { memoryBytes: 512 * MiB, cpuLimit: 1.5, pidsLimit: 64 }, ...over,
 });
 
-const METER = { requests: 2, refused: 1, requestBytes: 10, responseBytes: 20, byStatus: { 200: 1, 429: 1 }, usage: { tokens: 7 } };
+const METER = { requests: 2, refused: 1, requestBytes: 10, responseBytes: 20, byStatus: { 200: 1, 429: 1 }, usage: { tokens: 7 }, usageUnread: 0 };
 /** A passing trial as the engine would record it, resources included in Docker mode, and the gateway's meter with one. */
 function passing(task: Task, repeat: number, docker: boolean, gateway?: typeof METER | null): Trial {
   return {
     task: task.id, repeat, outcome: 'passed', help: 0, clarifications: 0, elapsedMs: 5,
     ...(docker ? { resources: { stages: task.stages.map((_, i) => ({
       stage: i + 1, invocation: 1, wallMs: 1, peakMemoryBytes: 100, meanCpuPercent: 10, samples: 1, oomKilled: false, pidsExhausted: false,
-    })), ...(gateway !== undefined ? { gateway } : {}) } } : {}),
+    })), ...(gateway !== undefined ? { gateway, ...(gateway === null ? { gatewayUnmeasured: 'meter-unreadable' as const } : {}) } : {}) } } : {}),
   };
 }
 
@@ -424,7 +424,9 @@ describe('the gateway option', () => {
       const { imageId: _, ...environment } = isolation();
       expect(JSON.parse(saved).runtime.execution).toEqual({ mode: 'docker-gateway', ...environment, gateway: calls[0]![3]!.gateway!.hash });
       expect(result).toMatchObject({ mode: 'docker-gateway', isolation: expect.stringMatching(/only the metered gateway/), publishable: false });
-      expect(result.results[0].operationalMetrics.resources.gateway).toEqual({ requests: 36, refused: 18, requestBytes: 180, responseBytes: 360 });
+      expect(result.results[0].operationalMetrics.resources.gateway).toEqual({
+        measuredTrials: 18, unmeasuredTrials: 0, requests: 36, refused: 18, requestBytes: 180, responseBytes: 360, usage: { tokens: 126 }, usageUnread: 0, complete: true,
+      });
       expect(await cli('score', example, out)).toEqual(result);
     } finally {
       delete process.env.STANDARD_TEST_UPSTREAM_KEY;
@@ -452,7 +454,23 @@ describe('the gateway option', () => {
     const t = await tempDir('standard-gateway-evidence');
     try {
       const unmeasured = await craft(path.join(t.dir, 'null.json'), { docker: isolation({ gateway: H1 }), meter: null });
-      expect((await cli('score', example, unmeasured)).results[0].operationalMetrics.resources.gateway).toBeNull();
+      expect((await cli('score', example, unmeasured)).results[0].operationalMetrics.resources.gateway)
+        .toMatchObject({ measuredTrials: 0, unmeasuredTrials: 18, requests: 0, complete: false, note: '18 trials unmeasured: totals are lower bounds' });
+      // Measured trials stay visible beside the unmeasured ones; unread usage makes the sums a lower bound.
+      const { suite } = await loadSuite(example);
+      let i = 0;
+      const mixed = await craft(path.join(t.dir, 'mixed.json'), { docker: isolation({ gateway: H1 }), run: { trials: suite.tasks.flatMap(task => [1, 2, 3].map(repeat =>
+        passing(task, repeat, true, i++ === 0 ? null : { ...METER, usageUnread: 1 }))) } });
+      expect((await cli('score', example, mixed)).results[0].operationalMetrics.resources.gateway)
+        .toMatchObject({ measuredTrials: 17, unmeasuredTrials: 1, requests: 34, usage: { tokens: 119 }, usageUnread: 17, complete: false, note: '1 trials unmeasured: totals are lower bounds' });
+      const noReason = await craft(path.join(t.dir, 'reason.json'), { docker: isolation({ gateway: H1 }), run: { trials: suite.tasks.flatMap(task => [1, 2, 3].map(repeat => {
+        const trial = passing(task, repeat, true, null);
+        delete trial.resources!.gatewayUnmeasured;
+        return trial;
+      })) } });
+      await expect(cli('score', example, noReason)).rejects.toThrow(/gateway measurement reason/);
+      const noUnread = await craft(path.join(t.dir, 'unread.json'), { docker: isolation({ gateway: H1 }), meter: { ...METER, usageUnread: undefined as unknown as number } });
+      await expect(cli('score', example, noUnread)).rejects.toThrow(/gateway usage/);
       const runtime = { execution: { ...(await runtimeIdentity(isolation({ gateway: H1 }))).execution } };
       await expect(cli('score', example, await craft(path.join(t.dir, 'missing.json'), { docker: isolation(), runtime }))).rejects.toThrow(/does not match runtime mode/);
       const extra = await craft(path.join(t.dir, 'extra.json'), { docker: isolation({ gateway: H1 }), runtime: { execution: (await runtimeIdentity(isolation())).execution } });

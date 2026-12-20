@@ -49,7 +49,11 @@ export type GatewayMeter = {
   requests: number; refused: number; requestBytes: number; responseBytes: number;
   byStatus: Record<string, number>;
   usage?: Record<string, number | null>;
+  /** With `usage`: answers that could carry usage and were not read (not JSON, streamed, too large, cut or unfinished). Non-zero: usage is a lower bound. */
+  usageUnread?: number;
 };
+/** Why a gateway trial has no meter. */
+export const GATEWAY_UNMEASURED = ['not-started', 'meter-unreadable'] as const;
 export type Trial = {
   task: string;
   repeat: number;
@@ -60,7 +64,7 @@ export type Trial = {
   clarifications: number;
   elapsedMs: number;
   /** `gateway` only with a gateway: null when it was not measured (it never started, or a read failed). Never part of a score. */
-  resources?: { stages: StageResources[]; gateway?: GatewayMeter | null };
+  resources?: { stages: StageResources[]; gateway?: GatewayMeter | null; gatewayUnmeasured?: typeof GATEWAY_UNMEASURED[number] };
 };
 /**
  * What was evaluated, as opposed to where: the command and, locally, the

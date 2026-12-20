@@ -51,11 +51,12 @@ if (!upstreams.size || !limits) fatal();
 
 // Lifetime use against the limits, and counts since the last meter read.
 const used = { requests: 0, requestBytes: 0, responseBytes: 0 };
+const labels = [...new Set([...upstreams.values()].flatMap(up => Object.keys(up.usage || {})))];
 let meter = fresh();
 function fresh() {
-  const usage = {};
-  for (const up of upstreams.values()) for (const label of Object.keys(up.usage || {})) usage[label] = null;
-  return { requests: 0, refused: 0, requestBytes: 0, responseBytes: 0, byStatus: {}, ...(Object.keys(usage).length ? { usage } : {}) };
+  const usage = Object.fromEntries(labels.map(label => [label, null]));
+  // `usageUnread`: answers that could carry usage and were not read (not JSON, streamed, too large, cut or unfinished). Non-zero makes usage a lower bound.
+  return { requests: 0, refused: 0, requestBytes: 0, responseBytes: 0, byStatus: {}, ...(labels.length ? { usage, usageUnread: 0 } : {}) };
 }
 const status = (code) => { meter.byStatus[code] = (meter.byStatus[code] || 0) + 1; };
 
@@ -77,7 +78,8 @@ function route(req) {
   const query = q < 0 ? '' : target.slice(q);
   if (/[^\x21-\x7e]|[\\#]/.test(target)) return null;
   // An encoded separator, dot or NUL could mean another path to whoever decodes it next.
-  if (/%(2f|5c|2e|00)/i.test(raw)) return null;
+  // `%25` too: nothing may decode into one of these on a second pass. `;` is a path parameter to some servers.
+  if (/%(2f|5c|2e|00|25|3b)/i.test(raw) || raw.includes(';')) return null;
   const segments = raw.slice(1).split('/');
   for (const segment of segments) {
     if (segment === '' || segment === '.' || segment === '..') return null;
@@ -115,93 +117,145 @@ function pointer(doc, ptr) {
   return value;
 }
 
+/** Bytes of a request or status line and its headers as they were on the wire, near enough: names, values, separators. */
+function headBytes(line, rawHeaders) {
+  let n = Buffer.byteLength(line) + 2;
+  for (let i = 0; i < rawHeaders.length; i += 2) n += Buffer.byteLength(rawHeaders[i]) + Buffer.byteLength(rawHeaders[i + 1] || '') + 4;
+  return n;
+}
+
+// Forwarded requests not settled yet: a meter read waits for them, briefly, then abandons them.
+const inflight = new Set();
+
 function handle(req, res) {
   meter.requests++;
   if (req.method === 'CONNECT' || req.headers.upgrade !== undefined) return local(req, res, 403);
   const found = route(req);
   if (!found) return local(req, res, 403);
   const { up, path } = found;
-  if (used.requests >= limits.requests || used.responseBytes >= limits.responseBytes) return local(req, res, 429);
+  const head = headBytes(`${req.method} ${req.url} HTTP/${req.httpVersion}`, req.rawHeaders);
+  if (used.requests >= limits.requests || used.responseBytes >= limits.responseBytes || used.requestBytes + head > limits.requestBytes) return local(req, res, 429);
   used.requests++;
-  const chunks = [];
-  let size = 0;
+  used.requestBytes += head;
+  meter.requestBytes += head;
+  const eligible = !!(up.usage && Object.keys(up.usage).length);
+  const headers = forwardHeaders(req, up);
+  if (req.headers['content-length'] !== undefined) headers['content-length'] = req.headers['content-length'];
+  const client = up.base.protocol === 'https:' ? https : http;
+  const out = client.request({
+    protocol: up.base.protocol, hostname: up.base.hostname.replace(/^\[|\]$/g, ''), port: up.base.port || undefined,
+    method: req.method, path, headers, agent: false, timeout: UPSTREAM_IDLE_MS,
+  });
+  let sent = false;
+  let answer;
+  let settled = false;
+  const entry = {};
+  inflight.add(entry);
+  // Once per request. `unread`: a complete request whose answer could carry usage that was not read.
+  const settle = (unread) => {
+    if (settled) return;
+    settled = true;
+    inflight.delete(entry);
+    if (unread && eligible && sent) meter.usageUnread++;
+  };
+  entry.abandon = () => {
+    settle(true);
+    out.destroy();
+    answer?.destroy();
+    res.destroy();
+  };
+  // The request body streams through, counted as it arrives: nothing is held whole, and the limit cuts it mid-way.
   let over = false;
   req.on('data', (chunk) => {
     if (over) return;
-    // Counted as it arrives, so concurrent requests can never buffer more than the limit together.
     if (used.requestBytes + chunk.length > limits.requestBytes) {
       over = true;
-      chunks.length = 0;
+      settle(false);
+      out.destroy();
       req.pause();
       return local(req, res, 429);
     }
     used.requestBytes += chunk.length;
-    size += chunk.length;
-    chunks.push(chunk);
+    meter.requestBytes += chunk.length;
+    if (!out.write(chunk)) { req.pause(); out.once('drain', () => req.resume()); }
   });
-  req.on('error', () => res.destroy());
   req.on('end', () => {
-    if (over || res.destroyed) return;
-    const body = Buffer.concat(chunks, size);
-    meter.requestBytes += size;
-    const headers = forwardHeaders(req, up);
-    if (size || !['GET', 'HEAD', 'DELETE', 'OPTIONS'].includes(req.method)) headers['content-length'] = String(size);
-    const client = up.base.protocol === 'https:' ? https : http;
-    const out = client.request({
-      protocol: up.base.protocol, hostname: up.base.hostname.replace(/^\[|\]$/g, ''), port: up.base.port || undefined,
-      method: req.method, path, headers, agent: false, timeout: UPSTREAM_IDLE_MS,
-    });
-    res.on('close', () => { if (!res.writableFinished) out.destroy(); });
-    out.on('timeout', () => out.destroy(new Error('idle')));
-    out.on('error', () => {
-      if (!res.headersSent) local(req, res, 502);
-      else res.destroy();
-    });
-    out.on('response', (answer) => {
-      status(answer.statusCode);
-      const outHeaders = {};
-      const listed = new Set(String(answer.headers.connection || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean));
-      for (const [name, value] of Object.entries(answer.headers)) {
-        const key = name.toLowerCase();
-        if (HOP.has(key) || listed.has(key) || DROPPED_RESPONSE.has(key)) continue;
-        outHeaders[key] = value;
-      }
+    if (over) return;
+    sent = true;
+    out.end();
+  });
+  // A participant that leaves before its request is whole: the upstream never got a complete request.
+  req.on('aborted', () => { if (!sent) { settle(false); out.destroy(); } });
+  req.on('error', () => { if (!sent) { settle(false); out.destroy(); } });
+  out.on('timeout', () => out.destroy(new Error('idle')));
+  out.on('error', () => {
+    if (settled) return;
+    settle(true);
+    if (!res.headersSent && !res.destroyed) local(req, res, 502);
+    else res.destroy();
+  });
+  out.on('response', (response) => {
+    answer = response;
+    status(response.statusCode);
+    const responseHead = headBytes(`HTTP/${response.httpVersion} ${response.statusCode} ${response.statusMessage || ''}`, response.rawHeaders);
+    used.responseBytes += responseHead;
+    meter.responseBytes += responseHead;
+    const outHeaders = {};
+    const listed = new Set(String(response.headers.connection || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean));
+    for (const [name, value] of Object.entries(response.headers)) {
+      const key = name.toLowerCase();
+      if (HOP.has(key) || listed.has(key) || DROPPED_RESPONSE.has(key)) continue;
+      outHeaders[key] = value;
+    }
+    const alive = () => !res.destroyed && !res.writableEnded;
+    if (alive()) {
       // A redirect is passed through, never followed.
-      res.writeHead(answer.statusCode, outHeaders);
+      res.writeHead(response.statusCode, outHeaders);
       res.flushHeaders();
-      const capture = up.usage && Object.keys(up.usage).length && /^application\/([a-z0-9.+-]*\+)?json\b/i.test(String(answer.headers['content-type'] || '')) &&
-        (!answer.headers['content-encoding'] || answer.headers['content-encoding'] === 'identity');
-      const kept = [];
-      let keptSize = 0;
-      answer.on('data', (chunk) => {
-        if (used.responseBytes + chunk.length > limits.responseBytes) {
-          // The budget is spent: every later request is refused before it is forwarded.
-          used.responseBytes = limits.responseBytes;
-          meter.refused++;
-          answer.destroy();
-          res.destroy();
-          return;
-        }
-        used.responseBytes += chunk.length;
-        meter.responseBytes += chunk.length;
-        if (capture && keptSize + chunk.length <= USAGE_CAPTURE) { kept.push(chunk); keptSize += chunk.length; }
-        // Written as it arrives: a server-sent event stream reaches the participant unbuffered.
-        if (!res.write(chunk)) { answer.pause(); res.once('drain', () => answer.resume()); }
-      });
-      answer.on('error', () => res.destroy());
-      answer.on('aborted', () => res.destroy());
-      answer.on('end', () => {
-        res.end();
-        if (!capture || keptSize === 0) return;
-        let doc;
-        try { doc = JSON.parse(Buffer.concat(kept, keptSize).toString('utf8')); } catch { return; }
-        for (const [label, ptr] of Object.entries(up.usage)) {
-          const value = pointer(doc, ptr);
-          if (typeof value === 'number' && Number.isFinite(value) && value >= 0) meter.usage[label] = (meter.usage[label] || 0) + value;
-        }
-      });
+    }
+    // Usage is read from the upstream's answer, whether or not the participant is still there to receive it.
+    let capture = eligible && /^application\/([a-z0-9.+-]*\+)?json\b/i.test(String(response.headers['content-type'] || '')) &&
+      (!response.headers['content-encoding'] || response.headers['content-encoding'] === 'identity');
+    const kept = [];
+    let keptSize = 0;
+    let cut = false;
+    // A participant that stops reading or leaves does not stop the gateway draining the answer to its end.
+    res.on('close', () => response.resume());
+    response.on('data', (chunk) => {
+      if (cut) return;
+      if (used.responseBytes + chunk.length > limits.responseBytes) {
+        // The budget is spent: every later request is refused before it is forwarded.
+        used.responseBytes = limits.responseBytes;
+        cut = true;
+        meter.refused++;
+        settle(true);
+        response.destroy();
+        res.destroy();
+        return;
+      }
+      used.responseBytes += chunk.length;
+      meter.responseBytes += chunk.length;
+      if (capture) {
+        if (keptSize + chunk.length <= USAGE_CAPTURE) { kept.push(chunk); keptSize += chunk.length; }
+        else { capture = false; kept.length = 0; }
+      }
+      // Written as it arrives: a server-sent event stream reaches the participant unbuffered.
+      if (alive() && !res.write(chunk)) { response.pause(); res.once('drain', () => response.resume()); }
     });
-    out.end(body);
+    response.on('aborted', () => { settle(true); res.destroy(); });
+    response.on('error', () => { settle(true); res.destroy(); });
+    response.on('end', () => {
+      if (alive()) res.end();
+      if (!eligible) return settle(false);
+      if (!capture) return settle(true);
+      let doc;
+      try { doc = JSON.parse(Buffer.concat(kept, keptSize).toString('utf8')); } catch { return settle(true); }
+      for (const [label, ptr] of Object.entries(up.usage)) {
+        const value = pointer(doc, ptr);
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) meter.usage[label] = (meter.usage[label] || 0) + value;
+      }
+      settle(false);
+    });
   });
 }
 
@@ -227,7 +281,17 @@ server.on('clientError', (error, socket) => {
   socket.destroy();
 });
 
+// A meter read waits for forwarded requests to settle, at most this long, then abandons the rest as unread.
+const SETTLE_MS = Number(process.env.MIHENK_GATEWAY_SETTLE_MS || 3000);
+async function report() {
+  const deadline = Date.now() + SETTLE_MS;
+  while (inflight.size && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
+  for (const entry of [...inflight]) entry.abandon();
+  process.stdout.write(JSON.stringify({ mihenk: 'meter', ...meter }) + '\n');
+  meter = fresh();
+}
 let input = '';
+let queue = Promise.resolve();
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (data) => {
   input += data;
@@ -235,10 +299,7 @@ process.stdin.on('data', (data) => {
   while ((i = input.indexOf('\n')) >= 0) {
     const line = input.slice(0, i).trim();
     input = input.slice(i + 1);
-    if (line === 'meter') {
-      process.stdout.write(JSON.stringify({ mihenk: 'meter', ...meter }) + '\n');
-      meter = fresh();
-    }
+    if (line === 'meter') queue = queue.then(report);
   }
   if (input.length > 1024) input = '';
 });

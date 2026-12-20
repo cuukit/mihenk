@@ -38,6 +38,13 @@ beforeEach(async () => {
         return res.end();
       }
       if (req.url === '/base/v1/big') return res.end('x'.repeat(1000));
+      if (req.url === '/base/v1/slow') {
+        // A JSON answer in two parts: the usage arrives only after the test releases it.
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{"usage":{"input_tokens":');
+        release = () => res.end('4,"output_tokens":2}}');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'session=1' });
       res.end(JSON.stringify({ ok: true, usage: { input_tokens: 3, output_tokens: 5 } }));
     });
@@ -59,7 +66,7 @@ function config(limits: Partial<GatewayConfig['limits']> = {}): GatewayConfig {
     upstreams: [
       {
         name: 'api', baseUrl: `http://127.0.0.1:${upstreamPort}/base`, auth: { header: 'x-api-key', env: 'TEST_GATEWAY_SECRET', prefix: 'Key ' },
-        paths: ['/v1/echo', '/v1/stream', '/v1/redirect', '/v1/big'], methods: ['POST'],
+        paths: ['/v1/echo', '/v1/stream', '/v1/redirect', '/v1/big', '/v1/slow'], methods: ['POST'],
         usage: { input: '/usage/input_tokens', output: '/usage/output_tokens', missing: '/nope' },
       },
       { name: 'other', baseUrl: `http://127.0.0.1:${upstreamPort}/other`, auth: { header: 'authorization', env: 'TEST_GATEWAY_OTHER' }, paths: ['/v2/'], methods: ['GET'] },
@@ -140,7 +147,8 @@ describe('the gateway program', () => {
       ['POST', '/nope/v1/echo'], ['POST', '/other/v1/echo'], ['GET', '/other/v2'], ['GET', '/'], ['GET', '/meter'],
       ['POST', '/api/v1/../v1/echo'], ['POST', '/api/v1/./echo'], ['POST', '/api/v1/%2e%2e/v1/echo'], ['POST', '/api%2fv1/echo'],
       ['POST', '/api/v1%2Fecho'], ['POST', '/api/v1%5cecho'], ['POST', '//api/v1/echo'], ['POST', '/api//v1/echo'], ['POST', '/api/v1/echo/'],
-      ['POST', '/api/v1/echo%00'], ['POST', '/API/v1/echo'],
+      ['POST', '/api/v1/echo%00'], ['POST', '/API/v1/echo'], ['POST', '/api/v1/..;/admin'], ['POST', '/api/v1/echo;x=1'],
+      ['POST', '/api/v1/%252e%252e/echo'], ['POST', '/api/v1/echo%252f..'], ['POST', '/api/v1/echo%3bx'],
     ];
     for (const [method, path] of refused) {
       const reply = await call(g.port, method!, path!, method === 'POST' ? '{}' : undefined);
@@ -212,16 +220,61 @@ describe('the gateway program', () => {
     await call(g.port, 'POST', '/api/v1/echo', '678');
     await call(g.port, 'GET', '/nowhere');
     const body = JSON.stringify({ ok: true, usage: { input_tokens: 3, output_tokens: 5 } });
-    const first = parseMeter(await g.meter());
-    expect(first).toEqual({
-      requests: 3, refused: 1, requestBytes: 8, responseBytes: 2 * body.length, byStatus: { 200: 2, 403: 1 },
-      usage: { input: 6, output: 10, missing: null },
-    });
-    expect(parseMeter(await g.meter())).toEqual({ requests: 0, refused: 0, requestBytes: 0, responseBytes: 0, byStatus: {}, usage: { input: null, output: null, missing: null } });
+    const first = parseMeter(await g.meter())!;
+    expect(first).toMatchObject({ requests: 3, refused: 1, byStatus: { 200: 2, 403: 1 }, usage: { input: 6, output: 10, missing: null }, usageUnread: 0 });
+    // Request line and headers count with the body; status line and headers with the answer. The refused request counts in neither.
+    expect(first.requestBytes).toBeGreaterThan(8 + 2 * '/api/v1/echo'.length);
+    expect(first.requestBytes).toBeLessThan(8 + 2 * 200);
+    expect(first.responseBytes).toBeGreaterThan(2 * body.length + 2 * 'HTTP/1.1 200 OK'.length);
+    expect(parseMeter(await g.meter())).toEqual({ requests: 0, refused: 0, requestBytes: 0, responseBytes: 0, byStatus: {}, usage: { input: null, output: null, missing: null }, usageUnread: 0 });
+    // Not JSON: its usage could not be read, so the sums become a lower bound.
     await call(g.port, 'POST', '/api/v1/big', '');
     const second = parseMeter(await g.meter())!;
-    expect(second).toMatchObject({ requests: 1, responseBytes: 1000, usage: { input: null } });
-    expect(addMeters(first!, second)).toMatchObject({ requests: 4, responseBytes: 2 * body.length + 1000, byStatus: { 200: 3, 403: 1 }, usage: { input: 6, missing: null } });
+    expect(second).toMatchObject({ requests: 1, usage: { input: null }, usageUnread: 1 });
+    expect(second.responseBytes).toBeGreaterThan(1000);
+    expect(addMeters(first, second)).toMatchObject({ requests: 4, byStatus: { 200: 3, 403: 1 }, usage: { input: 6, missing: null }, usageUnread: 1 });
+  });
+
+  it('reads usage to the end of the upstream answer when the participant closes early', async () => {
+    const g = await start();
+    await new Promise<void>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: g.port, method: 'POST', path: '/api/v1/slow', agent: false }, (res) => {
+        res.once('data', () => { req.destroy(); resolve(); });
+      });
+      req.on('error', () => undefined);
+      req.end('{}');
+      setTimeout(() => reject(new Error('no first part')), 5000).unref();
+    });
+    await new Promise(r => setTimeout(r, 100));
+    release!();
+    expect(await g.meter()).toMatchObject({ usage: { input: 4, output: 2 }, usageUnread: 0 });
+  });
+
+  it('counts a streamed answer as unread usage, never as complete', async () => {
+    const g = await start();
+    const done = call(g.port, 'POST', '/api/v1/stream', '{}');
+    await new Promise(r => setTimeout(r, 100));
+    release!();
+    await done;
+    expect(await g.meter()).toMatchObject({ requests: 1, usage: { input: null }, usageUnread: 1 });
+  });
+
+  it('waits briefly for a request in flight at a meter read, then abandons it as unread', async () => {
+    const g = await start(config(), { MIHENK_GATEWAY_SETTLE_MS: '300' });
+    const pending = call(g.port, 'POST', '/api/v1/slow', '{}').catch(() => 'cut');
+    await new Promise(r => setTimeout(r, 100));
+    const meter = await g.meter();
+    expect(meter).toMatchObject({ requests: 1, usage: { input: null }, usageUnread: 1 });
+    expect(await pending).toBe('cut');
+    gateway!.kill('SIGKILL');
+    // An answer that settles within the wait is read in full.
+    const g2 = await start(config(), { MIHENK_GATEWAY_SETTLE_MS: '3000' });
+    const finishing = call(g2.port, 'POST', '/api/v1/slow', '{}');
+    await new Promise(r => setTimeout(r, 100));
+    const reading = g2.meter();
+    setTimeout(() => release!(), 200);
+    expect(await reading).toMatchObject({ usage: { input: 4, output: 2 }, usageUnread: 0 });
+    await finishing;
   });
 
   it('answers past the request limit with a fixed 429, counted as refused', async () => {
@@ -240,7 +293,25 @@ describe('the gateway program', () => {
     const over = await call(g.port, 'POST', '/api/v1/echo', 'a'.repeat(600)).catch(() => ({ status: 0 }));
     expect([0, 429]).toContain(over.status);
     expect(seen).toHaveLength(1);
-    expect(await g.meter()).toMatchObject({ refused: 1, requestBytes: 600 });
+    const meter = await g.meter();
+    expect(meter.refused).toBe(1);
+    expect(meter.requestBytes).toBeLessThanOrEqual(1000);
+    expect(meter.requestBytes).toBeGreaterThan(600);
+  });
+
+  it('counts headers against the request byte limit', async () => {
+    const g = await start(config({ requestBytes: 1000 }));
+    expect((await call(g.port, 'POST', '/api/v1/echo', '', { 'x-pad': 'p'.repeat(2000) })).status).toBe(429);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('streams a request body through and cuts it at the limit without holding it whole', async () => {
+    const g = await start(config({ requestBytes: 64 * 1024 }));
+    const over = await call(g.port, 'POST', '/api/v1/echo', 'b'.repeat(4 * 1024 * 1024)).catch(() => ({ status: 0 }));
+    expect([0, 429]).toContain(over.status);
+    const meter = await g.meter();
+    expect(meter.requestBytes).toBeLessThanOrEqual(64 * 1024);
+    expect(meter.refused).toBe(1);
   });
 
   it('cuts a response at the response byte limit and refuses later requests', async () => {

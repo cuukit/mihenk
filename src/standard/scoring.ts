@@ -1,5 +1,5 @@
 import { mean, percentileInterval, rng } from '../figures/stats.js';
-import { REVISION, STAGE_TURNS, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from './types.js';
+import { GATEWAY_UNMEASURED, REVISION, STAGE_TURNS, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from './types.js';
 
 export const RESAMPLES = 10_000;
 export const SEED = 20261210;
@@ -61,9 +61,14 @@ function checkPayload(payload: unknown) {
 
 function checkResources(trial: Trial, task: SuiteTask) {
   const passed = trial.outcome === 'passed';
-  exactObject(trial.resources, ['stages'], ['gateway'], 'resource measurements');
+  exactObject(trial.resources, ['stages'], ['gateway', 'gatewayUnmeasured'], 'resource measurements');
   const stages = trial.resources.stages;
-  if (trial.resources.gateway !== undefined && trial.resources.gateway !== null) checkMeter(trial.resources.gateway);
+  const { gateway, gatewayUnmeasured } = trial.resources;
+  if (gateway !== undefined && gateway !== null) checkMeter(gateway);
+  // An unmeasured gateway says why; a measured one, or none, says nothing.
+  if ((gateway === null) !== (gatewayUnmeasured !== undefined) || (gatewayUnmeasured !== undefined && !(GATEWAY_UNMEASURED as readonly unknown[]).includes(gatewayUnmeasured))) {
+    throw new Error('Invalid gateway measurement reason');
+  }
   if (!Array.isArray(stages)) throw new Error('Invalid resource measurements');
   const perStage = new Map<number, Set<number>>();
   for (const resource of stages as StageResources[]) {
@@ -96,8 +101,9 @@ function checkResources(trial: Trial, task: SuiteTask) {
 }
 
 function checkMeter(meter: unknown) {
-  exactObject(meter, ['requests', 'refused', 'requestBytes', 'responseBytes', 'byStatus'], ['usage'], 'gateway measurement');
-  const { requests, refused, requestBytes, responseBytes, byStatus, usage } = meter;
+  exactObject(meter, ['requests', 'refused', 'requestBytes', 'responseBytes', 'byStatus'], ['usage', 'usageUnread'], 'gateway measurement');
+  const { requests, refused, requestBytes, responseBytes, byStatus, usage, usageUnread } = meter;
+  if ((usage === undefined) !== (usageUnread === undefined) || (usageUnread !== undefined && !count(usageUnread))) throw new Error('Invalid gateway usage');
   if (![requests, refused, requestBytes, responseBytes].every(count)) throw new Error('Invalid gateway counts');
   if (!byStatus || typeof byStatus !== 'object' || Array.isArray(byStatus) ||
     Object.entries(byStatus).some(([code, n]) => !/^[1-5]\d\d$/.test(code) || !count(n))) throw new Error('Invalid gateway status counts');
@@ -361,12 +367,28 @@ export function operationalMetrics(suite: Suite, run: Run) {
   };
 }
 
-/** Gateway traffic across trials: null when any trial went unmeasured, never a partial sum shown as complete. */
+/**
+ * Gateway traffic over the measured trials, with how many were not measured
+ * and how many answers' usage went unread. `complete` is false whenever
+ * either is non-zero: the sums are then lower bounds, never shown as whole.
+ */
 function gatewayTotals(trials: Trial[]) {
-  const meters = trials.map(t => t.resources?.gateway ?? null);
-  if (meters.some(m => m === null)) return null;
-  const sum = (key: 'requests' | 'refused' | 'requestBytes' | 'responseBytes') => meters.reduce((total, m) => total + m![key], 0);
-  return { requests: sum('requests'), refused: sum('refused'), requestBytes: sum('requestBytes'), responseBytes: sum('responseBytes') };
+  const meters = trials.map(t => t.resources?.gateway).filter((m): m is NonNullable<typeof m> => !!m);
+  const unmeasuredTrials = trials.length - meters.length;
+  const sum = (key: 'requests' | 'refused' | 'requestBytes' | 'responseBytes') => meters.reduce((total, m) => total + m[key], 0);
+  const labels = [...new Set(meters.flatMap(m => Object.keys(m.usage ?? {})))];
+  const usage = labels.length ? Object.fromEntries(labels.map(label => {
+    const found = meters.map(m => m.usage?.[label]).filter((v): v is number => typeof v === 'number');
+    return [label, found.length ? found.reduce((a, b) => a + b, 0) : null];
+  })) : undefined;
+  const usageUnread = meters.reduce((total, m) => total + (m.usageUnread ?? 0), 0);
+  return {
+    measuredTrials: meters.length, unmeasuredTrials,
+    requests: sum('requests'), refused: sum('refused'), requestBytes: sum('requestBytes'), responseBytes: sum('responseBytes'),
+    ...(usage ? { usage, usageUnread } : {}),
+    complete: unmeasuredTrials === 0 && usageUnread === 0,
+    ...(unmeasuredTrials ? { note: `${unmeasuredTrials} trials unmeasured: totals are lower bounds` } : usageUnread ? { note: `${usageUnread} answers' usage unread: usage is a lower bound` } : {}),
+  };
 }
 
 export type OperationalMetrics = ReturnType<typeof operationalMetrics>;

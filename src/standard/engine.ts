@@ -445,10 +445,13 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
   // Null until the gateway runs, and for good once a read fails: an unmeasured trial is never reported as zero.
   let meter: GatewayMeter | null = null;
   let meterLost = false;
+  let meterStarted = false;
   let gateway: GatewaySession | undefined;
+  const gatewayRecord = (): Pick<NonNullable<Trial['resources']>, 'gateway' | 'gatewayUnmeasured'> =>
+    !meterStarted ? { gateway: null, gatewayUnmeasured: 'not-started' } : meterLost || !meter ? { gateway: null, gatewayUnmeasured: 'meter-unreadable' } : { gateway: meter };
   const finish = (outcome: Trial['outcome']): Trial => ({
     task: task.id, repeat, outcome, help, clarifications, elapsedMs,
-    ...(isolation ? { resources: { stages: resources, ...(isolation.gateway ? { gateway: meterLost ? null : meter } : {}) } } : {}),
+    ...(isolation ? { resources: { stages: resources, ...(isolation.gateway ? gatewayRecord() : {}) } } : {}),
   });
   const workDir = isolation ? dockerWorkDir : privateDir;
   const owned: string[] = [];
@@ -488,6 +491,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
           // Its own deadline outlasts every invocation and the runner's work between them.
           gateway = await startGateway(isolation, 2 * limit + 600_000, signal);
           meter = { ...EMPTY_METER, byStatus: {} };
+          meterStarted = true;
         }
         // From here on the participant may run: whatever goes wrong may be its doing. Docker's own failures stay infra.
         started = true;
