@@ -9,7 +9,7 @@ export const MIN_FAMILIES_PER_STRATUM = 5;
 type Observation = { id: string; value: number; family?: string };
 type SuiteTask = Suite['tasks'][number];
 
-const RUN_FIELDS = ['version', 'revision', 'suiteHash', 'environmentId', 'modelId', 'participant', 'trials'];
+const RUN_FIELDS = ['version', 'revision', 'status', 'suiteHash', 'environmentId', 'modelId', 'participant', 'payload', 'trials'];
 const TRIAL_FIELDS = ['task', 'repeat', 'outcome', 'help', 'clarifications', 'elapsedMs'];
 const RESOURCE_FIELDS = ['stage', 'invocation', 'wallMs', 'peakMemoryBytes', 'meanCpuPercent', 'samples', 'oomKilled', 'pidsExhausted'];
 
@@ -38,6 +38,27 @@ export function checkRevision(run: unknown) {
   throw new Error(`Run is ${named}; this build scores only revision ${REVISION}. Runs of different revisions are never scored or compared together.`);
 }
 
+/** A void attempt keeps its trials and reason for the record, and is never scored. */
+export function checkComplete(run: unknown) {
+  const r = (run && typeof run === 'object' ? run : {}) as { status?: unknown; voidReason?: unknown; participant?: unknown };
+  if (r.status === 'complete') return;
+  if (r.status === 'void') {
+    throw new Error(`Run ${JSON.stringify(r.participant)} is a void attempt (${typeof r.voidReason === 'string' ? r.voidReason : 'no reason recorded'}): it has no score and cannot be compared`);
+  }
+  throw new Error('Run has no valid status; a scored run is "complete"');
+}
+
+function checkPayload(payload: unknown) {
+  exactObject(payload, ['argv', 'files', 'imageId'], [], 'participant payload');
+  const { argv, files, imageId } = payload;
+  if (!Array.isArray(argv) || !argv.length || argv.length > 1000 || argv.some(a => typeof a !== 'string' || a.includes('\0'))) throw new Error('Invalid participant argv');
+  if (!files || typeof files !== 'object' || Array.isArray(files) ||
+    Object.entries(files).some(([file, hash]) => !(argv as string[]).includes(file) || typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash))) {
+    throw new Error('Invalid participant file hashes');
+  }
+  if (imageId !== null && (typeof imageId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(imageId))) throw new Error('Invalid participant image id');
+}
+
 function checkResources(trial: Trial, task: SuiteTask) {
   const passed = trial.outcome === 'passed';
   exactObject(trial.resources, ['stages'], [], 'resource measurements');
@@ -54,9 +75,8 @@ function checkResources(trial: Trial, task: SuiteTask) {
     perStage.get(stage)!.add(invocation);
     if (typeof wallMs !== 'number' || !Number.isFinite(wallMs) || wallMs < 0) throw new Error('Invalid resource wall time');
     if (!count(samples)) throw new Error('Invalid resource sample count');
-    // An exhausted memory or PID limit ends the trial as failed, never passed.
-    if (typeof oomKilled !== 'boolean' || (oomKilled && passed)) throw new Error('Invalid resource OOM flag');
-    if (typeof pidsExhausted !== 'boolean' || (pidsExhausted && passed)) throw new Error('Invalid resource PID flag');
+    // Recorded, not judged: hitting a limit fails a trial only through its effect on the work.
+    if (typeof oomKilled !== 'boolean' || typeof pidsExhausted !== 'boolean') throw new Error('Invalid resource limit flags');
     if (samples === 0 ? peakMemoryBytes !== null || meanCpuPercent !== null :
       !count(peakMemoryBytes) || typeof meanCpuPercent !== 'number' || !Number.isFinite(meanCpuPercent) || meanCpuPercent < 0) {
       throw new Error('Invalid resource samples');
@@ -82,8 +102,8 @@ function checkTrial(trial: Trial, task: SuiteTask, repeats: number) {
   // Each invocation asks at most one question.
   const turns = task.stages.length * STAGE_TURNS;
   if (!count(trial.help) || trial.help > turns) throw new Error('Invalid help count');
-  const declared = Object.keys(task.interaction?.questions ?? {}).length;
-  if (!count(trial.clarifications) || trial.clarifications > declared || trial.help + trial.clarifications > turns) {
+  const required = Object.keys(task.interaction?.required ?? {}).length;
+  if (!count(trial.clarifications) || trial.clarifications > required || trial.help + trial.clarifications > turns) {
     throw new Error('Invalid clarification count');
   }
   if (typeof trial.elapsedMs !== 'number' || !Number.isFinite(trial.elapsedMs) || trial.elapsedMs < 0) throw new Error('Invalid elapsed time');
@@ -95,7 +115,9 @@ function checkTrial(trial: Trial, task: SuiteTask, repeats: number) {
  * suite, never the supplied trials, determines the denominators and tracks. */
 function population(suite: Suite, run: Run): Observation[][] {
   checkRevision(run);
+  checkComplete(run);
   exactObject(run, RUN_FIELDS, [], 'run');
+  checkPayload(run.payload);
   if (suite.version !== STANDARD || run.version !== STANDARD) throw new Error('Unsupported standard version');
   if (!Number.isSafeInteger(suite.repeats) || suite.repeats < 3 || suite.repeats > 100) throw new Error('Require three to 100 repeats');
   label(suite.name, 'suite name');
@@ -143,26 +165,28 @@ function population(suite: Suite, run: Run): Observation[][] {
   });
 }
 
-type Family = { sums: number[]; counts: number[] };
+type Family = { sums: number[][]; counts: number[] };
 
 /** Resample whole task families with replacement, within strata of families
  * that cover the same set of tracks, so every draw keeps every track and the
- * dependence between tracks. For a difference each observation already holds
- * B minus A for one task, so a draw takes the same families for both runs:
- * a paired resample. */
-function uncertainty(groups: Observation[][]) {
-  const method = `95% percentile bootstrap of independent task families, stratified by the set of tracks each family covers (${RESAMPLES} draws, seed ${SEED})`;
+ * dependence between tracks. `sides` holds one run (a score) or two (a lift)
+ * over the same tasks; a draw takes the same families for every side, so a
+ * lift is a paired resample, and `statistic` turns the sides' scores in a
+ * draw into the reported value. */
+function uncertainty(sides: Observation[][][], statistic: (scores: number[]) => number) {
+  const method = `nominal 95% percentile bootstrap of independent task families, stratified by the set of tracks each family covers (${RESAMPLES} draws, seed ${SEED}); it under-covers when families are few`;
   const base = { method, minFamiliesPerStratum: MIN_FAMILIES_PER_STRATUM };
+  const groups = sides[0]!;
   const missing = groups.flat().filter(x => x.family === undefined).length;
   if (missing) {
     return { ...base, strata: null, interval: null, withheld: `No interval: ${missing} task(s) declare no family, so their independence is unknown` };
   }
   const families = new Map<string, Family>();
   for (const [track, xs] of groups.entries()) {
-    for (const { family, value } of xs) {
-      if (!families.has(family!)) families.set(family!, { sums: TRACKS.map(() => 0), counts: TRACKS.map(() => 0) });
+    for (const [j, { family }] of xs.entries()) {
+      if (!families.has(family!)) families.set(family!, { sums: sides.map(() => TRACKS.map(() => 0)), counts: TRACKS.map(() => 0) });
       const f = families.get(family!)!;
-      f.sums[track]! += value;
+      for (const [side, obs] of sides.entries()) f.sums[side]![track]! += obs[track]![j]!.value;
       f.counts[track]!++;
     }
   }
@@ -183,18 +207,18 @@ function uncertainty(groups: Observation[][]) {
   const ordered = keys.map(key => byKey.get(key)!);
   const random = rng(SEED);
   const samples = Array.from({ length: RESAMPLES }, () => {
-    const sums = TRACKS.map(() => 0);
+    const sums = sides.map(() => TRACKS.map(() => 0));
     const counts = TRACKS.map(() => 0);
     for (const stratum of ordered) {
       for (let i = 0; i < stratum.length; i++) {
         const family = stratum[Math.floor(random() * stratum.length)]!;
         for (let track = 0; track < TRACKS.length; track++) {
-          sums[track]! += family.sums[track]!;
+          for (let side = 0; side < sides.length; side++) sums[side]![track]! += family.sums[side]![track]!;
           counts[track]! += family.counts[track]!;
         }
       }
     }
-    return 100 * mean(sums.map((sum, i) => sum / counts[i]!));
+    return statistic(sums.map(side => 100 * mean(side.map((sum, i) => sum / counts[i]!))));
   });
   const interval = percentileInterval(samples);
   if (interval.hi - interval.lo < 1e-10) {
@@ -203,14 +227,11 @@ function uncertainty(groups: Observation[][]) {
   return { ...base, strata, interval, withheld: null };
 }
 
-function summary(suite: Suite, groups: Observation[][]) {
+function summary(suite: Suite) {
   const tasks = suite.tasks.length;
   const families = suite.tasks.every(t => t.family !== undefined)
     ? new Set(suite.tasks.map(t => t.family)).size : null;
-  return {
-    version: STANDARD, revision: REVISION, tasks, families, repeats: suite.repeats, trials: tasks * suite.repeats,
-    ...uncertainty(groups),
-  };
+  return { version: STANDARD, revision: REVISION, tasks, families, repeats: suite.repeats, trials: tasks * suite.repeats };
 }
 
 function trackMean(xs: Observation[]) {
@@ -222,7 +243,8 @@ const overall = (groups: Observation[][]) => 100 * mean(groups.map(trackMean));
 export function score(suite: Suite, run: Run) {
   const groups = population(suite, run);
   return {
-    ...summary(suite, groups),
+    ...summary(suite),
+    ...uncertainty([groups], ([value]) => value!),
     value: overall(groups),
     tracks: groups.map((xs, i) => ({
       track: TRACKS[i]!, tasks: xs.length, trials: xs.length * suite.repeats, value: 100 * trackMean(xs),
@@ -230,8 +252,9 @@ export function score(suite: Suite, run: Run) {
   };
 }
 
-/** Why two runs cannot be compared, or an empty list. The execution identity
- * is not part of a run record: the caller compares it. */
+/** Why two runs cannot be compared, or an empty list. The environment
+ * identity is not part of a run record: the caller compares it. The
+ * participant payload is what a lift compares, so it may differ. */
 export function incompatibility(a: Run, b: Run): string[] {
   const reasons: string[] = [];
   const revision = (r: Run) => (r as { revision?: unknown }).revision ?? 1;
@@ -242,29 +265,53 @@ export function incompatibility(a: Run, b: Run): string[] {
   return reasons;
 }
 
-/** B minus A in points, against a reference A the evaluator chose. Task-level
- * wins and losses are counts, not weights. The caller checks the hash against
- * the complete on-disk suite including budgets. */
+/** Y against X, every figure computed once from the same numbers. */
+function contrast(suite: Suite, x: Observation[][], y: Observation[][]) {
+  const xScore = overall(x);
+  const yScore = overall(y);
+  const deltas = y.flatMap((ys, i) => ys.map((obs, j) => obs.value - x[i]![j]!.value));
+  return {
+    xScore, yScore, difference: yScore - xScore,
+    wins: deltas.filter(d => d > 0).length, losses: deltas.filter(d => d < 0).length, ties: deltas.filter(d => d === 0).length,
+    tracks: y.map((ys, i) => ({ track: TRACKS[i]!, tasks: ys.length, trials: ys.length * suite.repeats, difference: 100 * trackMean(ys) - 100 * trackMean(x[i]!) })),
+    ...uncertainty([x, y], ([xs, ys]) => ys! - xs!),
+  };
+}
+
+/** A canonical order of two runs that does not depend on argument order. */
+function canonical(run: Run) {
+  const trials = [...run.trials].sort((p, q) => p.task < q.task ? -1 : p.task > q.task ? 1 : p.repeat - q.repeat);
+  return JSON.stringify([run.participant, run.payload, trials]);
+}
+
+const plain = (x: number) => x === 0 ? 0 : x;
+
+/** B minus A in points, against a reference A the evaluator chose. The pair
+ * is computed once in a canonical order; the other order negates and swaps
+ * those figures, so swapping A and B flips every sign exactly. Task-level
+ * wins and losses are counts, not weights. The caller checks the hash
+ * against the complete on-disk suite including budgets. */
 export function lift(suite: Suite, a: Run, b: Run) {
   checkRevision(a);
   checkRevision(b);
+  checkComplete(a);
+  checkComplete(b);
   const reasons = incompatibility(a, b);
   if (reasons.length) throw new Error('No Harness Lift, the runs are not comparable: ' + reasons.join('; '));
   const left = population(suite, a);
   const right = population(suite, b);
-  const groups = right.map((xs, i) => xs.map((x, j) => ({ ...x, value: x.value - left[i]![j]!.value })));
-  const values = groups.flat().map(x => x.value);
-  const wins = values.filter((d) => d > 0).length;
-  const losses = values.filter((d) => d < 0).length;
+  const flip = canonical(a) > canonical(b);
+  const c = flip ? contrast(suite, right, left) : contrast(suite, left, right);
+  const sign = flip ? -1 : 1;
   return {
-    ...summary(suite, groups),
-    referenceScore: overall(left),
-    participantScore: overall(right),
-    difference: overall(groups),
-    wins, ties: values.length - wins - losses, losses,
-    tracks: groups.map((xs, i) => ({
-      track: TRACKS[i]!, tasks: xs.length, trials: xs.length * suite.repeats, difference: 100 * trackMean(xs),
-    })),
+    ...summary(suite),
+    method: c.method, minFamiliesPerStratum: c.minFamiliesPerStratum, strata: c.strata, withheld: c.withheld,
+    interval: c.interval && (flip ? { lo: plain(-c.interval.hi), hi: plain(-c.interval.lo) } : { lo: plain(c.interval.lo), hi: plain(c.interval.hi) }),
+    referenceScore: flip ? c.yScore : c.xScore,
+    participantScore: flip ? c.xScore : c.yScore,
+    difference: plain(sign * c.difference),
+    wins: flip ? c.losses : c.wins, ties: c.ties, losses: flip ? c.wins : c.losses,
+    tracks: c.tracks.map(t => ({ ...t, difference: plain(sign * t.difference) })),
   };
 }
 

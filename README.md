@@ -14,24 +14,30 @@
 The [experimental standard](docs/standard.md) (method revision 2) scores a
 single harness on autonomy, reliability, verification, coordination, recovery
 and long-horizon work, by outcomes only. Any executable can implement its JSON
-interface: it finishes a stage or asks a question, and the runner counts the
-questions it can and cannot answer. The **Mihenk Score** weights the six
-tracks equally. **Harness Lift** is a separate signed difference against a
-reference the evaluator chooses, only between runs of the same revision,
-suite, model, environment and execution identity, and it never changes either
-score. Intervals come from a bootstrap of independent task families and are
-withheld, with the reason, when the families cannot support one. Operational
-metrics (time, timeouts, questions, resources) sit beside the score, never in
-it.
+interface: it finishes a stage or asks about one of the task's topics, and the
+runner counts required clarifications apart from help. In revision 2 a grade
+runs in its own process and observes the submission only through a separate
+sandbox, so that a submission cannot certify itself. Revision 1, the first
+delivery, ran submitted code inside the judging process: a submission could
+certify itself, and its results are not valid.
 
-Local mode is for trusted scripts only. Docker mode isolates the participant
-and the judge with no network, so it is for offline participants only for now.
+The **Mihenk Score** weights the six tracks equally. **Harness Lift** is a
+separate signed difference against a reference the evaluator chooses, only
+between complete runs of the same revision, suite, model and environment, and
+it never changes either score. Intervals are a nominal 95% bootstrap of
+independent task families, withheld with the reason when the families cannot
+support one. Operational metrics (time, timeouts, questions, resources) sit
+beside the score, never in it. An attempt that stops early is kept as a void
+attempt and never scored.
+
+Local mode isolates nothing and is for trusted scripts only. Docker mode runs
+the participant, the verdict and each exercise in containers with no network,
+so it is for offline participants only for now.
 
 This is an experimental candidate: every result is `publishable: false`,
 there is no leaderboard, and the equal weights and three repeats are design
 proposals, not validated constants. Run `node dist/cli.js standard --help`
-after building. The bundled suites calibrate the runner. No official 1.0
-results have been issued.
+after building. No official 1.0 results have been issued.
 
 ## Existing issue-to-branch experiments
 

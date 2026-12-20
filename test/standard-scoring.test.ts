@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { lift, MIN_FAMILIES_PER_STRATUM, operationalDelta, operationalMetrics, score } from '../src/standard/scoring.js';
+import { rng } from '../src/figures/stats.js';
 import { REVISION, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from '../src/standard/types.js';
 
 type Family = (track: string, i: number) => string | undefined;
@@ -14,7 +15,8 @@ function sample(n = 1, family: Family = () => undefined) {
     })),
   };
   const a: Run = {
-    version: STANDARD, revision: REVISION, suiteHash: 'e'.repeat(64), environmentId: 'host', participant: 'one', modelId: 'any/model:v2',
+    version: STANDARD, revision: REVISION, status: 'complete', suiteHash: 'e'.repeat(64), environmentId: 'host', participant: 'one', modelId: 'any/model:v2',
+    payload: { argv: ['/bin/one'], files: { '/bin/one': 'c'.repeat(64) }, imageId: null },
     trials: suite.tasks.flatMap(({ id }) => [1, 2, 3].map((repeat): Trial => ({
       task: id, repeat, outcome: 'passed', help: 0, clarifications: 0, elapsedMs: 100,
     }))),
@@ -59,7 +61,7 @@ describe('Mihenk Score', () => {
 
   it('never lowers a score for answered declared questions, and does not require asking', () => {
     const { suite, a } = sample();
-    suite.tasks[0]!.interaction = { stage: 1, questions: { unit: 'cents', rounding: 'half-up' } };
+    suite.tasks[0]!.interaction = { stage: 1, required: { unit: 'cents', rounding: 'half-up' }, optional: { language: 'js' } };
     trialOf(a, 'autonomy-0', 1).clarifications = 2;
     trialOf(a, 'autonomy-0', 2).clarifications = 1;
     expect(score(suite, a).value).toBe(100);
@@ -88,9 +90,9 @@ describe('Mihenk Score', () => {
     expect(() => score(suite, a)).toThrow();
   });
 
-  it('rejects more clarifications than declared questions', () => {
+  it('rejects more clarifications than required keys, optional keys not counted', () => {
     const { suite, a } = sample();
-    suite.tasks[0]!.interaction = { stage: 1, questions: { unit: 'cents' } };
+    suite.tasks[0]!.interaction = { stage: 1, required: { unit: 'cents' }, optional: { language: 'js', style: 'any' } };
     a.trials[0]!.clarifications = 2;
     expect(() => score(suite, a)).toThrow(/clarification/);
   });
@@ -134,6 +136,36 @@ describe('Mihenk Score', () => {
   });
 });
 
+describe('void attempts and participant payload', () => {
+  it('refuses a void attempt everywhere, naming its reason', () => {
+    const { suite, a, b } = sample(5, acrossTracks);
+    const v = { ...a, status: 'void', voidReason: 'Infrastructure failure on task 3, repeat 1', trials: a.trials.slice(0, 4) } as Run;
+    for (const call of [() => score(suite, v), () => lift(suite, v, b), () => lift(suite, b, v), () => operationalMetrics(suite, v)]) {
+      expect(call).toThrow(/void attempt \(Infrastructure failure on task 3, repeat 1\)/);
+    }
+    expect(() => score(suite, { ...a, status: undefined } as unknown as Run)).toThrow(/status/);
+    expect(() => score(suite, { ...a, voidReason: 'x' })).toThrow(/run/);
+  });
+
+  it.each<[string, unknown]>([
+    ['empty argv', { argv: [], files: {}, imageId: null }],
+    ['a hash for a file not in argv', { argv: ['/bin/one'], files: { '/bin/two': 'c'.repeat(64) }, imageId: null }],
+    ['a malformed hash', { argv: ['/bin/one'], files: { '/bin/one': 'xyz' }, imageId: null }],
+    ['a mutable image tag', { argv: ['/bin/one'], files: {}, imageId: 'latest' }],
+    ['an extra field', { argv: ['/bin/one'], files: {}, imageId: null, version: '1' }],
+    ['no payload', undefined],
+  ])('rejects a participant payload with %s', (_, payload) => {
+    const { suite, a } = sample();
+    expect(() => score(suite, { ...a, payload } as Run)).toThrow(/payload|argv|hash|image|run/);
+  });
+
+  it('compares runs whose payloads differ: that is what a lift measures', () => {
+    const { suite, a, b } = sample(5, acrossTracks);
+    b.payload = { argv: ['/app/run'], files: {}, imageId: 'sha256:' + 'd'.repeat(64) };
+    expect(lift(suite, a, b).difference).toBe(0);
+  });
+});
+
 describe('resource records', () => {
   it('accepts consistent records, with one more invocation per question', () => {
     const { suite, a } = sample();
@@ -160,8 +192,7 @@ describe('resource records', () => {
     ['an invocation beyond the turn limit', t => { t.resources!.stages.push(stage(2, 9)); }],
     ['a passing trial missing a stage', t => { t.resources!.stages.pop(); }],
     ['more invocations than its questions explain', t => { t.resources!.stages.push(stage(2, 2)); }],
-    ['an OOM kill on a pass', t => { t.resources!.stages[0]!.oomKilled = true; }],
-    ['PID exhaustion on a pass', t => { t.resources!.stages[0]!.pidsExhausted = true; }],
+    ['a non-boolean OOM flag', t => { (t.resources!.stages[0] as Record<string, unknown>).oomKilled = 1; }],
     ['a missing PID flag', t => { delete (t.resources!.stages[0] as Partial<StageResources>).pidsExhausted; }],
     ['an unknown field', t => { (t.resources!.stages[0] as Record<string, unknown>).tokens = 1; }],
     ['no stage list', t => { t.resources = {} as Trial['resources']; }],
@@ -171,6 +202,15 @@ describe('resource records', () => {
     corrupt(a.trials[0]!);
     expect(() => score(suite, a)).toThrow();
     expect(() => operationalMetrics(suite, a)).toThrow();
+  });
+
+  it('records an OOM kill or PID exhaustion without judging it, on a pass too', () => {
+    const { suite, a } = sample();
+    withResources(a);
+    a.trials[1]!.resources!.stages[0]!.oomKilled = true;
+    a.trials[2]!.resources!.stages[1]!.pidsExhausted = true;
+    expect(score(suite, a).value).toBe(100);
+    expect(operationalMetrics(suite, a).resources).toMatchObject({ oomKilled: 1, pidsExhausted: 1 });
   });
 
   it('accepts a failed trial that stopped early, an OOM kill or PID exhaustion included', () => {
@@ -270,6 +310,58 @@ describe('uncertainty', () => {
     expect(families.strata!.map(s => s.families).sort()).toEqual([5, 5, 5, 5, 5, 6]);
     const width = (r: typeof single) => r.interval!.hi - r.interval!.lo;
     expect(width(families)).toBeGreaterThan(width(single) * 1.2);
+  });
+});
+
+describe('exact antisymmetry', () => {
+  /** A random suite: random family sizes, some families spanning tracks, random outcomes, help and order. */
+  function random(seed: number) {
+    const r = rng(seed);
+    const pick = <T,>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)]!;
+    const repeats = 3 + Math.floor(r() * 3);
+    const tasks: Suite['tasks'] = [];
+    // Five families span every track and take a random number of tasks in each;
+    // on even seeds each track also has five families of its own, a second stratum per track.
+    const local = seed % 2 === 0;
+    for (const track of TRACKS) {
+      const n = local ? 10 : 5 + Math.floor(r() * 6);
+      for (let i = 0; i < n; i++) {
+        const family = i < 5 ? 'span-' + i : local ? track + '-' + (i - 5) : 'span-' + Math.floor(r() * 5);
+        tasks.push({ id: `${track}-${i}`, track, timeoutSeconds: 10, stages: ['one'], family });
+      }
+    }
+    const suite: Suite = { version: STANDARD, name: 'random', repeats, tasks: [...tasks].sort(() => r() - 0.5) };
+    const run = (participant: string, p: number): Run => ({
+      version: STANDARD, revision: REVISION, status: 'complete', suiteHash: 'e'.repeat(64), environmentId: 'env', modelId: 'model', participant,
+      payload: { argv: ['/bin/' + participant], files: {}, imageId: null },
+      trials: tasks.flatMap(t => Array.from({ length: repeats }, (_, k): Trial => ({
+        task: t.id, repeat: k + 1, outcome: r() < p ? 'passed' : pick(['failed', 'timeout'] as const), help: Number(r() < 0.1), clarifications: 0, elapsedMs: 1,
+      }))).sort(() => r() - 0.5),
+    });
+    return { suite, a: run('a', 0.3 + r() * 0.5), b: run('b', 0.3 + r() * 0.5) };
+  }
+
+  it('flips every sign and swaps wins and losses exactly, over many random suites', () => {
+    let intervals = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const { suite, a, b } = random(seed);
+      const ab = lift(suite, a, b);
+      const ba = lift(suite, b, a);
+      expect(ab.difference).toBe(ab.participantScore - ab.referenceScore);
+      expect(ba.difference).toBe(ba.participantScore - ba.referenceScore);
+      expect(ba.difference).toBe(z(-ab.difference));
+      expect([ba.referenceScore, ba.participantScore]).toEqual([ab.participantScore, ab.referenceScore]);
+      expect([ba.wins, ba.ties, ba.losses]).toEqual([ab.losses, ab.ties, ab.wins]);
+      expect(ba.tracks.map(t => t.difference)).toEqual(ab.tracks.map(t => z(-t.difference)));
+      expect(ba.withheld).toBe(ab.withheld);
+      if (ab.interval) {
+        intervals++;
+        expect(ba.interval).toEqual({ lo: z(-ab.interval.hi), hi: z(-ab.interval.lo) });
+      }
+      expect(ab.referenceScore).toBe(score(suite, a).value);
+      expect(ab.participantScore).toBe(score(suite, b).value);
+    }
+    expect(intervals).toBe(40);
   });
 });
 

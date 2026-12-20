@@ -1,30 +1,33 @@
 import { createHash } from 'node:crypto';
 import { cpus, release } from 'node:os';
-import { open, readFile, rm, type FileHandle } from 'node:fs/promises';
+import { open, readdir, readFile, stat, type FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { prepareDockerIsolation, type DockerIsolation, type DockerLimits } from './docker.js';
 import { evaluateTrial } from './engine.js';
-import { checkRevision, incompatibility, lift, operationalDelta, operationalMetrics, score } from './scoring.js';
+import { checkComplete, checkRevision, incompatibility, lift, operationalDelta, operationalMetrics, score } from './scoring.js';
 import { label, loadSuite, type LoadedSuite } from './suite.js';
-import { REVISION, STANDARD, type Run, type Task } from './types.js';
+import { REVISION, STANDARD, type ParticipantPayload, type Run, type Task } from './types.js';
 
 const help = `mihenk standard (1.0 candidate, method revision ${REVISION}, experimental)
   check DIR -- <reference executable and arguments>
   run DIR --model ID --environment ID --participant NAME --out FILE -- <executable and arguments>
   pair DIR --model ID --environment ID --baseline A --participant B --out FILE -- <command A> ::: <command B>
+        (the reference A and the participant B alternate first by task and repeat)
   score DIR FILE
   lift DIR FILE-A FILE-B        (Harness Lift of B against the reference A)
-Local mode (the default) runs commands as host processes with no filesystem
-  or network boundary: use it only for trusted commands and suites, with
-  absolute script paths.
-Docker mode: add --docker-image IMAGE [--judge-image IMAGE] [--memory-mib N]
-  [--cpus N] [--pids N] to check, run or pair. Containers have no network, so
-  a participant cannot reach a model: it is for offline participants only.
-  Paths in the command refer to the image. Default limits: 1024 MiB, one
-  CPU, 128 PIDs.
-The working directory is a fresh checkout. --out never overwrites a file.
-Runs of another method revision are refused. No result is official or
-publishable.\n`;
+Local mode (the default) runs commands as host processes. It isolates
+  nothing: use it only for trusted commands and suites, with absolute paths.
+Docker mode: add --docker-image IMAGE --judge-image IMAGE [--memory-mib N]
+  [--cpus N] [--pids N] to check, run or pair; pair also takes
+  --baseline-image IMAGE for the reference (default: --docker-image).
+  Containers have no network, so a participant cannot reach a model: Docker
+  mode is for offline participants only. Paths in the command refer to the
+  participant image. Default limits: 1024 MiB, one CPU, 128 PIDs.
+The working directory is a fresh checkout. --out never overwrites a file; an
+attempt that stops early is kept there as a void attempt, with its reason.
+Runs of another method revision, and void attempts, are never scored. No
+result is official or publishable.\n`;
 
 const unchanged = async (set: LoadedSuite) => {
   if ((await loadSuite(set.root)).suiteHash !== set.suiteHash) throw new Error('Suite changed during evaluation');
@@ -35,12 +38,13 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
   const results = runs.map(run => {
     checkRevision(run);
     if (run.suiteHash !== set.suiteHash) throw new Error('Suite fingerprint mismatch');
-    const { participant, modelId, environmentId } = run;
+    checkComplete(run);
+    const { participant, modelId, environmentId, payload } = run;
     const mihenkScore = score(set.suite, run);
     if (run.trials.some(trial => (trial.resources !== undefined) !== (runtime.execution.mode === 'docker'))) {
       throw new Error('Trial resource evidence does not match runtime mode');
     }
-    return { participant, modelId, environmentId, mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
+    return { participant, modelId, environmentId, payload, mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
   });
   const [a, b] = runs;
   return {
@@ -53,19 +57,33 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
   };
 }
 
+/** Where a run happened, never what ran: the participant image is in the payload, so two images can be compared. */
 function executionIdentity(isolation?: DockerIsolation) {
   if (!isolation) return { mode: 'trusted-local' as const };
-  const { imageId, judgeImageId, limits, platform, dockerVersion, uid, gid } = isolation;
+  const { judgeImageId, limits, platform, dockerVersion, uid, gid } = isolation;
   const { memoryBytes, cpuLimit, pidsLimit } = limits;
-  return { mode: 'docker' as const, imageId, judgeImageId, limits: { memoryBytes, cpuLimit, pidsLimit }, platform, dockerVersion, uid, gid };
+  return { mode: 'docker' as const, judgeImageId, limits: { memoryBytes, cpuLimit, pidsLimit }, platform, dockerVersion, uid, gid };
+}
+
+/** Every module of the runner, so a file added to it cannot escape the build hash. */
+async function engineFiles() {
+  const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
+  const out: URL[] = [new URL('../figures/stats' + ext, import.meta.url)];
+  for (const dir of ['./', '../util/']) {
+    const base = new URL(dir, import.meta.url);
+    for (const name of (await readdir(base)).sort()) {
+      if (name.endsWith(ext) && !name.endsWith('.d.ts')) out.push(new URL(name, base));
+    }
+  }
+  return out;
 }
 
 export async function runtimeIdentity(isolation?: DockerIsolation) {
   const hash = createHash('sha256');
-  const ext = import.meta.url.endsWith('.ts') ? '.ts' : '.js';
-  for (const name of ['cli', 'types', 'suite', 'engine', 'scenarios', 'docker', 'scoring', '../figures/stats', '../util/exec', '../util/procs', '../util/private', '../util/tmp']) {
-    hash.update(name);
-    hash.update(createHash('sha256').update(await readFile(new URL(name + ext, import.meta.url))).digest());
+  const root = new URL('../', import.meta.url).pathname;
+  for (const file of await engineFiles()) {
+    hash.update(path.relative(root, file.pathname));
+    hash.update(createHash('sha256').update(await readFile(file)).digest());
   }
   return {
     engine: hash.digest('hex'), node: process.version, platform: process.platform, os: release(),
@@ -90,9 +108,9 @@ function validateRuntime(runtime: any): asserts runtime is RuntimeIdentity {
     !Number.isSafeInteger(runtime.cpus) || runtime.cpus < 1) throw new Error('Invalid runtime identity');
   const e = runtime.execution;
   if (e?.mode === 'trusted-local' && exactFields(e, ['mode'])) return;
-  if (e?.mode !== 'docker' || !exactFields(e, ['mode', 'imageId', 'judgeImageId', 'limits', 'platform', 'dockerVersion', 'uid', 'gid']) ||
+  if (e?.mode !== 'docker' || !exactFields(e, ['mode', 'judgeImageId', 'limits', 'platform', 'dockerVersion', 'uid', 'gid']) ||
     !Number.isSafeInteger(e.uid) || e.uid < 0 || !Number.isSafeInteger(e.gid) || e.gid < 0 ||
-    ![e.imageId, e.judgeImageId].every(id => typeof id === 'string' && /^sha256:[a-f0-9]{64}$/.test(id)) ||
+    typeof e.judgeImageId !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(e.judgeImageId) ||
     typeof e.platform !== 'string' || !e.platform || typeof e.dockerVersion !== 'string' || !e.dockerVersion ||
     !exactFields(e.limits, ['memoryBytes', 'cpuLimit', 'pidsLimit']) ||
     !Number.isSafeInteger(e.limits.memoryBytes) || e.limits.memoryBytes <= 0 ||
@@ -105,6 +123,7 @@ async function readRuns(file: string) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.runs) || !data.runs.length) throw new Error('Missing run records');
   // The revision decides how everything else is read, so it is checked first.
   for (const run of data.runs) checkRevision(run);
+  for (const run of data.runs) checkComplete(run);
   validateRuntime(data.runtime);
   return { runs: data.runs as Run[], runtime: data.runtime as RuntimeIdentity };
 }
@@ -141,18 +160,23 @@ async function check(task: Task, root: string, command: string[], signal: AbortS
 const isolationOptions = {
   'docker-image': { type: 'string' },
   'judge-image': { type: 'string' },
+  'baseline-image': { type: 'string' },
   'memory-mib': { type: 'string' },
   cpus: { type: 'string' },
   pids: { type: 'string' },
 } as const;
 
-async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>) {
+/** One isolation per slot (one, or two for a pair), sharing one environment identity. */
+async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>, slots: 1 | 2): Promise<(DockerIsolation | undefined)[]> {
   if (!v['docker-image']) {
     if (Object.keys(isolationOptions).some(key => v[key as keyof typeof isolationOptions] !== undefined)) {
       throw new Error('Docker settings require --docker-image');
     }
-    return undefined;
+    return Array(slots).fill(undefined);
   }
+  // The verdict never runs in an image the participant chose.
+  if (!v['judge-image']) throw new Error('Docker mode requires --judge-image');
+  if (slots === 1 && v['baseline-image'] !== undefined) throw new Error('--baseline-image applies to pair only');
   const limits: Partial<DockerLimits> = {};
   for (const flag of ['memory-mib', 'cpus', 'pids'] as const) {
     const raw = v[flag];
@@ -164,36 +188,54 @@ async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>
     if (flag === 'cpus') limits.cpuLimit = Number(raw);
     if (flag === 'pids') limits.pidsLimit = Number(raw);
   }
-  return prepareDockerIsolation(v['docker-image'], limits, v['judge-image']);
+  const images = slots === 2 ? [v['baseline-image'] ?? v['docker-image'], v['docker-image']] : [v['docker-image']];
+  const isolations: DockerIsolation[] = [];
+  for (const image of images) isolations.push(await prepareDockerIsolation(image, limits, v['judge-image']));
+  if (isolations.some(i => !isDeepStrictEqual(executionIdentity(i), executionIdentity(isolations[0])))) {
+    throw new Error('The participant images need the same environment (platform, judge, limits, daemon, user)');
+  }
+  return isolations;
 }
 
-/** Resolve the images and the daemon again: a run whose runtime moved under it is refused. */
-async function unchangedRuntime(initial: RuntimeIdentity, isolation?: DockerIsolation) {
-  const finalIsolation = isolation
-    ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId)
-    : undefined;
-  const final = await runtimeIdentity(finalIsolation);
+async function sha256File(file: string) {
+  return createHash('sha256').update(await readFile(file)).digest('hex');
+}
+
+/** What runs, as opposed to where: in Docker the image; locally the command and every absolute file it names. */
+export async function participantPayload(argv: string[], isolation?: DockerIsolation): Promise<ParticipantPayload> {
+  if (isolation) return { argv: [...argv], files: {}, imageId: isolation.imageId };
+  const files: Record<string, string> = {};
+  for (const arg of argv) {
+    if (!path.isAbsolute(arg) || Object.hasOwn(files, arg)) continue;
+    const info = await stat(arg).catch(() => undefined);
+    if (info?.isFile()) files[arg] = await sha256File(arg);
+  }
+  return { argv: [...argv], files, imageId: null };
+}
+
+/** Resolve the images and the daemon again, and hash the participant files again: a run whose runtime or payload moved under it is void. */
+async function unchangedRuntime(initial: RuntimeIdentity, payloads: ParticipantPayload[], commands: string[][], isolations: (DockerIsolation | undefined)[]) {
+  const again: (DockerIsolation | undefined)[] = [];
+  for (const isolation of isolations) {
+    again.push(isolation ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId) : undefined);
+  }
+  const final = await runtimeIdentity(again[0]);
   const changed = runtimeDifferences(initial, final);
+  for (const [slot, isolation] of again.entries()) {
+    if (!isDeepStrictEqual(await participantPayload(commands[slot]!, isolation), payloads[slot])) changed.push(`participant ${slot + 1} payload differs`);
+  }
   if (changed.length) throw new Error('Runtime changed during evaluation (' + changed.join('; ') + '). No score issued.');
   return final;
 }
 
 /** Create the result file before any trial, so a run never overwrites one and never runs for nothing. */
-async function reserve(file: string): Promise<{ handle: FileHandle; release: (keep: boolean) => Promise<void> }> {
-  let handle: FileHandle;
+async function reserve(file: string): Promise<FileHandle> {
   try {
-    handle = await open(file, 'wx', 0o600);
+    return await open(file, 'wx', 0o600);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('Refusing to overwrite ' + file + ': choose a new --out file');
     throw e;
   }
-  return {
-    handle,
-    release: async (keep) => {
-      await handle.close();
-      if (!keep) await rm(file, { force: true });
-    },
-  };
 }
 
 export async function standardMain(args: string[], write: (s: string) => unknown): Promise<number> {
@@ -226,11 +268,11 @@ export async function standardMain(args: string[], write: (s: string) => unknown
   try {
     if (action === 'check') {
       const { values } = parseArgs({ args: rest.slice(0, split), options: isolationOptions });
-      const isolation = await prepare(values);
+      const [isolation] = await prepare(values, 1);
       const initial = await runtimeIdentity(isolation);
       for (const task of suite.tasks) await check(task, root, argv, ac.signal, isolation);
       await unchanged(set);
-      const runtime = await unchangedRuntime(initial, isolation);
+      const runtime = await unchangedRuntime(initial, [await participantPayload(argv, isolation)], [argv], [isolation]);
       print({ suiteHash, revision: REVISION, checked: suite.tasks.length, status: 'experimental', publishable: false, runtime });
       return 0;
     }
@@ -249,31 +291,39 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (participants[0] === participants[1]) throw new Error('Use distinct participant labels');
     const modelId = label(v.model, 'model');
     const environmentId = label(v.environment, 'environment');
-    const runs: Run[] = participants.map(participant => ({ version: STANDARD, revision: REVISION, suiteHash, participant, modelId, environmentId, trials: [] }));
-    const isolation = await prepare(v);
-    const build = await runtimeIdentity(isolation);
+    const isolations = await prepare(v, pair ? 2 : 1);
+    const payloads = await Promise.all(commands.map((command, slot) => participantPayload(command, isolations[slot])));
+    const runs = participants.map((participant, slot) => ({
+      version: STANDARD, revision: REVISION, suiteHash, participant, modelId, environmentId, payload: payloads[slot]!, trials: [] as Run['trials'],
+    }));
+    const build = await runtimeIdentity(isolations[0]);
     const out = await reserve(v.out);
-    let kept = false;
+    const startedAt = new Date().toISOString();
     try {
-      const startedAt = new Date().toISOString();
       for (let repeat = 1; repeat <= suite.repeats; repeat++) {
         for (const [i, task] of suite.tasks.entries()) {
           for (const slot of pair ? order(i, repeat) : [0]) {
-            const trial = await evaluateTrial(task, repeat, root, commands[slot]!, ac.signal, isolation);
+            const trial = await evaluateTrial(task, repeat, root, commands[slot]!, ac.signal, isolations[slot]);
             runs[slot]!.trials.push(trial);
-            if (trial.outcome === 'infra') throw new Error(`Infrastructure failure on task ${i + 1}, repeat ${repeat}. No score issued.`);
+            if (trial.outcome === 'infra') throw new Error(`Infrastructure failure on task ${i + 1}, repeat ${repeat}`);
           }
         }
       }
       await unchanged(set);
-      const runtime = await unchangedRuntime(build, isolation);
-      const result = { ...report(set, runs, runtime), runtime };
-      await out.handle.writeFile(JSON.stringify({ startedAt, endedAt: new Date().toISOString(), runtime, runs, report: result }, null, 2) + '\n');
-      kept = true;
+      const runtime = await unchangedRuntime(build, payloads, commands, isolations);
+      const complete: Run[] = runs.map(run => ({ ...run, status: 'complete' }));
+      const result = { ...report(set, complete, runtime), runtime };
+      await out.writeFile(JSON.stringify({ status: 'complete', startedAt, endedAt: new Date().toISOString(), runtime, runs: complete, report: result }, null, 2) + '\n');
       print(result);
       return 0;
+    } catch (error) {
+      // The attempt stays on record: an evaluator cannot drop a run it does not like and try again unseen.
+      const voidReason = error instanceof Error ? error.message : String(error);
+      const voided: Run[] = runs.map(run => ({ ...run, status: 'void', voidReason }));
+      await out.writeFile(JSON.stringify({ status: 'void', voidReason, startedAt, endedAt: new Date().toISOString(), runtime: build, runs: voided }, null, 2) + '\n');
+      throw new Error(`${voidReason}. No score issued; the void attempt is recorded in ${v.out}`);
     } finally {
-      await out.release(kept);
+      await out.close();
     }
   } finally {
     process.removeListener('SIGINT', abort);
