@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discard, evaluate, evaluateTrial, faults, normalise, OBSERVATION_DEPTH, validObservation, withinBudget, writeInjection } from '../src/standard/engine.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { STAGE_TURNS, STANDARD, type Suite, type Task } from '../src/standard/types.js';
-import { exec } from '../src/util/exec.js';
+import { spawn } from 'node:child_process';
+import { symlinkSync } from 'node:fs';
+import { exec, settleAfterExit } from '../src/util/exec.js';
 import { ROOT, tempDir } from './helpers/env.js';
 
 let tmp: Awaited<ReturnType<typeof tempDir>>;
@@ -633,6 +635,33 @@ describe('links and special files in the workspace', () => {
     expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual({ code: 'work', twin: 'work', secret: null, grade: null, bin: null, present: [null, null, null, null, 'twin'] });
   });
 
+  it('an entry swapped for a link after the copy filter saw it is swept from the copy', async () => {
+    const secret = path.join(tmp.dir, 'host-secret');
+    await writeFile(secret, 'host content');
+    faults.at = (point, dir) => { if (point === 'snapshot-copied' && dir) symlinkSync(secret, path.join(dir, 'planted')); };
+    try {
+      await writeFile(grade, `module.exports = async ({ read, exercise }) => {
+        const r = await exercise('try { require("fs").lstatSync("planted"); return "present"; } catch { return "absent"; }');
+        if (r.value !== 'absent' || await read('planted') !== null || await read('code') !== 'work') throw new Error(JSON.stringify(r));
+      }`);
+      expect(await run(`const fs = require('fs'); fs.readFileSync(0); if (fs.existsSync('planted')) process.exit(9); fs.writeFileSync('code', 'work'); ${done}`, oneStage))
+        .toMatchObject([{ outcome: 'passed' }]);
+    } finally {
+      delete faults.at;
+    }
+  });
+
+  it.each([
+    ['a FIFO', async () => { await exec(['mkfifo', path.join(base, 'fifo')], { cwd: tmp.dir }); }],
+    ['a hard link', async () => { await exec(['ln', path.join(base, 'code'), path.join(base, 'twin')], { cwd: tmp.dir }); }],
+  ])('a task base holding %s is the task\'s error, and the participant never runs', async (_, plant) => {
+    await writeFile(grade, passes);
+    await plant();
+    const marker = path.join(tmp.dir, 'participant-ran');
+    expect(await run(`require('fs').writeFileSync(${JSON.stringify(marker)}, '1'); ${done}`, oneStage)).toMatchObject([{ outcome: 'infra' }]);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('a workspace root replaced by a link still fails', async () => {
     await writeFile(grade, passes);
     expect(await run(`const fs = require('fs'); const cwd = process.cwd(); fs.renameSync(cwd, cwd + '-moved'); fs.symlinkSync(cwd + '-moved', cwd); ${done}`))
@@ -693,6 +722,44 @@ describe('processes a local invocation leaves behind', () => {
     const before = await exec([process.execPath, '-e', script], { cwd: tmp.dir });
     expect(before).toMatchObject({ code: 0, stdout: 'out\n' });
     expect(before.ms).toBeGreaterThanOrEqual(1_400);
+  }, 30_000);
+
+  it('a loop blocked past the grace right after the exit loses no output', async () => {
+    // The child writes half the answer and exits; a process it left holds the pipe and writes the rest just after.
+    const half = 128 * 1024;
+    const rest = `setTimeout(() => { process.stdout.write('b'.repeat(${half})); }, 50)`;
+    const script = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(rest)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref();
+      process.stdout.write('a'.repeat(${half}));`;
+    const child = spawn(process.execPath, ['-e', script], { cwd: tmp.dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => { out += d; });
+    let settled = false;
+    const result = new Promise<string>((resolve) => {
+      child.on('close', () => { settled = true; resolve('close'); });
+      settleAfterExit(child, 100, () => settled, () => {
+        settled = true;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        resolve('settled');
+      });
+    });
+    // Another trial's synchronous work holds the loop well past the grace, right after the exit.
+    child.on('exit', () => { const until = Date.now() + 600; while (Date.now() < until); });
+    expect(await result).toBe('close');
+    expect(out.length).toBe(2 * half);
+    expect(out).toBe('a'.repeat(half) + 'b'.repeat(half));
+  }, 30_000);
+
+  it('a leftover that writes forever does not hold the call past the cap', async () => {
+    const forever = `setInterval(() => process.stdout.write('x'.repeat(64)), 5); setTimeout(() => process.exit(), 20000)`;
+    const script = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(forever)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); console.log('out')`;
+    const r = await exec([process.execPath, '-e', script], { cwd: tmp.dir, settleAfterExitMs: 100 });
+    expect(r.code).toBe(0);
+    expect(r.stdout.startsWith('out\n')).toBe(true);
+    // The cap is five seconds past the exit for this grace.
+    expect(r.ms).toBeGreaterThanOrEqual(4_500);
+    expect(r.ms).toBeLessThan(9_000);
   }, 30_000);
 });
 

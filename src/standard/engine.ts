@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -181,6 +181,13 @@ async function entry(file: string) {
  * they are simply not part of the copy, and a hard-linked file is copied by
  * its content. A task's base (`strict`) must hold only plain files: anything
  * else is the task's error. `.git` folders never travel.
+ *
+ * The filter's `lstat` and `cp`'s own copy are two steps: in local mode a
+ * process that escaped the participant's invocation could swap an approved
+ * entry for a link between them. The copy is swept afterwards, so whatever is
+ * not a plain file or directory is removed (never followed). An escaped process
+ * can still race the runner on the trees it can reach; in Docker mode no such
+ * process exists on the host.
  */
 async function snapshot(from: string, to: string, strict = false): Promise<void> {
   if (!(await lstat(from)).isDirectory()) throw new Error('Not a directory');
@@ -194,6 +201,22 @@ async function snapshot(from: string, to: string, strict = false): Promise<void>
       return false;
     },
   });
+  faults.at?.('snapshot-copied', to);
+  await sweep(to);
+}
+
+/** Remove every entry under `dir` that is not a plain file or directory, without following any. */
+async function sweep(dir: string): Promise<void> {
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop()!;
+    for (const name of await readdir(current)) {
+      const file = path.join(current, name);
+      const stat = await lstat(file);
+      if (stat.isDirectory()) stack.push(file);
+      else if (!stat.isFile()) await rm(file, { force: true });
+    }
+  }
 }
 
 /**
@@ -201,7 +224,7 @@ async function snapshot(from: string, to: string, strict = false): Promise<void>
  * operation could fail after the participant started, to show what the
  * outcome boundary makes of it. Empty outside tests.
  */
-export const faults: { at?: (point: 'invocation' | 'rollback' | 'injection' | 'exercise-copy') => void } = {};
+export const faults: { at?: (point: 'invocation' | 'rollback' | 'injection' | 'exercise-copy' | 'snapshot-copied', dir?: string) => void } = {};
 
 type Budget = { bytes: number; entries: number; depth: number };
 
@@ -296,6 +319,23 @@ export function validObservation(value: unknown): boolean {
   }
 }
 
+/** Run a system tool without blocking the event loop (other trials' pipes are read meanwhile). Never rejects. */
+function system(cmd: string, args: string[], timeoutMs = 60_000): Promise<void> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(cmd, args, { stdio: 'ignore' });
+    } catch {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    const end = () => { clearTimeout(timer); resolve(); };
+    child.on('error', end);
+    child.on('close', end);
+  });
+}
+
 /**
  * Remove a folder whatever was left in it: unreadable modes are opened first,
  * deep trees go to the system's own remover. Never throws; returns whether it is gone.
@@ -312,9 +352,9 @@ export async function discard(dir: string): Promise<boolean> {
   if (await gone()) return true;
   // Paths too long to name in one call: the system's tools work relative to each folder. -R never follows links.
   // An immutable flag (macOS `chflags uchg`) stops even the owner; the owner may clear it. -R never follows links.
-  if (process.platform === 'darwin' || process.platform === 'freebsd') spawnSync('chflags', ['-R', 'nouchg', dir], { stdio: 'ignore', timeout: 60_000 });
-  spawnSync('chmod', ['-R', 'u+rwx', dir], { stdio: 'ignore', timeout: 60_000 });
-  spawnSync('rm', ['-rf', dir], { stdio: 'ignore', timeout: 60_000 });
+  if (process.platform === 'darwin' || process.platform === 'freebsd') await system('chflags', ['-R', 'nouchg', dir]);
+  await system('chmod', ['-R', 'u+rwx', dir]);
+  await system('rm', ['-rf', dir]);
   if (await gone()) return true;
   process.stderr.write(`mihenk: could not remove ${dir}\n`);
   return false;
