@@ -19,6 +19,13 @@ export type ExecOptions = {
    * it left running when it ends. For tools and for tool-written code.
    */
   track?: boolean;
+  /**
+   * Resolve this many milliseconds after the command itself exits, even when
+   * a process it left behind still holds its output pipes (which `close`
+   * waits for, possibly forever); the pipes are then destroyed. Without it
+   * the result waits for `close`, as it always has.
+   */
+  settleAfterExitMs?: number;
 };
 
 export type ExecResult = {
@@ -77,10 +84,12 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
     const tracked = new ProcSet();
     const poll = opts.track && child.pid ? setInterval(() => tracked.snapshot(child.pid!), 2_000) : undefined;
     poll?.unref();
+    let grace: NodeJS.Timeout | undefined;
     const finish = (r: Omit<ExecResult, 'stdout' | 'stderr' | 'timedOut' | 'aborted' | 'ms'>) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (grace) clearTimeout(grace);
       if (poll) clearInterval(poll);
       if (opts.track && child.pid) {
         const left = reapLeftovers(child.pid, tracked);
@@ -120,6 +129,17 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
     });
     child.on('error', (err) => finish({ code: null, signal: null, spawnError: err.message }));
     child.on('close', (code, signal) => finish({ code, signal }));
+    if (opts.settleAfterExitMs !== undefined) {
+      const after = opts.settleAfterExitMs;
+      child.on('exit', (code, signal) => {
+        grace = setTimeout(() => {
+          // Whatever still holds the pipes is not the command: stop listening to it.
+          child.stdout!.destroy();
+          child.stderr!.destroy();
+          finish({ code, signal });
+        }, after);
+      });
+    }
     child.stdin!.on('error', () => {
       // the child may exit before reading its input
     });

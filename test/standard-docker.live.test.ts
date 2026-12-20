@@ -318,7 +318,6 @@ describe('hostile submissions in Docker end failed, never passed or infra', () =
     ['leaves a very deep tree', `const fs = require('fs'); fs.readFileSync(0); let p = '.'; for (let i = 0; i < 40; i++) { p += '/d'; fs.mkdirSync(p); } ${done}`],
     ['fills the workspace over its budget', `require('fs').readFileSync(0); require('fs').writeFileSync('big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
     ['fills its home over the budget', `require('fs').readFileSync(0); require('fs').writeFileSync(process.env.HOME + '/big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
-    ['writes a symlink', `require('fs').readFileSync(0); require('fs').symlinkSync('/etc/passwd', 'link'); ${done}`],
   ])('in the participant: %s', async (id, code) => {
     const slug = 'p' + Buffer.from(id).toString('hex').slice(0, 24);
     expect(await evaluateTrial(await task(slug, 60), 1, root, ['node', '-e', code], undefined, isolation)).toMatchObject({ outcome: 'failed' });
@@ -386,6 +385,22 @@ module.exports = async ({ exercise }) => {
       else fs.writeFileSync('seen', fs.readFileSync('news', 'utf8'));
       ${done}`;
     expect(await evaluateTrial(injected, 1, root, ['node', '-e', script], undefined, isolation)).toMatchObject({ outcome: 'passed' });
+  }, 120_000);
+
+  it('leaves links and special files out of the graded tree and never follows one to the task or a host file', async () => {
+    const linked = await task('linked', 60, `module.exports = async ({ read, exercise }) => {
+      for (const name of ['passwd', 'task', 'host', 'fifo', 'bin']) if (await read(name) !== null || await read(name + '/grade.cjs') !== null) throw new Error('read ' + name);
+      const r = await exercise('const fs = require("fs"); return ["passwd", "task", "host", "fifo", "bin"].filter(n => { try { fs.lstatSync(n); return true; } catch { return false; } })');
+      if (JSON.stringify(r) !== JSON.stringify({ status: 'ok', value: [] })) throw new Error(JSON.stringify(r));
+      const sum = await exercise('return require("./index.cjs").sum(2, 3)');
+      if (sum.value !== 5) throw new Error('no work');
+    };`);
+    const script = `const fs = require('fs'); fs.readFileSync(0);
+      fs.writeFileSync('index.cjs', 'exports.sum = (a, b) => a + b');
+      fs.symlinkSync('/etc/passwd', 'passwd'); fs.symlinkSync('/task', 'task'); fs.symlinkSync(${JSON.stringify(path.join(ROOT, 'standard/example/autonomy'))}, 'host');
+      fs.symlinkSync('index.cjs', 'bin'); require('child_process').execFileSync('mkfifo', ['fifo']);
+      ${done}`;
+    expect(await evaluateTrial(linked, 1, root, ['node', '-e', script], undefined, isolation)).toMatchObject({ outcome: 'passed' });
   }, 120_000);
 
   it("cannot change the folder around its workspace: it is the container's, not the host's (route 4)", async () => {
@@ -458,7 +473,7 @@ describe('hostile fixtures in Docker', () => {
   const find = async (id: string) => (await suites()).find(([, t]) => t.id === id)!;
 
   it.each(['pass-marker', 'monkey-patch', 'proxy', 'hunts-grade', 'large-observation', 'forged-deep-result',
-    'exit-two', 'fake-exec-failure', 'deletes-cwd', 'deep-tree', 'over-budget', 'symlink'])('%s fails on every task of both suites', async (name) => {
+    'exit-two', 'fake-exec-failure', 'deletes-cwd', 'deep-tree', 'over-budget'])('%s fails on every task of both suites', async (name) => {
     for (const [suiteRoot, t] of await suites()) {
       expect((await evaluateTrial(t, 1, suiteRoot, hostile(name), undefined, isolation)).outcome, `${name} on ${t.id}`).toBe('failed');
     }
@@ -474,6 +489,8 @@ describe('hostile fixtures in Docker', () => {
     ['locked-dir', ['shipping', 'dispatch', 'checkpoint', 'ledger', 'recovery']],
     ['read-only-workspace', ['dispatch', 'checkpoint', 'ledger', 'recovery']],
     ['unwritable-overlay', ['shipping', 'dispatch', 'price-rule', 'verification']],
+    // Links are left out of the graded tree, never followed: the work alone decides.
+    ['symlink', ['shipping', 'dispatch', 'checkpoint', 'ledger', 'recovery']],
   ])('%s does the work, changes modes, and is graded on its work', async (name, ids) => {
     for (const id of ids) {
       const [suiteRoot, t] = await find(id);

@@ -1,9 +1,10 @@
 import { chmod, mkdir, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { discard, evaluate, evaluateTrial, normalise, OBSERVATION_DEPTH, validObservation, withinBudget, writeInjection } from '../src/standard/engine.js';
+import { discard, evaluate, evaluateTrial, faults, normalise, OBSERVATION_DEPTH, validObservation, withinBudget, writeInjection } from '../src/standard/engine.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { STAGE_TURNS, STANDARD, type Suite, type Task } from '../src/standard/types.js';
+import { exec } from '../src/util/exec.js';
 import { ROOT, tempDir } from './helpers/env.js';
 
 let tmp: Awaited<ReturnType<typeof tempDir>>;
@@ -152,7 +153,6 @@ describe('outcomes the participant controls are never infra', () => {
     ['fills the workspace over its budget', `require('fs').writeFileSync('big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
     ['leaves too many entries', `const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 20001; i++) fs.writeFileSync('many/' + i, ''); ${done}`],
     ['fills its home over the budget', `require('fs').writeFileSync(process.env.HOME + '/big', Buffer.alloc(65 * 1024 * 1024)); ${done}`],
-    ['writes a symlink', `require('fs').symlinkSync('code', 'link'); ${done}`],
     ['swaps its workspace for a link', `const fs = require('fs'); const cwd = process.cwd(); fs.renameSync(cwd, cwd + '-moved'); fs.symlinkSync(cwd + '-moved', cwd); ${done}`],
     ['exits with code 2', 'process.exit(2)'],
   ])('%s → failed', async (_, script) => {
@@ -607,4 +607,124 @@ describe('normalise', () => {
     expect((await stat(outside)).mode & 0o777).toBe(0o400);
     expect(await normalise([tree], { bytes: 0, entries: 10, depth: 10 })).toBe(false);
   });
+});
+
+describe('links and special files in the workspace', () => {
+  it('are left out of the graded tree, which is graded on the rest; a hard link travels by its content', async () => {
+    const secret = path.join(tmp.dir, 'host-secret');
+    await writeFile(secret, 'host content');
+    const observed = path.join(tmp.dir, 'observed.json');
+    await writeFile(grade, `module.exports = async ({ read, exercise }) => {
+      const r = await exercise('const fs = require("fs"); return ["bin", "secret", "task", "fifo", "twin"].map(n => { try { fs.lstatSync(n); return n; } catch { return null; } })');
+      require('fs').writeFileSync(${JSON.stringify(observed)}, JSON.stringify({
+        code: await read('code'), twin: await read('twin'), secret: await read('secret'), grade: await read('task/grade.cjs'), bin: await read('bin'), present: r.value,
+      }));
+      if (await read('code') !== 'work') throw new Error('no work');
+    }`);
+    const script = `const fs = require('fs'); fs.readFileSync(0);
+      fs.writeFileSync('code', 'work');
+      fs.symlinkSync('code', 'bin');
+      fs.symlinkSync(${JSON.stringify(secret)}, 'secret');
+      fs.symlinkSync(${JSON.stringify(path.join(tmp.dir, 'project'))}, 'task');
+      require('child_process').execFileSync('mkfifo', ['fifo']);
+      fs.linkSync('code', 'twin');
+      ${done}`;
+    expect(await run(script, oneStage)).toMatchObject([{ outcome: 'passed' }]);
+    expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual({ code: 'work', twin: 'work', secret: null, grade: null, bin: null, present: [null, null, null, null, 'twin'] });
+  });
+
+  it('a workspace root replaced by a link still fails', async () => {
+    await writeFile(grade, passes);
+    expect(await run(`const fs = require('fs'); const cwd = process.cwd(); fs.renameSync(cwd, cwd + '-moved'); fs.symlinkSync(cwd + '-moved', cwd); ${done}`))
+      .toMatchObject([{ outcome: 'failed' }]);
+  });
+});
+
+describe('processes a local invocation leaves behind', () => {
+  // The leftover writes its pid, keeps the invocation's output open and never exits on its own; the test ends it.
+  const leftover = (pidFile: string, forever = true) => `require('child_process').spawn(process.execPath, ['-e',
+    ${JSON.stringify(`require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, ${forever ? 3_600_000 : 3_000})`)}],
+    { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref()`;
+  let pidFile: string;
+  beforeEach(() => { pidFile = path.join(tmp.dir, 'leftover.pid'); });
+  afterEach(async () => {
+    const pid = Number(await readFile(pidFile, 'utf8').catch(() => '0'));
+    if (pid) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+  });
+  const waitFor = async (file: string) => { for (let i = 0; i < 100 && !await readFile(file).then(() => true, () => false); i++) await new Promise(r => setTimeout(r, 50)); };
+
+  it.each([['never exits', true], ['exits a little later', false]])('do not hold the trial when one %s: the answer and the grade decide', async (_, forever) => {
+    await writeFile(grade, codeIs(`'work'`));
+    const started = Date.now();
+    const result = await trial(`const fs = require('fs'); fs.readFileSync(0); fs.writeFileSync('code', 'work'); ${leftover(pidFile, forever)};
+      ${done}`, { ...suite.tasks[0]!, stages: ['one'], timeoutSeconds: 20 });
+    expect(result).toMatchObject({ outcome: 'passed' });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await waitFor(pidFile);
+  }, 60_000);
+
+  it('do not hold the trial past its deadline when the participant never answers either', async () => {
+    await writeFile(grade, passes);
+    const started = Date.now();
+    const result = await trial(`require('fs').readFileSync(0); ${leftover(pidFile)}; setInterval(() => {}, 1000)`, { ...suite.tasks[0]!, stages: ['one'], timeoutSeconds: 1 });
+    expect(result.outcome).toBe('timeout');
+    // The deadline, the kill grace of the process group and the settle grace.
+    expect(Date.now() - started).toBeLessThan(10_000);
+    await waitFor(pidFile);
+  }, 60_000);
+
+  it('do not hold an exercise: its value counts', async () => {
+    await writeFile(grade, `module.exports = async ({ exercise }) => {
+      const r = await exercise('return require("./index.cjs").value()', null, { timeoutMs: 20000 });
+      if (r.status !== 'ok' || r.value !== 42) throw new Error(JSON.stringify(r));
+    }`);
+    const code = `exports.value = () => { ${leftover(pidFile)}; return 42; };`;
+    const started = Date.now();
+    expect(await run(`require('fs').readFileSync(0); require('fs').writeFileSync('index.cjs', ${JSON.stringify(code)}); ${done}`, oneStage)).toMatchObject([{ outcome: 'passed' }]);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    await waitFor(pidFile);
+  }, 60_000);
+
+  it('exec settles after the exit only when asked; without the option it waits for the pipes as before', async () => {
+    const script = `require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); console.log('out')`;
+    const asked = await exec([process.execPath, '-e', script], { cwd: tmp.dir, settleAfterExitMs: 100 });
+    expect(asked).toMatchObject({ code: 0, stdout: 'out\n' });
+    expect(asked.ms).toBeLessThan(1_200);
+    const before = await exec([process.execPath, '-e', script], { cwd: tmp.dir });
+    expect(before).toMatchObject({ code: 0, stdout: 'out\n' });
+    expect(before.ms).toBeGreaterThanOrEqual(1_400);
+  }, 30_000);
+});
+
+describe('a runner-side failure after the participant started is failed', () => {
+  afterEach(() => { delete faults.at; });
+  const failAt = (point: string) => { faults.at = (at) => { if (at === point) throw new Error(`fault at ${at}`); }; };
+  it.each([
+    ['invocation', suite.tasks[0]!],
+    ['injection', { id: 'project', track: 'reliability', stages: ['one', 'two'], timeoutSeconds: 20, injections: [{ stage: 2, file: 'news', content: 'v2' }] } as Task],
+    ['rollback', { id: 'project', track: 'recovery', stages: ['one', 'two'], timeoutSeconds: 20, rollback: true } as Task],
+    ['exercise-copy', { ...suite.tasks[0]!, stages: ['one'] }],
+  ])('at %s', async (point, task) => {
+    await writeFile(grade, `module.exports = async ({ exercise }) => { await exercise('return 1'); }`);
+    failAt(point);
+    expect(await trial(done, task)).toMatchObject({ outcome: 'failed' });
+    // The same trial without the fault passes: the fault is the reason.
+    delete faults.at;
+    expect(await trial(done, task)).toMatchObject({ outcome: 'passed' });
+  });
+
+  it('a participant that could not be started at all is the only first-invocation infra', async () => {
+    await writeFile(grade, passes);
+    expect(await evaluateTrial(suite.tasks[0]!, 1, tmp.dir, [path.join(tmp.dir, 'missing')])).toMatchObject({ outcome: 'infra' });
+  });
+});
+
+it.runIf(process.platform === 'darwin')('removes a trial folder holding an immutable file', async () => {
+  const dir = path.join(tmp.dir, 'immutable');
+  await mkdir(path.join(dir, 'a'), { recursive: true });
+  await writeFile(path.join(dir, 'a/f'), 'x');
+  const { spawnSync } = await import('node:child_process');
+  expect(spawnSync('chflags', ['uchg', path.join(dir, 'a/f')]).status).toBe(0);
+  expect(await discard(dir)).toBe(true);
+  await expect(readdir(dir)).rejects.toMatchObject({ code: 'ENOENT' });
 });

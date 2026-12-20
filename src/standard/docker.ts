@@ -83,6 +83,8 @@ export type TalkOptions = {
   maxCapture: number;
   onLine?: (line: string, talk: Talk) => void;
   track?: boolean;
+  /** As in `exec`: settle this long after the child exits even if a leftover still holds its pipes. */
+  settleAfterExitMs?: number;
 };
 
 /**
@@ -135,9 +137,11 @@ export function talk(argv: string[], opts: TalkOptions): Talk {
   const onAbort = () => { aborted = true; kill(); };
   opts.signal?.addEventListener('abort', onAbort, { once: true });
   let settled = false;
+  let grace: NodeJS.Timeout | undefined;
   const finish = (r: Pick<ExecResult, 'code' | 'signal' | 'spawnError'>) => {
     if (settled) return;
     settled = true;
+    if (grace) clearTimeout(grace);
     disarm();
     if (poll) clearInterval(poll);
     if (opts.track && child.pid) kill();
@@ -173,6 +177,16 @@ export function talk(argv: string[], opts: TalkOptions): Talk {
   });
   child.on('error', (error) => finish({ code: null, signal: null, spawnError: error.message }));
   child.on('close', (code, signal) => finish({ code, signal }));
+  if (opts.settleAfterExitMs !== undefined) {
+    const after = opts.settleAfterExitMs;
+    child.on('exit', (code, signal) => {
+      grace = setTimeout(() => {
+        child.stdout!.destroy();
+        child.stderr!.destroy();
+        finish({ code, signal });
+      }, after);
+    });
+  }
   arm();
   return handle;
 }

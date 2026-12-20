@@ -20,6 +20,8 @@ function environment(cwd: string, home: string, tmp: string): NodeJS.ProcessEnv 
 }
 
 const RESPONSE_LIMIT = 16_384;
+/** How long a local process's pipes may stay open after it exits (a leftover child holding them). */
+const SETTLE_MS = 500;
 /** What a participant may leave in its workspace and home together, checked after every invocation. */
 export const WORKSPACE_BUDGET = Object.freeze({ bytes: 64 * 1024 ** 2, entries: 20_000, depth: 32 });
 /** The verdict process's own time; time spent waiting for exercises and reads does not count. */
@@ -172,17 +174,34 @@ async function entry(file: string) {
 }
 
 /** Only plain files and directories travel between work and grading. No repository hooks or links. */
-async function snapshot(from: string, to: string): Promise<void> {
+/**
+ * Copy a tree as plain directories and regular files, never following a link.
+ * A participant's tree (`strict` false) may hold links, FIFOs, sockets or
+ * devices, as ordinary tools leave them (linked bins, virtual environments):
+ * they are simply not part of the copy, and a hard-linked file is copied by
+ * its content. A task's base (`strict`) must hold only plain files: anything
+ * else is the task's error. `.git` folders never travel.
+ */
+async function snapshot(from: string, to: string, strict = false): Promise<void> {
+  if (!(await lstat(from)).isDirectory()) throw new Error('Not a directory');
   await cp(from, to, {
     recursive: true,
     filter: async (file) => {
       if (file !== from && path.basename(file).toLowerCase() === '.git') return false;
       const stat = await lstat(file);
-      if (!stat.isDirectory() && !(stat.isFile() && stat.nlink === 1 && file !== from)) throw new Error('Unsupported file in workspace');
-      return true;
+      if (stat.isDirectory() || (stat.isFile() && file !== from && (!strict || stat.nlink === 1))) return true;
+      if (strict) throw new Error('Unsupported file in the task base');
+      return false;
     },
   });
 }
+
+/**
+ * Fault points for tests: a function here may throw where a runner-side
+ * operation could fail after the participant started, to show what the
+ * outcome boundary makes of it. Empty outside tests.
+ */
+export const faults: { at?: (point: 'invocation' | 'rollback' | 'injection' | 'exercise-copy') => void } = {};
 
 type Budget = { bytes: number; entries: number; depth: number };
 
@@ -292,6 +311,8 @@ export async function discard(dir: string): Promise<boolean> {
   await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
   if (await gone()) return true;
   // Paths too long to name in one call: the system's tools work relative to each folder. -R never follows links.
+  // An immutable flag (macOS `chflags uchg`) stops even the owner; the owner may clear it. -R never follows links.
+  if (process.platform === 'darwin' || process.platform === 'freebsd') spawnSync('chflags', ['-R', 'nouchg', dir], { stdio: 'ignore', timeout: 60_000 });
   spawnSync('chmod', ['-R', 'u+rwx', dir], { stdio: 'ignore', timeout: 60_000 });
   spawnSync('rm', ['-rf', dir], { stdio: 'ignore', timeout: 60_000 });
   if (await gone()) return true;
@@ -407,7 +428,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
     if (isolation && !await participantCommandExists(isolation, command)) return finish('infra');
     const scratch = await fresh('trial');
     const cwd = path.join(scratch, 'work');
-    await snapshot(base, cwd);
+    await snapshot(base, cwd, true);
     const grading = await fresh('judge');
     let home = await fresh('home');
     const limit = task.timeoutSeconds * 1000;
@@ -416,6 +437,8 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
     const invoke = async (request: Request, timeoutMs: number): Promise<Invocation> => {
       const input = JSON.stringify(request) + '\n';
       if (isolation) {
+        // From here on the participant may run: whatever goes wrong may be its doing. Docker's own failures stay infra.
+        started = true;
         const { result, resources: usage } = await dockerExecute(isolation, {
           role: 'participant', command, workspace: cwd, home, input, timeoutMs, signal, maxCapture: RESPONSE_LIMIT + 1,
         });
@@ -425,7 +448,16 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       const tmp = path.join(scratch, 'tmp-' + randomBytes(8).toString('hex'));
       await mkdir(tmp);
       try {
-        return { result: await exec(command, { cwd, env: environment(cwd, home, tmp), signal, input, timeoutMs, maxCapture: RESPONSE_LIMIT + 1, track: true }) };
+        started = true;
+        // A process the participant left behind may hold its output open: the invocation ends shortly after the participant
+        // itself exits, and its process group and the descendants seen while it ran are killed (`track`). Local mode cannot
+        // find a descendant that left the session before it was seen and outlived its parent: it keeps running, though
+        // nothing waits for it. Isolated runs remove the whole container.
+        const result = await exec(command, {
+          cwd, env: environment(cwd, home, tmp), signal, input, timeoutMs, maxCapture: RESPONSE_LIMIT + 1, track: true, settleAfterExitMs: SETTLE_MS,
+        });
+        faults.at?.('invocation');
+        return { result };
       } finally {
         await reclaimOwned();
         await discard(tmp);
@@ -442,12 +474,13 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         // The work of stage 1 is lost: the whole checkout is the base tree again.
         if (index === 1 && task.rollback) {
           if (!await discard(cwd)) return finish('failed');
-          await snapshot(base, cwd);
+          faults.at?.('rollback');
+          await snapshot(base, cwd, true);
         }
       }
       // A changed world arrives before the stage's first invocation, never later, into a tree the owner can write.
-      if (task.injections?.some(injection => injection.stage === stage) && !await normalise([cwd])) return finish('failed');
       for (const injection of task.injections ?? []) {
+        if (injection.stage === stage) faults.at?.('injection');
         if (injection.stage === stage && !(await writeInjection(cwd, injection.file, injection.content))) return finish('failed');
       }
       if (isolation) {
@@ -469,8 +502,6 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         };
         const first = !started;
         const { result, usage } = await invoke(request, remainingMs);
-        // From here on the participant has run: whatever goes wrong may be its doing.
-        started = true;
         elapsedMs += result.ms;
         // Recorded only: a participant that hit a limit and still answered is judged by what it delivered.
         if (usage) resources.push({ stage, invocation: turn, ...usage });
@@ -569,7 +600,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
         } else {
           dir = await privateDir('verdict');
           result = await talk([process.execPath, '-e', VERDICT, judge, String(stage)], {
-            cwd: dir, env: environment(dir, dir, dir), timeoutMs: VERDICT_MS, signal, maxCapture: VERDICT_CAPTURE, onLine, track: true,
+            cwd: dir, env: environment(dir, dir, dir), timeoutMs: VERDICT_MS, signal, maxCapture: VERDICT_CAPTURE, onLine, track: true, settleAfterExitMs: SETTLE_MS,
           }).done;
         }
       } finally {
@@ -601,9 +632,12 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
       // A fresh copy for every exercise: one cannot change what the next sees.
       const copy = await workDir('exercise');
       try {
-        await snapshot(submitted, copy).catch(async () => { await discard(copy); await snapshot(submitted, copy); });
-        // The overlay goes into a tree the owner can write, whatever modes the submission left.
-        if (files.length && !await normalise([copy])) return { status: 'error', message: 'files: the copy cannot be written' };
+        const copyOnce = async () => {
+          faults.at?.('exercise-copy');
+          await snapshot(submitted, copy);
+        };
+        // The graded tree's modes were given back after the last invocation, so the overlay below can write.
+        await copyOnce().catch(async () => { await discard(copy); await copyOnce(); });
         for (const [file, content] of files) {
           if (!await writeInjection(copy, file, content)) return { status: 'error', message: `files: ${file} is blocked` };
         }
@@ -619,7 +653,7 @@ export async function evaluateTrial(task: Task, repeat: number, root: string, co
           try {
             // Locally only the heap is bounded: local mode is for trusted code (see docs).
             result = await exec([process.execPath, '--max-old-space-size=512', '-e', EXERCISE], {
-              cwd: copy, env: environment(copy, tmp, tmp), input: payload, timeoutMs, signal, maxCapture, track: true,
+              cwd: copy, env: environment(copy, tmp, tmp), input: payload, timeoutMs, signal, maxCapture, track: true, settleAfterExitMs: SETTLE_MS,
             });
           } finally {
             await discard(tmp);
