@@ -36,6 +36,10 @@ let upstream: string;
 let upstreamNet: string;
 let upstreamIp: string | undefined;
 let unavailable: unknown;
+let hostListener: string;
+let runnerServer: import('node:http').Server;
+let runnerPort: number;
+const HOST_PORT = 18555;
 
 function docker(args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim();
@@ -95,6 +99,13 @@ beforeAll(async () => {
     build('Dockerfile', IMAGE, '.');
     build('Dockerfile.judge', JUDGE, 'standard/docker');
     docker(['network', 'create', '--label', TEST_LABEL, upstreamNet]);
+    // Listeners on the Docker host itself (a host-network container) and on the runner's machine, both on every address.
+    hostListener = `mihenk-gateway-test-host-${id}`;
+    docker(['run', '--detach', '--name', hostListener, '--label', TEST_LABEL, '--network', 'host', JUDGE, 'node', '-e',
+      `require('http').createServer((q, s) => s.end('host')).listen(${HOST_PORT}, '0.0.0.0')`]);
+    runnerServer = (await import('node:http')).createServer((_q, res) => res.end('runner'));
+    await new Promise<void>(r => runnerServer.listen(0, '0.0.0.0', r));
+    runnerPort = (runnerServer.address() as import('node:net').AddressInfo).port;
     docker(['run', '--detach', '--name', upstream, '--label', TEST_LABEL, '--network', upstreamNet, '--env', 'UPSTREAM_EXPECT', JUDGE, 'node', '-e', UPSTREAM_PROGRAM],
       { ...process.env, UPSTREAM_EXPECT: secret });
   } catch (error) {
@@ -110,7 +121,8 @@ afterEach(() => {
 });
 afterAll(async () => {
   try {
-    docker(['rm', '--force', upstream]);
+    runnerServer?.close();
+    docker(['rm', '--force', upstream, hostListener]);
     docker(['network', 'rm', upstreamNet]);
   } catch {
     // nothing was made
@@ -132,7 +144,8 @@ describe('a participant with a gateway', () => {
     `];
     const trial = await evaluateTrial(await task('through'), 1, root, participant, undefined, isolation);
     expect(trial.outcome).toBe('passed');
-    expect(trial.resources!.gateway).toEqual({ requests: 1, refused: 0, requestBytes: 2, responseBytes: expect.any(Number), byStatus: { 200: 1 }, usage: { tokens: 7 } });
+    expect(trial.resources!.gateway).toMatchObject({ requests: 1, refused: 0, byStatus: { 200: 1 }, usage: { tokens: 7 }, usageUnread: 0 });
+    expect(trial.resources!.gateway!.requestBytes).toBeGreaterThan(2);
     expect(trial.resources!.gateway!.responseBytes).toBeGreaterThan(0);
   }, 180_000);
 
@@ -145,6 +158,16 @@ describe('a participant with a gateway', () => {
       expect(gatewayId).toMatch(/^[a-f0-9]+$/);
       expect(docker(['inspect', '--format', '{{json .Path}} {{json .Args}}', gatewayId])).not.toContain(secret);
       expect(upstreamIp).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+      // The internal bridge has no address on the host: Docker made it isolated, and it says so.
+      const internal = JSON.parse(docker(['network', 'inspect', '--format', '{{json .}}', session.network]));
+      expect(internal).toMatchObject({ Internal: true, Options: { 'com.docker.network.bridge.gateway_mode_ipv4': 'isolated' } });
+      expect(internal.IPAM.Config.map((c: { Gateway?: string }) => c.Gateway ?? null)).toEqual([null]);
+      const subnetFirst = internal.IPAM.Config[0].Subnet.replace(/\.0\/\d+$/, '.1');
+      const egressName = docker(['network', 'ls', '--format', '{{.Name}}', '--filter', `label=${CONTAINER_LABEL}`, '--filter', 'name=mihenk-standard-egress-']);
+      const egressGateway = docker(['network', 'inspect', '--format', '{{(index .IPAM.Config 0).Gateway}}', egressName]);
+      const bridgeGateway = docker(['network', 'inspect', '--format', '{{(index .IPAM.Config 0).Gateway}}', 'bridge']);
+      const hostTargets = [subnetFirst, egressGateway, bridgeGateway, 'host.docker.internal', 'gateway.docker.internal'];
+      const hostPorts = [HOST_PORT, runnerPort, 22, 80, 443, 2375, 2376];
       const script = String.raw`
         ${CALL}
         const net = require('net');
@@ -172,7 +195,10 @@ describe('a participant with a gateway', () => {
         };
         (async () => {
           const ip = process.argv[1];
+          const host = {};
+          for (const target of JSON.parse(process.argv[2])) for (const port of JSON.parse(process.argv[3])) host[target + ':' + port] = await tcp(target, port);
           const evidence = {
+            host,
             byIp: await tcp(ip, 9000),
             byName: await tcp('upstream.test', 9000),
             outsideIp: await tcp('1.1.1.1', 443),
@@ -195,7 +221,7 @@ describe('a participant with a gateway', () => {
         })();
       `;
       const { result } = await dockerExecute(isolation, {
-        role: 'participant', command: ['node', '-e', script, upstreamIp!], workspace: await dockerWorkDir('gw'), home: await dockerWorkDir('gw-home'),
+        role: 'participant', command: ['node', '-e', script, upstreamIp!, JSON.stringify(hostTargets), JSON.stringify(hostPorts)], workspace: await dockerWorkDir('gw'), home: await dockerWorkDir('gw-home'),
         timeoutMs: 60_000, maxCapture: 1 << 20, gateway: session,
       });
       expect(result.code).toBe(0);
@@ -203,6 +229,8 @@ describe('a participant with a gateway', () => {
       // Recorded for the report, whatever it shows.
       console.info('gateway isolation evidence', JSON.stringify({ ...evidence, env: undefined, proc: undefined }));
       // The internal network has no route out, and its resolver answers for its own members only (no forwarding of other names).
+      // Nothing on the Docker host or the runner's machine answers, on any of its addresses.
+      for (const [target, outcome] of Object.entries(evidence.host)) expect([target, outcome]).toEqual([target, expect.not.stringMatching(/^connected$/)]);
       expect(evidence.byIp).toBe('ENETUNREACH');
       expect(['ENOTFOUND', 'EAI_AGAIN']).toContain(evidence.byName);
       expect(evidence.outsideIp).toBe('ENETUNREACH');

@@ -414,9 +414,13 @@ export async function prepareDockerIsolation(image: string, options: Partial<Doc
   const judge = await inspectImage(base, judgeImage);
   if (participant.platform !== judge.platform) throw new DockerFailure('Participant and judge image platforms differ');
   if (settings.gateway) {
+    // Older engines forward an internal network's DNS queries out, or cannot leave the bridge without a host address.
+    if (!gatewayCapable(info.ServerVersion)) {
+      throw new DockerFailure(`--gateway needs Docker Engine ${GATEWAY_MIN_ENGINE.join('.')} or newer (an isolated internal bridge with no host address, no DNS forwarding); this daemon is ${info.ServerVersion}`);
+    }
     // The program is the runner's own: it must be a regular file here, mounted read-only.
-    const info = await lstat(GATEWAY_SCRIPT).catch(() => undefined);
-    if (!info?.isFile()) throw new DockerFailure('The gateway program is missing from this installation');
+    const program = await lstat(GATEWAY_SCRIPT).catch(() => undefined);
+    if (!program?.isFile()) throw new DockerFailure('The gateway program is missing from this installation');
   }
   const host: DockerHost = {
     ...base, uid, gid,
@@ -652,6 +656,21 @@ async function runContainer(host: DockerHost, limits: DockerLimits, spec: Contai
   }
 }
 
+/**
+ * The oldest engine a gateway runs on: 28.0 brought the bridge option that
+ * gives an internal network no address on the host (`gateway_mode_ipv4=isolated`),
+ * and every 28.x line already keeps external DNS off internal networks (fixed
+ * in 23.0.11, 25.0.5 and 26.0.0).
+ */
+export const GATEWAY_MIN_ENGINE = [28, 0, 0] as const;
+export function gatewayCapable(version: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const [a, b, c] = GATEWAY_MIN_ENGINE;
+  return major !== a ? major > a : minor !== b ? minor > b : patch >= c;
+}
+
 /** Seconds the gateway may take to listen; past them the trial is `infra`, before the participant ever ran. */
 const GATEWAY_READY_MS = 30_000;
 const GATEWAY_METER_MS = 10_000;
@@ -706,9 +725,17 @@ export async function startGateway(isolation: DockerIsolation, lifetimeMs: numbe
   };
   try {
     for (const [network, internalOnly] of [[internal, true], [egress, false]] as const) {
-      const created = await run(host, ['network', 'create', '--driver', 'bridge', ...(internalOnly ? ['--internal'] : []), ...labels, network]);
+      // The internal bridge gets no address on the host: a participant cannot reach a host service through it.
+      const options = internalOnly ? ['--internal', '--ipv6=false', '--opt', 'com.docker.network.bridge.gateway_mode_ipv4=isolated'] : [];
+      const created = await run(host, ['network', 'create', '--driver', 'bridge', ...options, ...labels, network]);
       if (created.code !== 0 || created.timedOut || created.spawnError) throw new DockerFailure(`Docker could not create a gateway network: ${describe(created)}`);
       networks.push(network);
+    }
+    // Checked, not assumed: an engine that ignored the option would leave a host address on the bridge.
+    const shape = json((await control(host, ['network', 'inspect', '--format', '{{json .}}', internal], 'Docker could not inspect the gateway network')).stdout, 'Docker network');
+    const ipam = Array.isArray(shape?.IPAM?.Config) ? shape.IPAM.Config : [];
+    if (shape?.Internal !== true || shape?.EnableIPv6 === true || shape?.Options?.['com.docker.network.bridge.gateway_mode_ipv4'] !== 'isolated' || ipam.some((c: any) => c?.Gateway)) {
+      throw new DockerFailure('Docker did not isolate the gateway network from the host');
     }
     await host.onGatewayEgress?.(egress);
     signal?.throwIfAborted();

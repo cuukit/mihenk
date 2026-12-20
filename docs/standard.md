@@ -516,8 +516,15 @@ names a variable of the runner's own environment; a variable that is not set
 refuses the command before any container or trial. `usage` maps a label to a
 JSON pointer into a JSON response body.
 
+**Engine.** `--gateway` needs Docker Engine 28.0 or newer and refuses an
+older daemon before anything runs. Two reasons: older engines forward an
+internal network's DNS queries to the outside resolver (fixed in 23.0.11,
+25.0.5 and 26.0.0), and only 28.0 can create a bridge with no address on the
+host (below).
+
 **Topology.** Each trial gets an internal Docker network (`--internal`, no
-route out) holding the participant and the gateway, and a second, ordinary
+route out, IPv6 off, and `com.docker.network.bridge.gateway_mode_ipv4=isolated`:
+the bridge has no address on the host) holding the participant and the gateway, and a second, ordinary
 network that only the gateway joins, for egress. Both carry the runner's
 labels and deadline. The gateway is `standard/gateway/gateway.cjs`, one
 dependency-free file mounted read-only and run with `node` from the judge
@@ -533,8 +540,8 @@ exit hook remove leftover networks by label, as they do containers.
 
 - It forwards only an upstream's name, an allow-listed path prefix (on a
   segment boundary) and method. It refuses with a fixed 403 anything else: a
-  `.` or `..` segment, an empty segment (`//`), an encoded `/`, `\`, `.` or
-  NUL, a backslash, an absolute-form or authority-form target, `CONNECT`, any
+  `.` or `..` segment, an empty segment (`//`), an encoded `/`, `\`, `.`, `;`, `%` or
+  NUL, a literal `;`, a backslash, an absolute-form or authority-form target, `CONNECT`, any
   `Upgrade` (no WebSocket), an unknown upstream or another upstream's path.
 - It strips the participant's `Authorization`, `Cookie`, `X-Api-Key`,
   `Api-Key`, `Proxy-*`, `Forwarded`, `X-Forwarded-*`, `Via` and every
@@ -552,17 +559,34 @@ exit hook remove leftover networks by label, as they do containers.
   request timeouts and answered 400; connections are capped.
 - It never logs a header or a body. The credential never appears in an
   argument (`docker create --env NAME` inherits it from the client's
-  environment), the participant's environment, run files, reports or the
-  environment identity; a missing credential is named, never shown.
+  environment), the participant's environment, run files, reports, logs or
+  the environment identity; a missing credential is named, never shown. It is
+  in the gateway container's environment, so anyone with access to the Docker
+  socket on the host can read it (`docker inspect`).
+- The request body streams through and is never held whole; the byte limit
+  cuts it where it crosses (429).
 
 **Metering.** After each invocation the runner reads the gateway's counts
 through the container's attached stdin and stdout, a channel the participant
 network cannot reach, and sums them per trial under
 `resources.gateway: { requests, refused, requestBytes, responseBytes,
-byStatus, usage? }`, beside time, CPU and memory. `operationalMetrics`
-totals them. It is never part of a score. A trial whose gateway did not start,
-or whose meter could not be read, has `gateway: null`, never zeros; a usage
-label never found is `null`.
+byStatus, usage?, usageUnread? }`, beside time, CPU and memory. Byte counts
+include the request line and headers of each forwarded request and the status
+line and headers of each answer; refused requests count in `requests` and
+`refused` only. Before answering a read, the gateway waits up to three
+seconds for requests in flight to settle and abandons the rest.
+
+Usage is read from the upstream's answer to its end, whether or not the
+participant is still receiving it: closing the connection early does not hide
+usage. An answer that could carry usage but was not read (not JSON, a
+server-sent event stream, over 4 MiB, cut at a limit, failed or abandoned)
+counts in `usageUnread`; when that is not zero, the usage figures are a lower
+bound. A trial whose gateway did not start, or whose meter could not be read,
+has `gateway: null` and `gatewayUnmeasured` (`not-started` or
+`meter-unreadable`), never zeros; a usage label never found is `null`.
+`operationalMetrics` totals the measured trials and says how many were not
+measured, with `complete: false` and a note whenever a total is a lower
+bound. None of it is part of a score.
 
 **Outcomes.** A gateway that cannot start before the participant's first
 invocation is `infra`. Whatever the participant does to or through it
@@ -587,13 +611,18 @@ different configurations.
 - The gateway records what the upstream reports; it does not verify which
   model served a request.
 - Usage is read only from JSON bodies (up to 4 MiB). A server-sent event
-  stream is metered in bytes but its usage labels stay `null`.
+  stream is metered in bytes and counted in `usageUnread`.
+- The gateway cannot stop an upstream from reflecting the credential: an
+  allow-listed path must not echo request headers or quote the credential in
+  its errors. Choose paths accordingly.
 - Timing is a side channel: the participant can see how long the gateway and
   the upstream take. On the daemon tested (Docker Desktop 29.7.2, macOS
   arm64), the internal network's resolver answered only for its own members;
   external names failed (`EAI_AGAIN`) and external addresses were unreachable
-  (`ENETUNREACH`). Another daemon may resolve differently: that is not
-  proven here.
+  (`ENETUNREACH`). Without the isolated gateway mode, a listener on the Docker
+  host bound to every address answered the participant through the internal
+  bridge's address; with it, no host address on any bridge answered. Results
+  are per daemon: a native Linux daemon, rootless or not, is not proven here.
 - Whatever the upstream accepts is the upstream's business: an allow-listed
   path can still do anything that endpoint does with the credential.
 
@@ -661,4 +690,4 @@ Not exercised:
 - any real harness: no participant that drives a model has ever been run;
 - the gateway against a real hosted upstream over https, TLS failures, or a
   real streaming upstream (streaming is tested only on a local server);
-- gateway DNS behaviour on any daemon but Docker Desktop 29.7.2.
+- gateway DNS and host reachability on any daemon but Docker Desktop 29.7.2.

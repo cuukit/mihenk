@@ -2,7 +2,8 @@ import { chmod, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CONTAINER_LABEL, CONTAINER_PREFIX, DockerFailure, dockerExecute, dockerWorkDir, parseSample, prepareDockerIsolation, startGateway, type DockerIsolation } from '../src/standard/docker.js';
+import { CONTAINER_LABEL, CONTAINER_PREFIX, DockerFailure, dockerExecute, dockerWorkDir, gatewayCapable, parseSample, prepareDockerIsolation, startGateway, type DockerIsolation } from '../src/standard/docker.js';
+import { parseGatewayConfig, resolveGateway } from '../src/standard/gateway.js';
 import { evaluateTrial } from '../src/standard/engine.js';
 import type { Task } from '../src/standard/types.js';
 import { tempDir } from './helpers/env.js';
@@ -46,7 +47,7 @@ const [group, action] = args;
 if (group === 'context') done('"' + (scenario.endpoint ?? 'unix:///fake/docker.sock') + '"\n');
 if (group === 'info') done(JSON.stringify({
   OSType: 'linux', MemoryLimit: true, SwapLimit: true, CpuCfsPeriod: true, CpuCfsQuota: true, PidsLimit: true,
-  SecurityOptions: scenario.noSeccomp ? ['name=seccomp,profile=unconfined'] : ['name=seccomp,profile=builtin'], ServerVersion: '99.0.0-fake',
+  SecurityOptions: scenario.noSeccomp ? ['name=seccomp,profile=unconfined'] : ['name=seccomp,profile=builtin'], ServerVersion: scenario.serverVersion ?? '99.0.0-fake',
 }));
 if (group === 'image') {
   const ref = args.at(-1);
@@ -313,6 +314,25 @@ describe('prepareDockerIsolation', () => {
     await expect(prepareDockerIsolation('-x', {}, 'x', { docker: fake })).rejects.toThrow('Invalid Docker image reference');
     vi.stubEnv('DOCKER_HOST', 'tcp://10.0.0.1:2375');
     await expect(prepare()).rejects.toThrow(/local Unix-socket/);
+  });
+});
+
+describe('the gateway on an old engine', () => {
+  const gateway = () => resolveGateway(parseGatewayConfig({
+    upstreams: [{ name: 'api', baseUrl: 'https://upstream.example.test', auth: { header: 'x-api-key', env: 'K' }, paths: ['/v1'], methods: ['POST'] }],
+    limits: { requests: 1, requestBytes: 1, responseBytes: 1 },
+  }), { K: 'v' });
+
+  it.each([['23.0.11', false], ['25.0.5', false], ['26.1.4', false], ['27.5.1', false], ['28.0.0', true], ['28.3.1', true], ['29.7.2', true], ['nightly', false]] as const)(
+    'engine %s can run a gateway: %s', (version, capable) => expect(gatewayCapable(version)).toBe(capable));
+
+  it('refuses --gateway on an engine that cannot isolate its network, and still prepares without it', async () => {
+    await scenario({ serverVersion: '27.5.1' });
+    await expect(prepareDockerIsolation('participant:latest', {}, 'judge:latest', { docker: fake, gateway: gateway() }))
+      .rejects.toThrow(/--gateway needs Docker Engine 28\.0\.0 or newer .*this daemon is 27\.5\.1/);
+    expect(await prepareDockerIsolation('participant:latest', {}, 'judge:latest', { docker: fake })).toMatchObject({ dockerVersion: '27.5.1' });
+    await scenario({ serverVersion: '28.0.1' });
+    expect(await prepareDockerIsolation('participant:latest', {}, 'judge:latest', { docker: fake, gateway: gateway() })).toMatchObject({ gateway: gateway().hash });
   });
 });
 
