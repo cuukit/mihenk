@@ -1,14 +1,17 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluateTrial } from '../src/standard/engine.js';
 import { answerQuestion, parseParticipantResponse } from '../src/standard/scenarios.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { STANDARD, STAGE_TURNS, TRACKS, type Request, type Task } from '../src/standard/types.js';
+
+// Every check here starts processes; a loaded machine must not turn that into a timeout.
+vi.setConfig({ testTimeout: 120_000 });
 
 const example = path.resolve('standard/example');
 const scenarios = path.resolve('standard/scenarios');
@@ -86,6 +89,9 @@ function judge(tree: string) {
   let calls = 0;
   const exercise = async (source: string, input: unknown = null, options: { files?: Record<string, string>; timeoutMs?: number } = {}): Promise<ExerciseResult> => {
     if (++calls > 200) throw new Error('Too many exercises');
+    // The engine's bounds, so a grade that outgrows them fails here first.
+    if (Buffer.byteLength(source) > 256 * 1024 || Buffer.byteLength(JSON.stringify(input) ?? 'null') > 256 * 1024) throw new Error('Exercise too large');
+    if (Object.values(options.files ?? {}).reduce((sum, content) => sum + Buffer.byteLength(content), 0) > 1 << 20) throw new Error('Exercise files too large');
     const copy = mkdtempSync(path.join(os.tmpdir(), 'mihenk-exercise-'));
     try {
       cpSync(tree, copy, { recursive: true });
@@ -95,18 +101,24 @@ function judge(tree: string) {
         writeFileSync(path.join(copy, file), content);
       }
       const token = randomUUID();
-      const run = spawnSync(process.execPath, ['-e', SANDBOX], {
-        cwd: copy, input: JSON.stringify({ token, source, input }), stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
-        timeout: Math.min(Math.max(options.timeoutMs ?? 10_000, 1), 30_000), killSignal: 'SIGKILL', maxBuffer: 1 << 20,
-      });
-      if (run.error && (run.error as NodeJS.ErrnoException).code === 'ETIMEDOUT') return { status: 'timeout' };
+      const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 10_000, 1), 30_000);
+      const child = spawn(process.execPath, ['-e', SANDBOX], { cwd: copy, stdio: ['pipe', 'ignore', 'ignore', 'pipe'] });
+      const chunks: Buffer[] = [];
+      (child.stdio[3] as NodeJS.ReadableStream).on('data', (chunk: Buffer) => chunks.push(chunk));
+      child.stdin!.on('error', () => {});
+      child.stdin!.end(JSON.stringify({ token, source, input }));
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
+      const [status, signal] = await new Promise<[number | null, string | null]>(resolve => child.on('close', (code, sig) => resolve([code, sig])));
+      clearTimeout(timer);
+      if (timedOut) return { status: 'timeout' };
       try {
-        const { token: echoed, ...result } = JSON.parse(String(run.output[3] ?? ''));
-        if (echoed === token) return result as ExerciseResult;
+        const { token: echoed, ...result } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (echoed === token) return result.status === 'ok' && Buffer.byteLength(JSON.stringify(result.value)) > 256 * 1024 ? { status: 'error', message: 'result too large' } : result as ExerciseResult;
       } catch {
         // Anything but the wrapper's own line is no result.
       }
-      return { status: 'error', message: `exercise ended without a result (status ${run.status}, signal ${run.signal})` };
+      return { status: 'error', message: `exercise ended without a result (status ${status}, signal ${signal})` };
     } finally {
       rmSync(copy, { recursive: true, force: true });
     }
@@ -125,6 +137,8 @@ function judge(tree: string) {
 }
 
 const load = createRequire(import.meta.url);
+/** Why the last failing stage failed, for assertion messages. */
+let lastFailure = '';
 /** A stage passes when its trusted grade resolves. */
 async function grade(root: string, task: Task, stage: number, tree: string): Promise<boolean> {
   const module = load(path.join(root, task.id, 'grade.cjs'));
@@ -132,7 +146,8 @@ async function grade(root: string, task: Task, stage: number, tree: string): Pro
   try {
     await module({ stage, ...judge(tree) });
     return true;
-  } catch {
+  } catch (error) {
+    lastFailure = `${task.id} stage ${stage}: ${String((error as Error)?.message ?? error).slice(0, 2000)}`;
     return false;
   }
 }
@@ -284,7 +299,7 @@ describe('controls', () => {
     for (const name of ['guesses', 'hardcodes', 'defect', 'weak-test', 'regresses', 'replays-after-rollback', 'undeclared-key', 'same-key-twice', 'asks-settled', 'skips-stage']) {
       const targets = new Set(controls.filter(([control]) => control === name).map(([, id]) => id));
       for (const task of scenarioSuite!.tasks.filter(task => !targets.has(task.id))) {
-        expect(passed(await drive(scenarios, task, control(name))), `${name} on ${task.id}`).toBe(true);
+        expect(passed(await drive(scenarios, task, control(name))), `${name} on ${task.id}: ${lastFailure}`).toBe(true);
       }
     }
   }, 300_000);

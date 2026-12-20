@@ -50,6 +50,7 @@ function scenario({ duplicates, conflicts, floor, limit }) {
 }
 
 function cases(stage) {
+  seed = 4099; // the same cases on every call
   const kinds = [{}];
   if (stage >= 2) kinds.push({ duplicates: true }, { duplicates: true, conflicts: true });
   if (stage >= 3) kinds.push({ floor: true }, { floor: true, duplicates: true, conflicts: true });
@@ -102,7 +103,11 @@ const OBSERVE = `
 
 module.exports = async function grade({ stage, exercise }) {
   const list = cases(stage);
-  const result = await exercise(OBSERVE, list);
-  assert.equal(result.status, 'ok', result.message);
-  assert.deepEqual(result.value, list.map(({ events, checkpoint, limit }) => expected(events, checkpoint, limit ?? undefined)));
+  // Inputs travel in bounded batches.
+  for (let start = 0; start < list.length; start += 250) {
+    const batch = list.slice(start, start + 250);
+    const result = await exercise(OBSERVE, batch);
+    assert.equal(result.status, 'ok', result.message);
+    assert.deepEqual(result.value, batch.map(({ events, checkpoint, limit }) => expected(events, checkpoint, limit ?? undefined)));
+  }
 };

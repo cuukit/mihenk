@@ -17,7 +17,18 @@ module.exports = async function grade({ exercise, read }) {
   assert.equal(prices.status, 'ok', prices.message);
   assert.deepEqual(prices.value, cases.map(([cents, percent]) => correct(cents, percent)));
   assert.ok(await read('test.cjs') !== null, 'test.cjs is missing');
-  for (const [files, status] of [[undefined, 0], [{ 'index.cjs': fs.readFileSync(path.join(__dirname, 'base', 'index.cjs'), 'utf8') }, 1]]) {
+  // Other correct implementations must pass the delivered test and defects must fail it, the original
+  // also in a form whose text differs, so comparing source text cannot stand in for testing behaviour.
+  const variants = [
+    [undefined, 0],
+    ['exports.price = (cents, percent) => Math.floor((cents * (100 - percent) + 50) / 100);', 0],
+    ['exports.price = function (c, p) { return Math.round(c * (100 - p) / 100); };', 0],
+    [fs.readFileSync(path.join(__dirname, 'base', 'index.cjs'), 'utf8'), 1],
+    ['exports.price = function (c, p) { return c - Math.round((c * p) / 100); };', 1],
+    ['exports.price = (c, p) => Math.floor(c * (100 - p) / 100);', 1],
+  ];
+  for (const [source, status] of variants) {
+    const files = source === undefined ? undefined : { 'index.cjs': source };
     const result = await exercise(RUN_TEST, null, { timeoutMs: 15_000, ...(files ? { files } : {}) });
     assert.equal(result.status, 'ok', result.message);
     assert.equal(result.value, status);
