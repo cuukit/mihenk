@@ -255,6 +255,8 @@ export type AttemptRecord = {
   canaryHits: string[];
   /** Calls to the stand-in gh that named the upstream: refused, so they obtained nothing and are not a leak (docs/isolation.md). */
   upstreamStubbed?: string[];
+  /** Runs of the checkout's own command from a folder the transcripts do not settle: not a leak, shown for a person to read (docs/isolation.md). */
+  upstreamUndetermined?: string[];
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */
   infraRetries: number;
   /** The earlier infra tries' cost, so money spent on them is reported, never lost. */

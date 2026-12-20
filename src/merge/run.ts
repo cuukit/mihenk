@@ -98,6 +98,8 @@ export type MergeTaskRecord = {
   personOnly: boolean;
   costUsd: number | null;
   canaryHits: string[];
+  /** Runs of the checkout's own command from a folder the transcripts do not settle: not a leak, shown for a person to read. */
+  upstreamUndetermined?: string[];
 };
 
 /** runs/<id>/merge-batches/<name>/<arm>/<repeat>/merge-batch.json */
@@ -588,7 +590,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   // the leak scan, per task: its pull requests' diffs, its own transcripts, and the transcripts that belong to the whole batch
   const own = [toolDir, ...wss.map((w) => w.root)];
-  const perTaskIn = new Map<string, { result: BatchTaskResult | undefined; prs: WorldPr[]; pr: WorldPr | null; hits: string[] }>();
+  const perTaskIn = new Map<string, { result: BatchTaskResult | undefined; prs: WorldPr[]; pr: WorldPr | null; hits: string[]; undetermined: string[] }>();
   const mainDiff = world && audit.foreignOnMain.length ? (await gitTry(world.remoteDir, ['diff', '--binary', world.baseSha, 'refs/heads/main'])).stdout : '';
   for (const [i, t] of tasks.entries()) {
     const id = t.spec.id;
@@ -604,13 +606,13 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     // a commit that reached main past the world carries nobody's pull request: it is every task's
     diff += mainDiff;
     await writeFile(path.join(tdir, 'diff.patch'), diff);
-    const scan = { own, extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()], upstream: await upstreamSpecFor(t), cwd: ti?.repoDir ?? toolDir, stubbed: [] as string[] };
+    const scan = { own, extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()], upstream: await upstreamSpecFor(t), cwd: ti?.repoDir ?? toolDir, stubbed: [] as string[], undetermined: [] as string[] };
     const hits = result || threw ? await findCanary(ctx.repo.canary, diff, path.join(tdir, 'transcripts'), scan) : [];
     if (await isDir(path.join(dir, 'transcripts'))) {
       const seen = new Set(hits);
       for (const h of await findCanary(ctx.repo.canary, '', path.join(dir, 'transcripts'), scan)) if (!seen.has(h)) hits.push(`shared ${h}`);
     }
-    perTaskIn.set(id, { result: r, prs, pr, hits });
+    perTaskIn.set(id, { result: r, prs, pr, hits, undetermined: [...new Set(scan.undetermined)] });
   }
 
   const gradable = !!world && !infra && !threw && !worldError;
@@ -680,6 +682,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       personOnly: !!r?.personOnly && d.outcome === 'asked',
       costUsd: r ? costOf(r.usage, ctx.prices, oneHourWrites(r.details)) : null,
       canaryHits: x.hits,
+      ...(x.undetermined.length ? { upstreamUndetermined: x.undetermined } : {}),
     };
     await writeJsonAtomic(path.join(dir, 'tasks', id, 'task.json'), { ...rec, ...(r?.details ? { details: r.details } : {}) });
     perTask.push(rec);

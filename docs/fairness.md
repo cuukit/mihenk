@@ -120,6 +120,13 @@ runs of a later protocol.
   since they open no pull request. Neither can read an issue, a pull request
   or a search. A tool can still reach github.com another way (curl, a web
   fetch); the upstream scan voids that (docs/isolation.md).
+- **Where a command ran.** The upstream scan follows the shell's folder
+  across a session's calls by one rule for every arm. Lonca's agents leave
+  session files that record the folder; the baseline leaves a stream that
+  does not, beside a session file that does, and the stream is read with
+  the session's folders. A run of the checkout's own command whose folder
+  the transcripts do not settle is recorded as undetermined, never voided
+  as a leak on that ground alone (docs/isolation.md).
 - **Read isolation.** On macOS the Claude Code arms run under a read
   sandbox that denies the task repository, Mihenk's cache, the runs folder
   and the other private folders of the run (docs/isolation.md); Lonca's arm

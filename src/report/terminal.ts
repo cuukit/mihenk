@@ -132,6 +132,7 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   if (f.infra.count) for (const r of f.infra.reasons.slice(0, 5)) L.push(`  ${p('warning', `! infra ${r}`)}`);
   if (f.infra.capped.length) L.push(`  ${p('warning', `! infra retry cap reached: ${f.infra.capped.join(', ')}`)}`);
   if (f.leaks.count) L.push(`  ${p('failed', `✗ LEAK in ${f.leaks.attempts.join(', ')}: counted as failures`)}`);
+  if (f.leaks.undetermined?.length) L.push(`  ${p('warning', `? upstream check undetermined in ${f.leaks.undetermined.join(', ')}: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak, read the attempt's upstreamUndetermined`)}`);
   const det = Object.entries(f.details);
   if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;

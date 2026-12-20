@@ -285,6 +285,7 @@ export type ToolTry = {
   branch: string | null;
   canaryHits: string[];
   upstreamStubbed: string[];
+  upstreamUndetermined: string[];
   /** A tool that returned before the run was stopped did its work: it is graded and kept, not redone. */
   resultBeforeStop: boolean;
   ws?: Workspace;
@@ -322,6 +323,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     branch: null,
     canaryHits: [],
     upstreamStubbed: [],
+    upstreamUndetermined: [],
     resultBeforeStop: false,
     ...(j.port !== undefined ? { port: j.port } : {}),
     budget: budgetFor(ctx, a.arm, task),
@@ -426,6 +428,7 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
     upstream: await upstreamSpecFor(t.task),
     cwd: ws.repoDir,
     stubbed: t.upstreamStubbed,
+    undetermined: t.upstreamUndetermined,
   };
   t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, scan);
   if (o.shared && (await isDir(o.shared))) {
@@ -522,6 +525,7 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
     ...(itemsOnly && (itemsOnly.graderError || itemsOnly.setupError) ? { itemsError: (itemsOnly.setupError ?? itemsOnly.graderError)! } : {}),
     canaryHits: t.canaryHits,
     ...(t.upstreamStubbed.length ? { upstreamStubbed: t.upstreamStubbed } : {}),
+    ...(t.upstreamUndetermined.length ? { upstreamUndetermined: [...new Set(t.upstreamUndetermined)] } : {}),
     infraRetries: t.infraRetries,
     ...(t.infraTries.length ? { infraTries: t.infraTries } : {}),
     startedAt: t.startedAt.toISOString(),

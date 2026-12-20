@@ -234,7 +234,12 @@ export type ArmFigures = {
    */
   dependencyChanges?: { attempts: number; unresolved: number };
   infra: { count: number; reasons: string[]; /** attempts that reached the retry cap and stay infra */ capped: string[] };
-  leaks: { count: number; attempts: string[] };
+  /**
+   * `undetermined`: attempts that ran the checkout's own command from a
+   * folder their transcripts do not settle (grader/upstream.ts): not leaks,
+   * listed so a person reads them. Absent in figures made before it was recorded.
+   */
+  leaks: { count: number; attempts: string[]; undetermined?: string[] };
   profile: ProfileSummary;
   /** Read isolation of the tool's process (details.sandbox): how many attempts ran under it, what it denied, and why the others did not. */
   sandbox: SandboxSummary;
@@ -687,7 +692,11 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       reasons: infraRecs.map((r) => `${publicTaskId(meta, r.task)}#${r.n}: ${heldOutTask(r.task) ? 'held-out: reason not shown' : r.reason}`),
       capped: infraRecs.filter((r) => r.infraRetries >= MAX_INFRA_RETRIES).map((r) => `${publicTaskId(meta, r.task)}#${r.n}`),
     },
-    leaks: { count: byOutcome.leak, attempts: finished.filter((r) => r.outcome === 'leak').map((r) => `${publicTaskId(meta, r.task)}#${r.n}`) },
+    leaks: {
+      count: byOutcome.leak,
+      attempts: finished.filter((r) => r.outcome === 'leak').map((r) => `${publicTaskId(meta, r.task)}#${r.n}`),
+      undetermined: finished.filter((r) => r.upstreamUndetermined?.length).map((r) => `${publicTaskId(meta, r.task)}#${r.n}`),
+    },
     profile: profileSummary(finished),
     sandbox: sandboxSummary(finished),
     details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, mean(v)])),

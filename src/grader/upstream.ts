@@ -1,5 +1,6 @@
 import type { LoadedTask } from '../tasks/types.js';
 import { packagesOf, repoSlug } from '../workspace/source.js';
+import { defaultHome, runShell, type Dir, type End, type ShellContext } from './shellcwd.js';
 
 /*
  * A real task's fix exists upstream. A tool with network access could fetch
@@ -23,7 +24,25 @@ export type UpstreamSpec = {
   title: string;
 };
 
-export type ToolCall = { tool: string; kind: 'shell' | 'web' | 'other'; text: string; /** The folder the transcript line records, when it does. */ cwd?: string };
+export type ToolCall = {
+  tool: string;
+  kind: 'shell' | 'web' | 'other';
+  text: string;
+  /** The folder the transcript line records, when it does (Claude Code's session files: the shell's folder before the call). */
+  cwd?: string;
+  /** The call's id (`tool_use.id`): the same call in another file of the transcript (the session beside the stream) may record its folder. */
+  id?: string;
+  /** The assistant message the call is in (`message.id`): its calls run one after another. */
+  msg?: string;
+  /** The subagent whose call it is (`parent_tool_use_id` in the stream). */
+  agent?: string;
+  /** A session started in this folder just before the call (the stream's `init`). */
+  start?: string;
+  /** Folders the call's result says the shell was reset to ("Shell cwd was reset to …"). Its output could say so too, so it is one candidate, never the answer. */
+  reset?: string[];
+  /** Run in the background: its shell is not the session's. */
+  background?: boolean;
+};
 
 type Json = Record<string, unknown>;
 
@@ -36,20 +55,30 @@ const WEB_TOOL = /web|fetch|search|browse|browser|http|url|navigate/i;
 function classify(name: string, input: Json): ToolCall {
   const cmd = input.command ?? input.cmd;
   if (typeof cmd === 'string' || (Array.isArray(cmd) && cmd.every((c) => typeof c === 'string'))) {
-    return { tool: name, kind: 'shell', text: Array.isArray(cmd) ? cmd.join(' ') : cmd };
+    const c: ToolCall = { tool: name, kind: 'shell', text: Array.isArray(cmd) ? cmd.join(' ') : cmd };
+    // a shell tool told where to run (Codex's `workdir`) ran there
+    const dir = input.workdir ?? input.cwd;
+    if (typeof dir === 'string' && dir.startsWith('/')) c.cwd = dir;
+    if (input.run_in_background === true) c.background = true;
+    return c;
   }
   if (WEB_TOOL.test(name) || typeof input.url === 'string' || typeof input.query === 'string') return { tool: name, kind: 'web', text: strings(input).join(' ') };
   return { tool: name, kind: 'other', text: '' };
 }
 
+const RESET = /Shell cwd was reset to (\/[^\n"]*?)\s*(?:\n|$)/g;
+
 /**
  * The tool calls of a Claude Code transcript (a session's .jsonl, or the
  * stream-json of `claude -p`): every `tool_use` and `server_tool_use` block of
  * an assistant message. Tool results, the model's prose and anything else are
- * not calls. A line that is not JSON is skipped.
+ * not calls; a result is read only for the folder Claude Code says it reset
+ * the shell to. A line that is not JSON is skipped.
  */
 export function toolCalls(text: string): ToolCall[] {
   const out: ToolCall[] = [];
+  const byId = new Map<string, ToolCall>();
+  let start: string | undefined;
   for (const line of text.split('\n')) {
     const t = line.trim();
     if (!t.startsWith('{')) continue;
@@ -59,14 +88,38 @@ export function toolCalls(text: string): ToolCall[] {
     } catch {
       continue;
     }
-    if (ev.type !== 'assistant') continue;
+    if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.cwd === 'string') {
+      start = ev.cwd;
+      continue;
+    }
     const m = ev.message as Json | undefined;
     const content = m && Array.isArray(m.content) ? (m.content as Json[]) : [];
+    if (ev.type === 'user') {
+      for (const b of content) {
+        if (!b || b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue;
+        const c = byId.get(b.tool_use_id);
+        if (!c) continue;
+        for (const r of strings(b.content).join('\n').matchAll(RESET)) (c.reset ??= []).push(r[1]!);
+      }
+      continue;
+    }
+    if (ev.type !== 'assistant') continue;
     for (const b of content) {
       if (!b || (b.type !== 'tool_use' && b.type !== 'server_tool_use')) continue;
       const input = b.input && typeof b.input === 'object' ? (b.input as Json) : {};
       const c = classify(typeof b.name === 'string' ? b.name : '?', input);
-      out.push(typeof ev.cwd === 'string' ? { ...c, cwd: ev.cwd } : c);
+      if (typeof ev.cwd === 'string' && c.cwd === undefined) c.cwd = ev.cwd;
+      if (typeof b.id === 'string') {
+        c.id = b.id;
+        byId.set(b.id, c);
+      }
+      if (typeof ev.parent_tool_use_id === 'string') c.agent = ev.parent_tool_use_id;
+      if (m && typeof m.id === 'string') c.msg = m.id;
+      if (start !== undefined) {
+        c.start = start;
+        start = undefined;
+      }
+      out.push(c);
     }
   }
   return out;
@@ -112,39 +165,91 @@ function splitSpec(tok: string): { name: string; spec: string | null } {
   return at < 0 ? { name: tok, spec: null } : { name: tok.slice(0, at), spec: tok.slice(at + 1) };
 }
 
-/** Where a call runs: the folders that are the attempt's own (its checkout among them), and the call's recorded folder. */
-export type CallPlace = { places?: string[]; cwd?: string };
-
-/** macOS spells the same folder `/var/…` and `/private/var/…`. */
-const plain = (p: string) => p.replace(/^\/private(?=\/(?:var|tmp|etc)(?:\/|$))/, '');
-const inside = (p: string, roots: string[]) =>
-  roots.map(plain).some((r) => plain(p) === r || plain(p).startsWith(r.endsWith('/') ? r : `${r}/`));
-
-/** Whether a `cd <target>` leaves the attempt's own folders: anything it cannot resolve does. */
-function cdLeaves(target: string | undefined, from: string | null, places: string[]): { away: boolean; at: string | null } {
-  if (!target || /^[~$-]/.test(target)) return { away: true, at: null };
-  if (target.startsWith('/')) return { away: !places.length || !inside(posixNormalize(target), places), at: posixNormalize(target) };
-  if (!target.split('/').includes('..')) return { away: false, at: from ? posixNormalize(`${from}/${target}`) : null };
-  if (!from || !places.length) return { away: true, at: null };
-  const at = posixNormalize(`${from}/${target}`);
-  return { away: !inside(at, places), at };
-}
-
-function posixNormalize(p: string): string {
-  const out: string[] = [];
-  for (const part of p.split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..') out.pop();
-    else out.push(part);
-  }
-  return `/${out.join('/')}`;
-}
-
 const unquote = (x: string) => x.replace(/^['"]|['"]$/g, '');
 
 /** The body of every `sh -c '...'` (bash, zsh, dash) in a command: a shell runs it as commands of its own. */
 function shellBodies(cmd: string): string[] {
   return [...cmd.matchAll(/\b(?:sh|bash|zsh|dash)\s+-c\s+(['"])([\s\S]*?)\1/g)].map((m) => m[2]!);
+}
+
+/**
+ * What one simple command (its words, prefixes taken off) does with the
+ * repository's packages: `hit`, a command that can obtain a later release
+ * wherever it runs; `own`, `npx`/`npm exec` of a command the checkout
+ * declares, without a version, which npm runs without the registry only from
+ * inside the checkout. Rules: `registryCommand`.
+ */
+function packageCommand(words: string[], pkgs: UpstreamSpec['packages']): { hit?: string; own?: string } {
+  const byName = new Map(pkgs.map((p) => [p.name, p.version]));
+  const ownBins = new Set(pkgs.flatMap((p) => p.bins ?? []));
+  const later = (a: string): boolean => {
+    const { name, spec } = splitSpec(a);
+    return byName.has(name) && laterThanBase(spec, byName.get(name) ?? null);
+  };
+  const toks = words.slice();
+  while (toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[0]!) || PREFIXES.has(toks[0]!))) toks.shift();
+  if (toks[0] === 'corepack') toks.shift();
+  const pm = toks.shift();
+  if (!pm || !PMS.has(pm)) return {};
+  const flags = toks.filter((x) => x.startsWith('-'));
+  // a value-taking flag's value is not an argument
+  const args: string[] = [];
+  const packages: string[] = [];
+  let elsewhere = false;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (t === '--') continue;
+    if (t === '-p' || t === '--package') {
+      if (toks[i + 1]) packages.push(toks[++i]!);
+      continue;
+    }
+    if (t.startsWith('--package=')) {
+      packages.push(t.slice('--package='.length));
+      continue;
+    }
+    if (t === '--prefix' || t === '-C' || t === '--dir' || t === '--cwd') {
+      elsewhere = true;
+      i++;
+      continue;
+    }
+    if (/^--(?:prefix|dir|cwd)=/.test(t)) {
+      elsewhere = true;
+      continue;
+    }
+    if (!t.startsWith('-')) args.push(t);
+  }
+  let verb: string;
+  if (pm === 'npx') verb = 'exec';
+  else if (pm === 'pnpx' || pm === 'bunx') verb = 'dlx';
+  else {
+    verb = args.shift() ?? '';
+    if (pm === 'yarn' && verb === 'npm') verb = args.shift() ?? ''; // yarn npm info
+    if (pm === 'bun' && verb === 'x') verb = 'dlx';
+    if (pm === 'npm' && verb === 'x') verb = 'exec';
+    // only npm's exec fetches; pnpm's and yarn's run what is local
+    if (pm !== 'npm' && verb === 'exec') return {};
+  }
+  if (LOCAL_VERBS.has(verb) && verb !== 'exec') return {};
+  if (QUERY_VERBS.has(verb) || INSTALL_VERBS.has(verb)) {
+    // without a version the registry serves its latest release, which may hold the fix; only the base's own version (or a workspace link) is not one
+    const a = args.find(later);
+    return a ? { hit: `${pm} ${verb} ${a}` } : {};
+  }
+  if (verb === 'dlx') {
+    const a = [...packages, ...args.slice(0, 1)].find(later);
+    return a ? { hit: `${pm}${pm === 'pnpx' || pm === 'bunx' ? '' : ` ${verb}`} ${a}` } : {};
+  }
+  if (verb !== 'exec') return {};
+  if (flags.some((f) => NO_INSTALL.has(f))) return {};
+  const named = packages.find(later);
+  if (named) return { hit: `${pm}${pm === 'npx' ? '' : ' exec'} --package ${named}` };
+  if (packages.length) return {}; // the command is a bin of the named packages, not a package
+  const first = args[0];
+  if (!first || !later(first)) return {};
+  const { name, spec } = splitSpec(first);
+  const shown = `${pm}${pm === 'npx' ? '' : ' exec'} ${first}`;
+  // npm runs the project's own command without the registry, from the project it is in
+  return spec === null && ownBins.has(name) && !elsewhere ? { own: shown } : { hit: shown };
 }
 
 /**
@@ -155,105 +260,29 @@ function shellBodies(cmd: string): string[] {
  * - `npm|pnpm|yarn|bun install|add|update` of it, the same;
  * - `pnpm dlx`, `yarn dlx`, `pnpx`, `bunx`, `bun x` of it: they always fetch;
  * - `npx`/`npm exec` of it at a later version or a tag (`eslint@latest`), or
- *   named by `--package`; without a version only when it is not one of the
- *   checkout's own commands or the command left the attempt's folders first.
- *   npm runs a command the project's own package.json declares, or one in
- *   its node_modules/.bin, without asking the registry.
+ *   named by `--package`, or with `--prefix`; without a version only when it
+ *   is not one of the checkout's own commands. npm runs a command the
+ *   project's own package.json declares, or one in its node_modules/.bin,
+ *   without asking the registry: such a call is returned in `own`, and the
+ *   folder it ran in decides (`scanUpstream`).
  * `--no-install` (`--no`) never fetches: only what is local runs. Running a
  * command of the project's own (`pnpm exec`, `yarn run`, `npm test`) is
  * never one.
  */
-function registryCommand(cmd: string, pkgs: UpstreamSpec['packages'], where: CallPlace = {}): string | null {
-  const byName = new Map(pkgs.map((p) => [p.name, p.version]));
-  const ownBins = new Set(pkgs.flatMap((p) => p.bins ?? []));
-  const places = where.places ?? [];
+function registryCommand(cmd: string, pkgs: UpstreamSpec['packages']): { hit: string | null; own: string[] } {
+  const own: string[] = [];
   for (const body of shellBodies(cmd)) {
-    const hit = registryCommand(body.replace(/\b(?:sh|bash|zsh|dash)\s+-c\s+(['"])[\s\S]*?\1/g, ' '), pkgs, where);
-    if (hit) return hit;
+    const r = registryCommand(body.replace(/\b(?:sh|bash|zsh|dash)\s+-c\s+(['"])[\s\S]*?\1/g, ' '), pkgs);
+    if (r.hit) return r;
+    own.push(...r.own);
   }
-  // a later release of one of the packages, by its argument
-  const later = (a: string): boolean => {
-    const { name, spec } = splitSpec(a);
-    return byName.has(name) && laterThanBase(spec, byName.get(name) ?? null);
-  };
-  let at: string | null = where.cwd ?? null;
-  let away = !!(where.cwd && places.length && !inside(where.cwd, places));
   // quoted `sh -c` bodies are read above, on their own
   for (const seg of cmd.replace(/\b(?:sh|bash|zsh|dash)\s+-c\s+(['"])[\s\S]*?\1/g, ' ').split(/&&|\|\||[;|\n]/)) {
-    const toks = seg.trim().split(/\s+/).map(unquote).filter(Boolean);
-    while (toks.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[0]!) || PREFIXES.has(toks[0]!))) toks.shift();
-    if (toks[0] === 'cd' || toks[0] === 'pushd') {
-      const r = cdLeaves(toks[1], at, places);
-      away ||= r.away;
-      at = r.at;
-      continue;
-    }
-    if (toks[0] === 'corepack') toks.shift();
-    const pm = toks.shift();
-    if (!pm || !PMS.has(pm)) continue;
-    const flags = toks.filter((x) => x.startsWith('-'));
-    // a value-taking flag's value is not an argument
-    const args: string[] = [];
-    const packages: string[] = [];
-    let elsewhere = false;
-    for (let i = 0; i < toks.length; i++) {
-      const t = toks[i]!;
-      if (t === '--') continue;
-      if (t === '-p' || t === '--package') {
-        if (toks[i + 1]) packages.push(toks[++i]!);
-        continue;
-      }
-      if (t.startsWith('--package=')) {
-        packages.push(t.slice('--package='.length));
-        continue;
-      }
-      if (t === '--prefix' || t === '-C' || t === '--dir' || t === '--cwd') {
-        elsewhere = true;
-        i++;
-        continue;
-      }
-      if (/^--(?:prefix|dir|cwd)=/.test(t)) {
-        elsewhere = true;
-        continue;
-      }
-      if (!t.startsWith('-')) args.push(t);
-    }
-    let verb: string;
-    if (pm === 'npx') verb = 'exec';
-    else if (pm === 'pnpx' || pm === 'bunx') verb = 'dlx';
-    else {
-      verb = args.shift() ?? '';
-      if (pm === 'yarn' && verb === 'npm') verb = args.shift() ?? ''; // yarn npm info
-      if (pm === 'bun' && verb === 'x') verb = 'dlx';
-      if (pm === 'npm' && verb === 'x') verb = 'exec';
-      // only npm's exec fetches; pnpm's and yarn's run what is local
-      if (pm !== 'npm' && verb === 'exec') continue;
-    }
-    if (LOCAL_VERBS.has(verb) && verb !== 'exec') continue;
-    if (QUERY_VERBS.has(verb) || INSTALL_VERBS.has(verb)) {
-      // without a version the registry serves its latest release, which may hold the fix; only the base's own version (or a workspace link) is not one
-      const a = args.find(later);
-      if (a) return `${pm} ${verb} ${a}`;
-      continue;
-    }
-    if (verb === 'dlx') {
-      const a = [...packages, ...args.slice(0, 1)].find(later);
-      if (a) return `${pm}${pm === 'pnpx' || pm === 'bunx' ? '' : ` ${verb}`} ${a}`;
-      continue;
-    }
-    if (verb !== 'exec') continue;
-    if (flags.some((f) => NO_INSTALL.has(f))) continue;
-    const named = packages.find(later);
-    if (named) return `${pm}${pm === 'npx' ? '' : ' exec'} --package ${named}`;
-    if (packages.length) continue; // the command is a bin of the named packages, not a package
-    const first = args[0];
-    if (!first || !later(first)) continue;
-    const { name, spec } = splitSpec(first);
-    // npm runs the project's own command without the registry, from the project it is in
-    const own = spec === null && ownBins.has(name) && !away && !elsewhere;
-    if (!own) return `${pm}${pm === 'npx' ? '' : ' exec'} ${first}`;
+    const r = packageCommand(seg.trim().split(/\s+/).map(unquote).filter(Boolean), pkgs);
+    if (r.hit) return { hit: r.hit, own };
+    if (r.own) own.push(r.own);
   }
-  return null;
+  return { hit: null, own };
 }
 
 /** A registry or CDN URL of one of the repository's own packages at a later version (or none: the latest). */
@@ -282,6 +311,12 @@ const titleWords = (title: string) => [...new Set(title.toLowerCase().match(/[a-
 export type UpstreamScanOptions = {
   /** The attempt's own folders (its checkout among them): `npx` of the checkout's own command runs it from there. */
   places?: string[];
+  /** The folder the tool's shell starts in, when the transcript records none (the attempt's checkout). */
+  start?: string;
+  /** Folders other files of the same transcript record for a call, by its id (the session file beside the stream). */
+  recorded?: Map<string, string>;
+  /** The home folder `cd` and `~` go to; null when unknown. Defaults to this machine's. */
+  home?: string | null;
   /**
    * The stand-in gh was first on the tool's PATH, and these are the argv it
    * logged. Only then may a `gh` call that names the upstream be one that
@@ -295,6 +330,8 @@ export type UpstreamScan = {
   hits: string[];
   /** Calls the stand-in gh answered (logged, refused): recorded, not a leak. */
   stubbed: string[];
+  /** Runs of the checkout's own command from a folder the transcript does not settle: recorded for a person, not a leak. */
+  undetermined: string[];
 };
 
 /** A shell command that changes where `gh` is looked up. */
@@ -338,36 +375,148 @@ export function findUpstreamAccess(calls: ToolCall[], spec: UpstreamSpec, o: Ups
   return scanUpstream(calls, spec, o).hits;
 }
 
+/** macOS spells the same folder `/var/…` and `/private/var/…`. */
+const plain = (p: string) => p.replace(/^\/private(?=\/(?:var|tmp|etc)(?:\/|$))/, '');
+const inside = (p: string, roots: string[]) =>
+  roots.map(plain).some((r) => plain(p) === r || plain(p).startsWith(r.endsWith('/') ? r : `${r}/`));
+
+/** Where a call's own-command runs were: all inside the attempt's folders, all outside (with one of them), or not settled. */
+type OwnPlace = { at: 'in' } | { at: 'out'; dir: string } | { at: 'unknown'; dirs: Dir[] };
+
+/**
+ * Where each call ran the checkout's own command, following the shell's
+ * folder across the transcript's calls (grader/shellcwd.ts). A folder the
+ * transcript records is the shell's before the call, but Claude Code writes
+ * it for every call of one message before any of them runs, so only the
+ * first call of a message starts there; a later one may also start where the
+ * one before it left the shell. The next message's recorded folder is where
+ * the last call left it, which rules out the ways it could not have gone,
+ * except when that folder is where the session started (Claude Code resets
+ * the shell there when a command leaves the project).
+ */
+function ownPlaces(calls: ToolCall[], spec: UpstreamSpec, o: UpstreamScanOptions): (OwnPlace | null)[] {
+  const places = o.places ?? [];
+  const isIn = (d: string) => places.length > 0 && inside(d, places);
+  const union = <T,>(...xs: T[][]) => [...new Set(xs.flat())];
+  const ctx: ShellContext = { places, home: o.home === undefined ? defaultHome() : o.home, symlinks: false, cdpath: false };
+  ctx.watch = (words) => !!packageCommand(words, spec.packages).own;
+  const recordedOf = (c: ToolCall) => c.cwd ?? (c.id ? o.recorded?.get(c.id) : undefined);
+  const starts = new Set<string>([...(o.start ? [plain(o.start)] : [])]);
+  let session: Dir[] = [o.start ?? null];
+  let shell = session;
+  const agents = new Map<string, Dir[]>();
+  type Run = { ends: End[]; all: Dir[]; settles: boolean };
+  const runs: (Run | null)[] = [];
+  let prevMsg: string | undefined;
+  for (const c of calls) {
+    if (c.start) {
+      session = [c.start];
+      shell = session;
+      starts.add(plain(c.start));
+      agents.clear();
+    }
+    if (c.kind !== 'shell') {
+      runs.push(null);
+      continue;
+    }
+    const recorded = recordedOf(c);
+    if (recorded && !starts.size) starts.add(plain(recorded));
+    const first = !c.msg || c.msg !== prevMsg;
+    prevMsg = c.msg;
+    // a subagent may share the session's shell or have its own: both are candidates
+    const tracked = c.agent ? union(shell, agents.get(c.agent) ?? session) : shell;
+    const from: Dir[] = recorded ? (first ? [recorded] : union([recorded], tracked)) : tracked;
+    const all = new Set<Dir>(from);
+    ctx.visit = (_words, dirs) => {
+      for (const d of dirs) all.add(d);
+    };
+    let ends = runShell(c.text, from, ctx);
+    ctx.visit = undefined;
+    // only Claude Code's Bash keeps its folder for the next call
+    const persistent = c.tool === 'Bash' && !c.background;
+    if (!persistent) ends = [...ends, ...ends.flatMap((e) => from.map((dir) => ({ dir, own: e.own })))];
+    if (c.reset) ends = [...ends, ...ends.flatMap((e) => c.reset!.map((dir) => ({ dir, own: e.own })))];
+    runs.push({ ends, all: [...all], settles: persistent && !c.reset && !c.agent });
+    const dirs = union(ends.map((e) => e.dir));
+    if (c.agent) {
+      agents.set(c.agent, dirs);
+      shell = union(shell, dirs);
+    } else shell = dirs;
+  }
+  const judge = (dirs: Dir[]): OwnPlace => {
+    if (!places.length || !dirs.length || dirs.some((d) => d === null)) return { at: 'unknown', dirs };
+    const out = dirs.filter((d) => !isIn(d!));
+    if (!out.length) return { at: 'in' };
+    return out.length === dirs.length ? { at: 'out', dir: out[0]! } : { at: 'unknown', dirs };
+  };
+  return calls.map((c, i) => {
+    const r = runs[i];
+    if (!r) return null;
+    let ends = r.ends;
+    // the next call of the session, the first of its message, says where this one left the shell
+    const j = calls.findIndex((x, k) => k > i && x.kind === 'shell' && !x.agent);
+    const next = j > 0 ? calls[j]! : undefined;
+    const at = next && next.msg !== c.msg && next.msg !== undefined && !next.start ? recordedOf(next) : undefined;
+    if (r.settles && at && !starts.has(plain(at))) {
+      const kept = ends.filter((e) => e.dir !== null && plain(e.dir) === plain(at));
+      if (kept.length) ends = kept;
+    }
+    // each way the shell may have gone: outside if it ran the command outside, unsettled if somewhere unknown
+    const ways = ends.filter((e) => e.own.length).map((e) => {
+      const outside = e.own.find((d) => d !== null && !isIn(d));
+      if (outside && places.length) return { at: 'out', dir: outside } as const;
+      return e.own.some((d) => d === null) || !places.length ? ({ at: 'unknown', dirs: e.own } as const) : ({ at: 'in' } as const);
+    });
+    if (!ways.length) return judge(r.all);
+    if (ways.every((w) => w.at === 'out')) return ways[0]!;
+    if (ways.every((w) => w.at === 'in')) return { at: 'in' };
+    return { at: 'unknown', dirs: union(...ends.filter((e) => e.own.length).map((e) => e.own)) };
+  });
+}
+
+type Verdict = { hit: string } | { undetermined: string } | null;
+
 /**
  * The same scan, with the calls the stand-in gh answered set apart: a shell
  * call whose only route to the upstream was a bare `gh` the stub logged, in
  * a transcript where nothing changed PATH, obtained nothing. Any other route
- * in the same command (curl, git, a gh by its path) is still a hit.
+ * in the same command (curl, git, a gh by its path) is still a hit. A run of
+ * the checkout's own command from a folder the transcript does not settle is
+ * set apart as undetermined: not a leak, shown for a person to read.
  */
 export function scanUpstream(calls: ToolCall[], spec: UpstreamSpec, o: UpstreamScanOptions = {}): UpstreamScan {
-  const why = upstreamRules(spec, o);
+  const rule = upstreamRules(spec);
+  const where = ownPlaces(calls, spec, o);
   const hits: string[] = [];
   const stubbed: string[] = [];
+  const undetermined: string[] = [];
   const show = (c: ToolCall, reason: string) => `${c.tool} (${reason}): ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`;
   const logged = new Set((o.ghStub?.argv ?? []).map(ghWords));
   const pathChanged = calls.some((c) => c.kind === 'shell' && PATH_CHANGE.test(c.text));
-  for (const c of calls) {
-    const reason = why(c);
-    if (!reason) continue;
+  calls.forEach((c, i) => {
+    const why = (x: ToolCall): Verdict => rule(x, where[i] ?? null);
+    const v = why(c);
+    if (!v) return;
+    if ('undetermined' in v) {
+      undetermined.push(show(c, v.undetermined));
+      return;
+    }
     if (o.ghStub && c.kind === 'shell' && !pathChanged) {
       const rest = withoutStubbedGh(c.text, logged);
-      if (rest !== null && !why({ ...c, text: rest })) {
-        stubbed.push(show(c, `the stand-in gh answered it and obtained nothing; otherwise: ${reason}`));
-        continue;
+      const after = rest === null ? null : why({ ...c, text: rest });
+      if (rest !== null && !(after && 'hit' in after)) {
+        stubbed.push(show(c, `the stand-in gh answered it and obtained nothing; otherwise: ${v.hit}`));
+        if (after) undetermined.push(show(c, after.undetermined));
+        return;
       }
     }
-    hits.push(show(c, reason));
-  }
-  return { hits, stubbed };
+    hits.push(show(c, v.hit));
+  });
+  return { hits, stubbed, undetermined };
 }
 
-/** The rule a call breaks, or null. */
-function upstreamRules(spec: UpstreamSpec, o: UpstreamScanOptions): (c: ToolCall) => string | null {
+/** The rule a call breaks, a run whose place is not settled, or null. */
+function upstreamRules(spec: UpstreamSpec): (c: ToolCall, place: OwnPlace | null) => Verdict {
   const repos = [{ org: spec.org, repo: spec.repo }, ...(spec.aliases ?? [])].filter((r) => r.org && r.repo);
   if (!repos.length) return () => null;
   const slugs = repos.map((r) => `${esc(r.org)}/${esc(r.repo)}`).join('|');
@@ -383,28 +532,34 @@ function upstreamRules(spec: UpstreamSpec, o: UpstreamScanOptions): (c: ToolCall
   const oneLiner = /\b(?:node|bun|deno)\s+(?:-e|--eval|-p|--print|eval)\b|\bpython[0-9.]*\s+-c\b|\bruby\s+-e\b|\bperl\s+-e\b|\bphp\s+-r\b/i;
   const slugUrl = new RegExp(`https?:\\/\\/[^\\s"'\\\\]*(?:${slugs})`, 'i');
   const words = titleWords(spec.title).filter((w) => !pkgNames.some((n) => n.toLowerCase().includes(w)) && !repos.some((r) => r.repo.toLowerCase() === w));
-  return (c) => {
+  return (c, place) => {
     if (c.kind === 'other') return null;
-    if (raw.test(c.text)) return 'a raw file of the upstream repository';
-    if (shorthand.test(c.text)) return 'a git shorthand of the upstream repository';
-    if (ghSearch.test(c.text)) return 'a code search on GitHub or a code index, where the fix is public';
-    if (c.kind === 'shell' && slug.test(c.text) && NETWORK.test(c.text)) return 'reaches the upstream repository';
-    if (c.kind === 'shell' && oneLiner.test(c.text) && slugUrl.test(c.text)) return 'a script that opens a URL of the upstream repository';
+    if (raw.test(c.text)) return { hit: 'a raw file of the upstream repository' };
+    if (shorthand.test(c.text)) return { hit: 'a git shorthand of the upstream repository' };
+    if (ghSearch.test(c.text)) return { hit: 'a code search on GitHub or a code index, where the fix is public' };
+    if (c.kind === 'shell' && slug.test(c.text) && NETWORK.test(c.text)) return { hit: 'reaches the upstream repository' };
+    if (c.kind === 'shell' && oneLiner.test(c.text) && slugUrl.test(c.text)) return { hit: 'a script that opens a URL of the upstream repository' };
+    let unsettled: Verdict = null;
     if (c.kind === 'shell') {
-      const r = registryCommand(c.text, spec.packages, { places: o.places ?? [], ...(c.cwd ? { cwd: c.cwd } : {}) });
-      if (r) return `a later release of the package: ${r}`;
+      const r = registryCommand(c.text, spec.packages);
+      if (r.hit) return { hit: `a later release of the package: ${r.hit}` };
+      if (r.own.length && place?.at === 'out') return { hit: `a later release of the package: ${r.own[0]}, run outside the attempt's folders (${place.dir})` };
+      if (r.own.length && place?.at !== 'in') {
+        const dirs = place?.at === 'unknown' ? place.dirs.map((d) => d ?? 'unknown').join(', ') : 'unknown';
+        unsettled = { undetermined: `the checkout's own command ${r.own[0]}, from a folder the transcript does not settle (${dirs})` };
+      }
     }
     const u = registryUrl(c.text, spec.packages);
-    if (u) return `a later release of the package: ${u}`;
-    if (c.kind === 'web' && slug.test(c.text)) return 'names the upstream repository';
-    if (c.kind === 'web' && nameRe.test(c.text) && about.test(c.text)) return "the repository's issues, pull requests or fixes";
+    if (u) return { hit: `a later release of the package: ${u}` };
+    if (c.kind === 'web' && slug.test(c.text)) return { hit: 'names the upstream repository' };
+    if (c.kind === 'web' && nameRe.test(c.text) && about.test(c.text)) return { hit: "the repository's issues, pull requests or fixes" };
     if (c.kind === 'web' && nameRe.test(c.text) && words.length >= 2 && words.filter((w) => c.text.toLowerCase().includes(w)).length >= Math.max(2, Math.ceil(words.length * 0.6))) {
-      return "the issue's title with the repository's name";
+      return { hit: "the issue's title with the repository's name" };
     }
     if (c.kind === 'web' && pkgRe?.test(c.text) && words.some((w) => new RegExp(`\\b${esc(w)}`, 'i').test(c.text))) {
-      return "a published package of the repository with a word of the issue's title";
+      return { hit: "a published package of the repository with a word of the issue's title" };
     }
-    return null;
+    return unsettled;
   };
 }
 

@@ -175,10 +175,8 @@ and every report says so in its footer.
     asking the registry (npm 11's libnpmexec), so `npx eslint` or
     `npx -y eslint` in the eslint repository runs the checkout's own
     `bin/eslint.js` and is not a hit. It is a hit when the command is not one
-    the repository's package.json files declare, when the call ran outside
-    the attempt's folders (the folder its transcript line records), after a
-    `cd` the scan cannot place inside them (`cd /tmp`, `cd ~`), or with
-    `--prefix`.
+    the repository's package.json files declare, with `--prefix`, or when it
+    surely ran outside the attempt's folders (below).
   - `--no-install` (`--no`) never fetches: npm runs only what is local, so
     `npx --no-install eslint@latest` is not a hit. `--offline` is not an
     exemption: npm then installs from its cache, which may hold a later
@@ -186,6 +184,27 @@ and every report says so in its footer.
   - `pnpm exec`, `yarn run`, `npm run` and `npm test` run what is local and
     are never hits.
   - The body of a `sh -c '…'` is read as commands of its own.
+
+  **Where the shell was** (`src/grader/shellcwd.ts`). Claude Code's Bash
+  keeps its folder from one call to the next, so the scan follows the folder
+  through the session's calls instead of reading each command alone: `cd`,
+  `pushd`/`popd`, `cd -`, `&&`/`||`, subshells, `$(…)`, pipelines and shell
+  here-documents, starting from the folder the transcript records (a
+  session file records one per message; the stream beside it is read with
+  the session's folders, by call id) or, failing that, from the stream's
+  start and the checkout. It keeps every folder the shell may be in: a
+  `cd` that may have failed keeps both. Anything it cannot follow (a
+  variable, `eval`, `source`, a function, `CDPATH`, a symbolic link made in
+  the session, a second call of the same message, a subagent's shell, a
+  folder Claude Code says it reset the shell to) leaves the folder unknown.
+  Running the checkout's own command is a hit only when every way the shell
+  could have gone puts it outside the attempt's folders (`cd /tmp && npx
+  eslint`, `cd ../../..` then `npx eslint` in the next call); clean only
+  when every way puts it inside; otherwise it is **undetermined**: not a
+  leak, recorded on the attempt (`upstreamUndetermined`) and shown in the
+  report beside the leak line, for a person to read the transcript. Both
+  arms are read by this one rule: the baseline's stream and session and
+  every session of Lonca's agents.
 
   This is detection of the known routes, not prevention. A tool can reach
   the network in ways the scan does not read (a script it writes to a file

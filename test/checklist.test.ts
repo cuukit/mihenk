@@ -888,6 +888,7 @@ describe("every claim's branch", () => {
     branch: 'mihenk/try',
     canaryHits: [],
     upstreamStubbed: [],
+    upstreamUndetermined: [],
     resultBeforeStop: true,
     ws,
     budget: { minutes: 10 },

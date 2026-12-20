@@ -349,6 +349,7 @@ export async function runOneBatch(ctx: RunContext, adapter: BatchAdapter, plan: 
       branch: null,
       canaryHits: [],
       upstreamStubbed: [],
+      upstreamUndetermined: [],
       resultBeforeStop: false,
       budget: task.spec.budget,
     };

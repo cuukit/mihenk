@@ -581,9 +581,13 @@ ${
 </section>`;
 }
 
-export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[] }[]): Raw {
+export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[]): Raw {
   const infraItems = infra.flatMap((a) => a.reasons.map((r) => html`<li><span class="id">${a.arm}</span>: ${badge('warn', '!', 'infra')} ${r}</li>`));
-  const leakItems = leaks.flatMap((a) => a.attempts.map((r) => html`<li><span class="id">${a.arm}</span>: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`));
+  const leakItems = leaks.flatMap((a) => [
+    ...a.attempts.map((r) => html`<li><span class="id">${a.arm}</span>: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`),
+    // not leaks: the checkout's own command from a folder the transcript does not settle, for a person to read
+    ...(a.undetermined ?? []).map((r) => html`<li data-upstream="undetermined"><span class="id">${a.arm}</span>: ${badge('warn', '?', 'upstream undetermined')} <span class="id">${r}</span>: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak</li>`),
+  ]);
   return html`<section id="limits"><h2>Limits</h2>
 <ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}</ul>
 <p>${INFRA_RULE}</p>
@@ -614,7 +618,7 @@ ${sourcesSection(fig)}
 ${history(fig)}
 ${limits(
   fig.arms.map((f) => ({ arm: f.arm, reasons: f.infra.reasons })),
-  fig.arms.map((f) => ({ arm: f.arm, attempts: f.leaks.attempts })),
+  fig.arms.map((f) => ({ arm: f.arm, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
 )}
 ${detectionNote()}`;
   return page({

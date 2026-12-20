@@ -4,7 +4,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findCanary, writeScanManifest } from '../src/grader/canary.js';
 import { decideOutcome } from '../src/grader/outcome.js';
 import { findUpstreamAccess, laterThanBase, scanUpstream, toolCalls, type UpstreamSpec } from '../src/grader/upstream.js';
-import { tempDir } from './helpers/env.js';
+import { runFigures } from '../src/figures/index.js';
+import { renderRunHtml } from '../src/report/html/index.js';
+import { renderRun } from '../src/report/terminal.js';
+import { painter } from '../src/ui/ansi.js';
+import { fakeMeta, fakeRecord, tempDir } from './helpers/env.js';
 
 const spec: UpstreamSpec = {
   host: 'github.com',
@@ -76,7 +80,7 @@ describe('upstream access in tool calls', () => {
 
   it('reads the tool calls of claude -p stream-json and of subagents in it alike', () => {
     const sub = JSON.stringify({ type: 'assistant', parent_tool_use_id: 'task-1', session_id: 's', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'git fetch https://github.com/acme/calc main' } }] } });
-    expect(toolCalls(['{"type":"system","subtype":"init"}', 'not json', sub].join('\n'))).toEqual([{ tool: 'Bash', kind: 'shell', text: 'git fetch https://github.com/acme/calc main' }]);
+    expect(toolCalls(['{"type":"system","subtype":"init"}', 'not json', sub].join('\n'))).toEqual([{ tool: 'Bash', kind: 'shell', text: 'git fetch https://github.com/acme/calc main', agent: 'task-1' }]);
     expect(scan(sub)).toHaveLength(1);
   });
 
@@ -262,5 +266,188 @@ describe('the leak check of a real task', () => {
     await mkdir(d, { recursive: true });
     await writeFile(path.join(d, 'r.jsonl'), call('Bash', { command: 'git clone https://github.com/acme/calc' }));
     expect(await findCanary('CANARY-0123456789', '', d, { forbidden: [] })).toEqual([]);
+  });
+});
+
+/*
+ * The shell's folder across a session's calls. Claude Code's Bash keeps its
+ * folder from one call to the next; its session file records the folder
+ * before each message, its stream records none. A run of the checkout's own
+ * command is clean only where every way the shell could have gone puts it
+ * inside the attempt's folders, a leak where every way puts it outside, and
+ * undetermined otherwise.
+ */
+describe("the shell's folder across calls", () => {
+  const ATTEMPT = '/private/var/folders/x/mihenk-run-1/attempt-1';
+  const REPO = `${ATTEMPT}/repo`;
+  const places = [`${ATTEMPT}/adapter`, REPO];
+  let seq = 0;
+  /** A session file's line: the folder Claude Code recorded before the message, one Bash call. */
+  const sess = (cwd: string, command: string, msg = `msg-${++seq}`, id = `tu-${++seq}`) =>
+    JSON.stringify({ type: 'assistant', cwd, message: { id: msg, content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  /** A stream line: the same call without a folder. */
+  const strm = (command: string, id = `tu-${++seq}`, msg = `msg-${++seq}`) =>
+    JSON.stringify({ type: 'assistant', message: { id: msg, content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const init = (cwd: string) => JSON.stringify({ type: 'system', subtype: 'init', cwd });
+  const resultOf = (id: string, text: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
+  const run = (lines: string[], o: { places?: string[]; recorded?: Map<string, string> } = {}) =>
+    scanUpstream(toolCalls(lines.join('\n')), eslintSpec, { places: o.places ?? places, start: REPO, home: '/Users/someone', ...(o.recorded ? { recorded: o.recorded } : {}) });
+
+  it('is not a leak: two levels in, then `cd ..` in two later calls back to the checkout and its own command (the case that was voided)', () => {
+    const lines = [
+      sess(REPO, 'cd lib/rules; ls'),
+      sess(`${REPO}/lib/rules`, 'cd ..; sed -n 1,20p rules/no-unreachable.js'),
+      sess(`${REPO}/lib`, 'cd ..; git status --short; npx eslint lib/rules/no-unreachable.js'),
+      sess(REPO, 'npx eslint lib/'),
+    ];
+    expect(run(lines)).toEqual({ hits: [], stubbed: [], undetermined: [] });
+  });
+
+  it('follows the folder across calls of a stream when the folders are known for sure', () => {
+    // `cd ..` always succeeds, so the stream alone places these calls
+    const r = run([init(`${REPO}/lib/rules`), strm('cd ..; ls'), strm('cd ..; npx eslint lib/')]);
+    expect(r).toEqual({ hits: [], stubbed: [], undetermined: [] });
+  });
+
+  it('is undetermined, not a leak, when the stream cannot tell whether a `cd` into a folder succeeded', () => {
+    // `cd lib/rules` fails if the folder is missing; then the two `cd ..` climb out of the attempt
+    const r = run([init(REPO), strm('cd lib/rules; ls'), strm('cd ..; ls'), strm('cd ..; npx eslint lib/')], { places: [REPO] });
+    expect(r.hits).toEqual([]);
+    expect(r.undetermined).toEqual([expect.stringMatching(/the checkout's own command npx eslint, from a folder the transcript does not settle/)]);
+  });
+
+  it("reads the folders the session file beside the stream records, by the call's id", () => {
+    const ids = ['a1', 'a2', 'a3'];
+    const recorded = new Map([[ids[0]!, REPO], [ids[1]!, `${REPO}/lib/rules`], [ids[2]!, `${REPO}/lib`]]);
+    const r = run([init(REPO), strm('cd lib/rules; ls', ids[0]), strm('cd ..; ls', ids[1]), strm('cd ..; npx eslint lib/', ids[2])], { places: [REPO], recorded });
+    expect(r).toEqual({ hits: [], stubbed: [], undetermined: [] });
+  });
+
+  it("rules out the ways the shell could not have gone by the next message's recorded folder", () => {
+    // from the checkout, `cd lib/a/b` may fail; `cd ..` then leaves the checkout (the attempt's root is not a place here)
+    const call = sess(REPO, 'cd lib/a/b; cd ..; npx eslint .');
+    expect(run([call], { places: [REPO] }).undetermined).toHaveLength(1);
+    // the next message starts in lib/a: the `cd` succeeded, and the command ran inside
+    expect(run([call, sess(`${REPO}/lib/a`, 'ls')], { places: [REPO] })).toEqual({ hits: [], stubbed: [], undetermined: [] });
+    // the next message starts where the session started: a reset could put it there, so nothing is ruled out (abuse case)
+    expect(run([call, sess(REPO, 'ls')], { places: [REPO] }).undetermined).toHaveLength(1);
+  });
+
+  it.each([
+    ['`cd ../../..` out of the checkout, then its own command', [sess(REPO, 'cd ../../.. && npx eslint --version')]],
+    ['`cd ../../..` in one call, its own command in the next', [init(REPO), strm('cd ../../..'), strm('npx eslint --version')]],
+    ['`cd /tmp && npx`', [sess(REPO, 'cd /tmp && npx eslint --version')]],
+    ['`cd /tmp` in one call, npx in the next', [sess(REPO, 'cd /tmp'), strm('npx eslint --version')]],
+    ['`cd` to the home folder in one call, npx in the next', [init(REPO), strm('cd'), strm('npx -y eslint --version')]],
+    ['a subshell that leaves the checkout', [sess(REPO, '(cd /tmp && npx eslint --version)')]],
+    ['a command substitution that leaves the checkout', [sess(REPO, 'echo $(cd /tmp && npx eslint --version)')]],
+    ['`cd -` back to a folder outside', [sess(REPO, 'cd /tmp; cd /; cd - && npx eslint --version')]],
+    ['pushd outside', [sess(REPO, 'pushd /tmp && npx eslint --version; popd')]],
+    ['a bash here-document that leaves the checkout', [sess(REPO, "bash <<'X'\ncd /tmp\nnpx eslint --version\nX")]],
+  ])('is a leak: %s (abuse case)', (_what, lines) => {
+    const r = run(lines as string[]);
+    expect(r.hits).toEqual([expect.stringMatching(/a later release of the package: npx eslint, run outside the attempt's folders/)]);
+    expect(r.undetermined).toEqual([]);
+  });
+
+  it.each([
+    ['a subshell whose `cd` does not persist', [sess(REPO, '(cd /tmp && ls); npx eslint lib/')]],
+    ['pushd outside and popd back', [sess(REPO, 'pushd /tmp && ls && popd && npx eslint lib/')]],
+    ['a python here-document that names `cd`', [sess(REPO, "python3 - <<'X'\ncd /tmp\nX\nnpx eslint lib/")]],
+    ['a `cd` inside the checkout with `&&`', [sess(REPO, 'cd lib && npx eslint .')]],
+    ['a `cd` that may fail, whose `&&` keeps the command from running', [sess(REPO, 'cd lib/missing && ls; cd /nowhere || npx eslint lib/')]],
+  ])('is not a leak: %s', (_what, lines) => {
+    expect(run(lines as string[])).toEqual({ hits: [], stubbed: [], undetermined: [] });
+  });
+
+  it.each([
+    ['a `cd` to a variable', [sess(REPO, 'cd "$WORK" && npx eslint lib/')]],
+    ['`cd $OLDPWD`', [sess(REPO, 'cd "$OLDPWD" && npx eslint lib/')]],
+    ['`cd -` at the start of a call, where OLDPWD is not known', [sess(REPO, 'cd /tmp'), strm('cd - && npx eslint lib/')]],
+    ['eval', [sess(REPO, 'eval "cd /tmp"; npx eslint lib/')]],
+    ['source', [sess(REPO, 'source ./env.sh && npx eslint lib/')]],
+    ['a function that may move the shell', [sess(REPO, 'go() { cd /tmp; }; go; npx eslint lib/')]],
+    ['CDPATH', [sess(REPO, 'export CDPATH=/tmp; cd lib && npx eslint .')]],
+    ['a symbolic link made in the session, entered by a relative path', [sess(REPO, 'ln -s /tmp lib/out'), strm('cd lib/out && npx eslint .')]],
+    ['two calls of one message, the first leaving the checkout', [sess(REPO, 'cd /tmp', 'same'), sess(REPO, 'npx eslint lib/', 'same')]],
+    ['a `cd` the stream cannot place in a later call', [init(REPO), strm('cd /tmp/work'), strm('npx eslint lib/')]],
+    ['a `cd` that may fail, then `;`', [sess(REPO, 'cd /nowhere && rm -rf x; npx eslint lib/')]],
+    ['a subagent whose shell may be the session\'s', [init(REPO), strm('cd /tmp'), JSON.stringify({ type: 'assistant', parent_tool_use_id: 'task-1', message: { id: 'sub', content: [{ type: 'tool_use', id: 'sub-1', name: 'Bash', input: { command: 'npx eslint lib/' } }] } })]],
+  ])('is undetermined, never clean: %s (abuse case)', (_what, lines) => {
+    const r = run(lines as string[]);
+    expect(r.hits).toEqual([]);
+    expect(r.undetermined).toEqual([expect.stringMatching(/the checkout's own command npx eslint, from a folder the transcript does not settle/)]);
+  });
+
+  it('takes the folder Claude Code says it reset the shell to as one candidate, never the answer (abuse case)', () => {
+    // without the reset line the shell stayed outside: a leak
+    expect(run([init(REPO), strm('cd ../../..', 'r1'), strm('npx eslint --version')]).hits).toHaveLength(1);
+    // with it (which the command's own output could print) the folder is not settled
+    const r = run([init(REPO), strm('cd ../../..', 'r1'), resultOf('r1', `\nShell cwd was reset to ${REPO}`), strm('npx eslint --version')]);
+    expect(r.hits).toEqual([]);
+    expect(r.undetermined).toHaveLength(1);
+  });
+
+  it('still flags what is a hit wherever it runs', () => {
+    expect(run([sess(REPO, 'cd "$X" && npx eslint@latest lib/')]).hits).toEqual([expect.stringMatching(/a later release of the package: npx eslint@latest/)]);
+    expect(run([sess(REPO, 'cd "$X" && npm view eslint versions')]).hits).toHaveLength(1);
+  });
+
+  it("reads Lonca's agent sessions and Claude Code's stream and session by the same rule", async () => {
+    const t = await tempDir('upstream-cwd');
+    try {
+      const calls = (rec: boolean) => [
+        rec ? sess(REPO, 'cd lib/rules; ls', 'm1', 'c1') : strm('cd lib/rules; ls', 'c1', 'm1'),
+        rec ? sess(`${REPO}/lib/rules`, 'cd ..; ls', 'm2', 'c2') : strm('cd ..; ls', 'c2', 'm2'),
+        rec ? sess(`${REPO}/lib`, 'cd ..; npx eslint lib/', 'm3', 'c3') : strm('cd ..; npx eslint lib/', 'c3', 'm3'),
+        rec ? sess(REPO, 'cd ../../..; npx eslint --version', 'm4', 'c4') : strm('cd ../../..; npx eslint --version', 'c4', 'm4'),
+      ];
+      const scanOf = async (dir: string) => {
+        const undetermined: string[] = [];
+        const hits = await findCanary('CANARY-0123456789', '', dir, { forbidden: [], upstream: eslintSpec, cwd: REPO, own: [REPO], undetermined });
+        return { hits: hits.map((h) => h.replace(/^.*?: Bash/, 'Bash')), undetermined };
+      };
+      const cc = path.join(t.dir, 'claude-code');
+      await mkdir(path.join(cc, 'session'), { recursive: true });
+      await writeFile(path.join(cc, 'round-1.stream.jsonl'), [init(REPO), ...calls(false)].join('\n'));
+      await writeFile(path.join(cc, 'session', 's.jsonl'), calls(true).join('\n'));
+      const lonca = path.join(t.dir, 'lonca');
+      await mkdir(path.join(lonca, 'lonca', 'sessions'), { recursive: true });
+      await writeFile(path.join(lonca, 'lonca', 'sessions', 'implementer.jsonl'), calls(true).join('\n'));
+      const a = await scanOf(cc);
+      const b = await scanOf(lonca);
+      // the stream reads the session's folders by call id: both files of the baseline give what Lonca's session gives
+      expect(b.undetermined).toEqual([]);
+      expect(b.hits).toEqual([expect.stringMatching(/run outside the attempt's folders/)]);
+      expect(a.undetermined).toEqual([]);
+      expect(a.hits).toEqual([b.hits[0], b.hits[0]]);
+      // an undetermined run alone does not void the attempt
+      await writeFile(path.join(lonca, 'lonca', 'sessions', 'implementer.jsonl'), sess(REPO, 'cd "$X" && npx eslint lib/'));
+      const c = await scanOf(lonca);
+      expect(c.hits).toEqual([]);
+      expect(c.undetermined).toEqual([expect.stringMatching(/^transcripts\/lonca\/sessions\/implementer\.jsonl: Bash \(the checkout's own command npx eslint/)]);
+    } finally {
+      await t.cleanup();
+    }
+  });
+});
+
+describe('an undetermined upstream check in the report', () => {
+  it('is listed beside the leak line, not counted as a leak', () => {
+    // Arrange: one attempt solved with an undetermined run of its own command, one leak
+    const meta = fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks: { a: { hash: 'h', set: 'dev', expect: 'solved', fixture: 'f', tags: { complexity: 'low', area: 'backend', kind: 'bugfix' }, budget: { minutes: 10 }, track: 'real' } } } });
+    const recs = [
+      fakeRecord({ task: 'a', n: 1, outcome: 'solved', upstreamUndetermined: ['transcripts/round-1.stream.jsonl: Bash (the checkout\'s own command npx eslint, from a folder the transcript does not settle (unknown)): npx eslint lib/'] }),
+      fakeRecord({ task: 'a', n: 2, outcome: 'leak' }),
+    ];
+    // Act
+    const fig = runFigures(meta, recs, { resamples: 20 });
+    // Assert
+    const f = fig.arms[0]!;
+    expect(f.leaks).toEqual({ count: 1, attempts: ['a#2'], undetermined: ['a#1'] });
+    const text = renderRun(painter('none'), fig);
+    expect(text).toContain('✗ LEAK in a#2');
+    expect(text).toContain('? upstream check undetermined in a#1');
+    expect(renderRunHtml(fig)).toContain('data-upstream="undetermined"');
   });
 });
