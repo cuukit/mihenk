@@ -61,8 +61,9 @@ function checkPayload(payload: unknown) {
 
 function checkResources(trial: Trial, task: SuiteTask) {
   const passed = trial.outcome === 'passed';
-  exactObject(trial.resources, ['stages'], [], 'resource measurements');
+  exactObject(trial.resources, ['stages'], ['gateway'], 'resource measurements');
   const stages = trial.resources.stages;
+  if (trial.resources.gateway !== undefined && trial.resources.gateway !== null) checkMeter(trial.resources.gateway);
   if (!Array.isArray(stages)) throw new Error('Invalid resource measurements');
   const perStage = new Map<number, Set<number>>();
   for (const resource of stages as StageResources[]) {
@@ -92,6 +93,16 @@ function checkResources(trial: Trial, task: SuiteTask) {
   if (passed && (ran.length !== task.stages.length || stages.length !== task.stages.length + trial.help + trial.clarifications)) {
     throw new Error('Resource measurements are inconsistent with the stages and questions of a passing trial');
   }
+}
+
+function checkMeter(meter: unknown) {
+  exactObject(meter, ['requests', 'refused', 'requestBytes', 'responseBytes', 'byStatus'], ['usage'], 'gateway measurement');
+  const { requests, refused, requestBytes, responseBytes, byStatus, usage } = meter;
+  if (![requests, refused, requestBytes, responseBytes].every(count)) throw new Error('Invalid gateway counts');
+  if (!byStatus || typeof byStatus !== 'object' || Array.isArray(byStatus) ||
+    Object.entries(byStatus).some(([code, n]) => !/^[1-5]\d\d$/.test(code) || !count(n))) throw new Error('Invalid gateway status counts');
+  if (usage !== undefined && (!usage || typeof usage !== 'object' || Array.isArray(usage) ||
+    Object.values(usage).some(v => v !== null && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)))) throw new Error('Invalid gateway usage');
 }
 
 function checkTrial(trial: Trial, task: SuiteTask, repeats: number) {
@@ -345,8 +356,17 @@ export function operationalMetrics(suite: Suite, run: Run) {
       meanCpuPercent: samples ? sampled.reduce((sum, s) => sum + s.meanCpuPercent! * s.samples, 0) / samples : null,
       oomKilled: stages.filter(s => s.oomKilled).length,
       pidsExhausted: stages.filter(s => s.pidsExhausted).length,
+      ...(trials.some(t => t.resources?.gateway !== undefined) ? { gateway: gatewayTotals(trials) } : {}),
     } : null,
   };
+}
+
+/** Gateway traffic across trials: null when any trial went unmeasured, never a partial sum shown as complete. */
+function gatewayTotals(trials: Trial[]) {
+  const meters = trials.map(t => t.resources?.gateway ?? null);
+  if (meters.some(m => m === null)) return null;
+  const sum = (key: 'requests' | 'refused' | 'requestBytes' | 'responseBytes') => meters.reduce((total, m) => total + m![key], 0);
+  return { requests: sum('requests'), refused: sum('refused'), requestBytes: sum('requestBytes'), responseBytes: sum('responseBytes') };
 }
 
 export type OperationalMetrics = ReturnType<typeof operationalMetrics>;

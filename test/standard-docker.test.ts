@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CONTAINER_LABEL, CONTAINER_PREFIX, DockerFailure, dockerExecute, dockerWorkDir, parseSample, prepareDockerIsolation, type DockerIsolation } from '../src/standard/docker.js';
+import { CONTAINER_LABEL, CONTAINER_PREFIX, DockerFailure, dockerExecute, dockerWorkDir, parseSample, prepareDockerIsolation, startGateway, type DockerIsolation } from '../src/standard/docker.js';
 import { evaluateTrial } from '../src/standard/engine.js';
 import type { Task } from '../src/standard/types.js';
 import { tempDir } from './helpers/env.js';
@@ -392,6 +392,24 @@ describe('a trial in Docker', () => {
     expect(result.resources!.stages).toHaveLength(2);
     expect(result.resources!.stages[0]).toMatchObject({ stage: 1, invocation: 1, oomKilled: false, pidsExhausted: false });
     for (const s of result.resources!.stages.filter(s => s.samples > 0)) expect(s).toMatchObject({ peakMemoryBytes: 10 * 1024 ** 2, meanCpuPercent: 50 });
+  }, 60_000);
+
+  it('without a gateway: no network is made, nothing names a gateway, and no gateway can be started or passed in', async () => {
+    const result = await trial();
+    expect('gateway' in isolation).toBe(false);
+    expect(Object.keys(result.resources!)).toEqual(['stages']);
+    for (const args of await creates()) {
+      expect(args).toContain('--network=none');
+      expect(args.join(' ')).not.toMatch(/GATEWAY|--network-alias/);
+    }
+    // The prepare-time sweep only lists networks; nothing creates one.
+    expect((await calls()).filter(args => args[0] === 'network').map(args => args[1])).toEqual(['ls']);
+    await expect(startGateway(isolation, 1000)).rejects.toThrow(/no gateway/);
+    const forged = { network: 'host', url: 'http://x', read: async () => null, close: async () => undefined };
+    await expect(dockerExecute(isolation, {
+      role: 'participant', command: ['/opt/participant/run'], workspace: await dockerWorkDir('w'), home: await dockerWorkDir('h'), timeoutMs: 1000, maxCapture: 1000, gateway: forged,
+    })).rejects.toThrow(/own gateway session/);
+    expect((await creates()).filter(args => !args.includes('--network=none'))).toEqual([]);
   }, 60_000);
 
   it('starts a cold home at a recovery boundary', async () => {
