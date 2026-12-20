@@ -47,8 +47,13 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
     return { participant, modelId, environmentId, payload, mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
   });
   const [a, b] = runs;
+  const mode = runtime.execution.mode;
   return {
-    standard: STANDARD, revision: REVISION, suite: set.suite.name, suiteHash: set.suiteHash,
+    standard: STANDARD, revision: REVISION, mode,
+    isolation: mode === 'docker'
+      ? 'Docker: participant, verdict and exercises in separate containers without network; offline participants only'
+      : 'Local: runs isolate nothing, trusted scripts only; not comparable with isolated (Docker) runs',
+    suite: set.suite.name, suiteHash: set.suiteHash,
     status: 'experimental', publishable: false, results,
     ...(a && b ? {
       harnessLift: { baseline: a.participant, participant: b.participant, ...lift(set.suite, a, b) },
@@ -166,8 +171,9 @@ const isolationOptions = {
   pids: { type: 'string' },
 } as const;
 
-/** One isolation per slot (one, or two for a pair), sharing one environment identity. */
-async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>, slots: 1 | 2): Promise<(DockerIsolation | undefined)[]> {
+/** One isolation per slot (one, or two for a pair), sharing one environment identity. Each probes its slot's command in its image. */
+async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>, commands: string[][]): Promise<(DockerIsolation | undefined)[]> {
+  const slots = commands.length;
   if (!v['docker-image']) {
     if (Object.keys(isolationOptions).some(key => v[key as keyof typeof isolationOptions] !== undefined)) {
       throw new Error('Docker settings require --docker-image');
@@ -190,7 +196,9 @@ async function prepare(v: Partial<Record<keyof typeof isolationOptions, string>>
   }
   const images = slots === 2 ? [v['baseline-image'] ?? v['docker-image'], v['docker-image']] : [v['docker-image']];
   const isolations: DockerIsolation[] = [];
-  for (const image of images) isolations.push(await prepareDockerIsolation(image, limits, v['judge-image']));
+  for (const [slot, image] of images.entries()) {
+    isolations.push(await prepareDockerIsolation(image!, limits, v['judge-image'], { participant: commands[slot] }));
+  }
   if (isolations.some(i => !isDeepStrictEqual(executionIdentity(i), executionIdentity(isolations[0])))) {
     throw new Error('The participant images need the same environment (platform, judge, limits, daemon, user)');
   }
@@ -217,7 +225,7 @@ export async function participantPayload(argv: string[], isolation?: DockerIsola
 async function unchangedRuntime(initial: RuntimeIdentity, payloads: ParticipantPayload[], commands: string[][], isolations: (DockerIsolation | undefined)[]) {
   const again: (DockerIsolation | undefined)[] = [];
   for (const isolation of isolations) {
-    again.push(isolation ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId) : undefined);
+    again.push(isolation ? await prepareDockerIsolation(isolation.imageId, { ...isolation.limits }, isolation.judgeImageId, { participant: commands[again.length] }) : undefined);
   }
   const final = await runtimeIdentity(again[0]);
   const changed = runtimeDifferences(initial, final);
@@ -268,7 +276,7 @@ export async function standardMain(args: string[], write: (s: string) => unknown
   try {
     if (action === 'check') {
       const { values } = parseArgs({ args: rest.slice(0, split), options: isolationOptions });
-      const [isolation] = await prepare(values, 1);
+      const [isolation] = await prepare(values, [argv]);
       const initial = await runtimeIdentity(isolation);
       for (const task of suite.tasks) await check(task, root, argv, ac.signal, isolation);
       await unchanged(set);
@@ -291,7 +299,7 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (participants[0] === participants[1]) throw new Error('Use distinct participant labels');
     const modelId = label(v.model, 'model');
     const environmentId = label(v.environment, 'environment');
-    const isolations = await prepare(v, pair ? 2 : 1);
+    const isolations = await prepare(v, commands);
     const payloads = await Promise.all(commands.map((command, slot) => participantPayload(command, isolations[slot])));
     const runs = participants.map((participant, slot) => ({
       version: STANDARD, revision: REVISION, suiteHash, participant, modelId, environmentId, payload: payloads[slot]!, trials: [] as Run['trials'],

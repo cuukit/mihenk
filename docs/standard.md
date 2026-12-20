@@ -67,9 +67,17 @@ node dist/cli.js standard score standard/example check.json
 ```
 
 `check` runs a no-op participant and the supplied reference once per task. It
-requires the first to fail and the second to pass without help. It checks the
-machinery with a cooperative reference only; it does not show that hostile
-submissions fail. That is what the engine's hostile-submission tests are for.
+requires the first to fail and the second to pass without help. In Docker mode
+the no-op runs `node` from the participant image, so that image must have
+`node` on its path for `check`. It checks the machinery with a cooperative
+reference only; it does not show that hostile submissions fail. That is what
+the engine's hostile-submission tests are for.
+
+Every report from `run`, `pair`, `score` and `lift` names its execution `mode`
+(`trusted-local` or `docker`) at the top, beside a line on what that mode
+isolates. A local-mode report says that local runs isolate nothing and are not
+comparable with isolated runs; `lift` refuses to compare runs of different
+modes.
 
 For a comparison, supply two executables. The executable configures the
 declared model. The runner invokes each command directly, without a shell.
@@ -182,7 +190,10 @@ and `HOME` starts empty. The stage-2 issue says that the work was lost.
 
 After every participant invocation and before every snapshot, the checkout
 must stay within 64 MiB, 20,000 entries and a depth of 32. Over the budget
-the trial is `failed`.
+the trial is `failed`. The budget is a check after the fact, not a live quota:
+in Docker the workspace and home are bind mounts on the host's disk, and
+during an invocation a participant can write more than the budget until the
+check runs.
 
 ## Grading: two processes
 
@@ -204,21 +215,59 @@ A grade never runs submitted code in the process that decides the verdict.
 - Per stage at most 200 exercises and 120 s of exercise time; over a limit
   the stage fails.
 
-A submission can therefore only influence the observations it returns, never
-the comparison. No grade output reaches the participant.
+Observations are validated before the grade sees them: at most 256 KiB, a
+nesting depth of at most 64 and plain JSON types only; anything else reaches
+the grade as `{status: 'error', message: 'invalid observation'}`. Grades
+compare observations without building diffs or messages whose size depends on
+them, and fail with a short fixed message.
+
+What the sandbox can and cannot do: submitted code runs in the same process as
+the exercise harness, so it can read the exercise's source and input, and it
+can replace what the harness reports. That does not help it. Expected values
+never enter the sandbox, not in the source, the input or the files, so a
+forged observation still has to be the right observation, which is what a
+correct implementation returns. A submission can only influence the
+observations it returns, never the comparison. No grade output reaches the
+participant.
 
 ## Outcomes: who controls what
 
 | Outcome | Produced by |
 | --- | --- |
 | `passed` | the trusted grade, for every stage's milestone |
-| `failed` | a grade that rejects; anything the participant or its submission does: a protocol violation, any exit code or output, a deleted or unremovable tree, a workspace over budget, an exercise crash, timeout or memory kill, too many turns |
+| `failed` | a grade that rejects, and everything that goes wrong after the participant's first invocation has started, except the three `infra` cases below |
 | `timeout` | the participant's own deadline |
-| `infra` | only the runner: a process or container it could not start, a Docker daemon failure, or a verdict process (trusted) that crashed, could not load the grade or ran out of its own time |
+| `infra` | the runner only, in the cases below |
 
-Once the participant has started, nothing it does can produce `infra`. A
-missing participant executable is found by a probe before the run. A memory
-or PID limit reached is recorded (`oomKilled`, `pidsExhausted`) and does not
+The boundary between `failed` and `infra` is drawn by time:
+
+- **`infra` before the first invocation.** Anything that goes wrong before the
+  participant's first invocation of a trial has started: preparing the trial,
+  the probes (a missing participant executable is found by a probe before the
+  run), the base snapshot, starting that first process or container.
+- **`infra` from the Docker client.** At any time, when the Docker client
+  itself reports a daemon or transport error.
+- **`infra` from the verdict process before it asks.** When the trusted
+  verdict process cannot be started or cannot load the grade, before it has
+  requested its first exercise.
+- **`failed` for everything else after the first invocation started**: any
+  error in the runner while it handles the workspace, home, injections,
+  rollback, snapshots, the budget, exercise copies, exercise results, the
+  reply to the verdict process or cleanup; a verdict process that crashes, is
+  killed or times out after it requested an exercise; any exit code or output
+  of the participant; a protocol violation; too many turns.
+
+The engine implements this as one guarded region with a single mapping, not
+case by case, and a trial evaluation never rejects except on abort. Before the
+runner writes or copies inside a tree the participant touched (an injection,
+the rollback, a snapshot, an exercise copy, cleanup), it resets modes without
+following links, so a read-only or unreadable tree left by the participant
+does not stop it.
+
+What remains: a participant might still provoke a Docker daemon or transport
+error, for example by exhausting the host's disk through the bind-mounted
+workspace or home before the budget check runs, and that is `infra`. A memory
+or PID limit reached is recorded (`oomKilled`, `pidsExhausted`), and does not
 by itself fail a participant that answered and passes the grade.
 
 ### Void attempts
@@ -230,6 +279,11 @@ reason. `score` and `lift` refuse a void run. A complete run has `status:
 "complete"`. An official result, if one is ever issued, must list its void
 attempts, so an evaluator cannot discard a run it does not like and try again
 unseen.
+
+The void status and the run files themselves are not authenticated: whoever
+holds a file can edit it or delete it, a void attempt included. Holding an
+evaluator to its void attempts needs a signed record from an independent
+runner. That is not built.
 
 ## Score
 
@@ -372,9 +426,11 @@ either side is `null`. None of these is a weight, a threshold or a tie-break.
 
 **Local mode** (the default) runs the participant, the verdict process and the
 exercise sandbox as host processes with a filtered environment. It gives **no
-isolation**: no filesystem, network or process boundary. A participant could
-read the task directory, reach the network or tamper with other files of the
-same user. It is for trusted scripts and trusted suites only. Use absolute
+isolation**: no filesystem, network or process boundary. A participant, or
+submitted code in an exercise, can read the task directory and the grade (the
+process list alone names the grade's path), reach the network or tamper with
+other files of the same user. It is for trusted scripts and trusted suites
+only, and its results are not comparable with isolated runs. Use absolute
 paths.
 
 **Docker mode** (`--docker-image IMAGE --judge-image IMAGE [--memory-mib N]
@@ -395,8 +451,14 @@ verdict never runs in an image the participant chose. As specified:
   128 PIDs);
 - no Docker socket, host home, git credentials or host environment inside;
 - the participant never sees the task directory;
-- containers are labelled, swept at start and exit, given an in-container
-  deadline, and removed, also on abort and timeout;
+- every container is labelled with the runner and a deadline and removed when
+  its workload ends. If the runner stops abnormally, three things limit what is
+  left: an exit hook removes this runner's containers when the Node process
+  exits (it cannot run after a hard kill); the next start sweeps containers of
+  runners that are gone and containers past their deadline; and, when the image
+  has a `timeout` executable, an in-container deadline kills the workload. An
+  image without `timeout` has no in-container deadline, and a container of a
+  hard-killed runner then runs until the next sweep;
 - no silent fallback to a host process: a container the runner cannot start
   is `infra`.
 

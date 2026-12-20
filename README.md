@@ -27,12 +27,19 @@ between complete runs of the same revision, suite, model and environment, and
 it never changes either score. Intervals are a nominal 95% bootstrap of
 independent task families, withheld with the reason when the families cannot
 support one. Operational metrics (time, timeouts, questions, resources) sit
-beside the score, never in it. An attempt that stops early is kept as a void
-attempt and never scored.
+beside the score, never in it. A runner failure is `infra` only before the
+participant's first invocation, on a Docker daemon or transport error, or
+when the verdict process cannot start or load its grade; anything else after
+the participant starts is a failure. An attempt that stops on `infra` is kept
+as a void attempt and never scored; run files are not signed, so keeping
+evaluators to their void attempts needs an independent runner, which is not
+built.
 
-Local mode isolates nothing and is for trusted scripts only. Docker mode runs
-the participant, the verdict and each exercise in containers with no network,
-so it is for offline participants only for now.
+Every report names its execution mode at the top. Local mode isolates nothing
+(submitted code can even find the grade through the process list), is for
+trusted scripts only, and is not comparable with isolated runs. Docker mode
+runs the participant, the verdict and each exercise in containers with no
+network, so it is for offline participants only for now.
 
 This is an experimental candidate: every result is `publishable: false`,
 there is no leaderboard, and the equal weights and three repeats are design

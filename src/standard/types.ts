@@ -34,7 +34,7 @@ export type StageResources = {
   meanCpuPercent: number | null;
   samples: number;
   oomKilled: boolean;
-  /** A sample reached the PID limit, and the runner stopped the container. Observed only while sampling. */
+  /** A sample reached the PID limit. Recorded only: the runner does not stop the container for it. Observed only while sampling. */
   pidsExhausted: boolean;
 };
 export type Trial = {

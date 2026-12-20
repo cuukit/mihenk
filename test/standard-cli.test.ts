@@ -132,7 +132,8 @@ describe('score and lift from raw records', () => {
     const t = await tempDir('standard-revision');
     try {
       const result = await cli('score', example, await craft(path.join(t.dir, 'ok.json')));
-      expect(result).toMatchObject({ revision: REVISION, status: 'experimental', publishable: false, results: [{ mihenkScore: { value: 100 } }] });
+      expect(result).toMatchObject({ revision: REVISION, mode: 'trusted-local', status: 'experimental', publishable: false, results: [{ mihenkScore: { value: 100 } }] });
+      expect(result.isolation).toMatch(/isolate nothing.*not comparable with isolated/);
       expect(result.results[0].operationalMetrics.resources).toBeNull();
       await expect(cli('score', example, await craft(path.join(t.dir, 'r1.json'), { run: { revision: undefined } })))
         .rejects.toThrow(/revision 1 \(it has no revision field\);.*only revision 2/);
@@ -265,9 +266,9 @@ describe('run output and Docker options', () => {
       vi.mocked(evaluateTrial).mockImplementation(async (task, repeat) => passing(task, repeat, true));
       const result = await cli('run', example, ...config(out),
         '--docker-image', 'img', '--judge-image', 'judge', '--memory-mib', '512', '--cpus', '1.5', '--pids', '64', '--', '/bin/p');
-      expect(vi.mocked(prepareDockerIsolation).mock.calls[0]).toEqual(['img', { memoryBytes: 512 * MiB, cpuLimit: 1.5, pidsLimit: 64 }, 'judge']);
+      expect(vi.mocked(prepareDockerIsolation).mock.calls[0]).toEqual(['img', { memoryBytes: 512 * MiB, cpuLimit: 1.5, pidsLimit: 64 }, 'judge', { participant: ['/bin/p'] }]);
       // The runtime is resolved again after the run, by the immutable ids.
-      expect(vi.mocked(prepareDockerIsolation).mock.calls[1]).toEqual([isolation().imageId, isolation().limits, isolation().judgeImageId]);
+      expect(vi.mocked(prepareDockerIsolation).mock.calls[1]).toEqual([isolation().imageId, isolation().limits, isolation().judgeImageId, { participant: ['/bin/p'] }]);
       expect(evaluateTrial).toHaveBeenCalledTimes(18);
       for (const call of vi.mocked(evaluateTrial).mock.calls) expect((call as unknown[])[5]).toEqual(isolation());
       const saved = JSON.parse(await readFile(out, 'utf8'));
@@ -277,7 +278,7 @@ describe('run output and Docker options', () => {
       expect(saved.status).toBe('complete');
       expect(saved.runs[0].status).toBe('complete');
       expect(saved.runs[0].payload).toEqual({ argv: ['/bin/p'], files: {}, imageId });
-      expect(result).toMatchObject({ revision: REVISION, status: 'experimental', publishable: false });
+      expect(result).toMatchObject({ revision: REVISION, mode: 'docker', isolation: expect.stringMatching(/offline participants only/), status: 'experimental', publishable: false });
       expect(result.results[0].operationalMetrics.resources).toMatchObject({ peakMemoryBytes: 100 });
       expect(await cli('score', example, out)).toEqual({ ...result });
     } finally {
@@ -336,7 +337,9 @@ describe('run output and Docker options', () => {
       vi.mocked(evaluateTrial).mockImplementation(async (task, repeat) => passing(task, repeat, true));
       const result = await cli('pair', example, '--baseline', 'ref', ...config(out),
         '--docker-image', 'img', '--baseline-image', 'base', '--judge-image', 'j', '--', '/bin/a', ':::', '/bin/b');
-      expect(vi.mocked(prepareDockerIsolation).mock.calls.slice(0, 2).map(c => c[0])).toEqual(['base', 'img']);
+      expect(vi.mocked(prepareDockerIsolation).mock.calls.slice(0, 2).map(c => [c[0], c[3]])).toEqual([['base', { participant: ['/bin/a'] }], ['img', { participant: ['/bin/b'] }]]);
+      // After the run each slot is resolved again with its own command.
+      expect(vi.mocked(prepareDockerIsolation).mock.calls.slice(2).map(c => [c[0], c[3]])).toEqual([[ids.base, { participant: ['/bin/a'] }], [ids.img, { participant: ['/bin/b'] }]]);
       for (const call of vi.mocked(evaluateTrial).mock.calls) {
         expect(((call as unknown[])[5] as DockerIsolation).imageId).toBe(call[3][0] === '/bin/a' ? ids.base : ids.img);
       }
@@ -366,5 +369,7 @@ describe('run output and Docker options', () => {
     const checked = await cli('check', example, '--docker-image', 'img', '--judge-image', 'j', '--', '/bin/p');
     expect(checked).toMatchObject({ checked: 6, revision: REVISION, status: 'experimental', publishable: false });
     expect(checked.runtime.execution).toMatchObject({ mode: 'docker', uid: 501, gid: 20 });
+    // Every prepare, before and after, probes the participant's own command in its image.
+    for (const call of vi.mocked(prepareDockerIsolation).mock.calls) expect(call[3]).toEqual({ participant: ['/bin/p'] });
   });
 });
