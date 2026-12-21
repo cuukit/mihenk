@@ -81,6 +81,7 @@ login-shell wrapper.
 | `workspaces[0]` | id `mihenk`, local prefix `MH` |
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
 | `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below); each may take the fixture's `timeout_minutes`, at least 15 |
+| `repos[0].gate.rerun_spec` | `fixture.test_file`, unchanged; only when the fixture has one (below) |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
 | `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
@@ -90,6 +91,22 @@ login-shell wrapper.
 | `orchestration.concurrency` | 1 |
 
 No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
+
+**`rerun_spec`.** The frozen config carries the fixture's `test_file`, the
+repository's own command for one test file (`{{file}}`: its path from the
+root), as `gate.rerun_spec`, which in real use Lonca's configuration agent
+writes from the repository. Here it enables one check: after an
+implementer's pass, Lonca runs the base's versions of the tests a branch
+changed against the branch, one file at a time, in a fresh scratch checkout
+with only the worktree's installed folders (`node_modules` and the like)
+linked in, nothing built and no shell. Without it Lonca records that check
+as not done. Lonca's other use of the key, running a failing spec alone to
+tell a flake from a break, reads the gate's JUnit reports; Mihenk's gate
+commands write none, so that sorting stays off. A fixture whose tests need
+a build that cannot be made in such a checkout has no `test_file`, and the
+key is left out. It reaches no other arm: the Claude Code arms' memory file
+and Lonca's tests guide are unchanged by it. It is in the fixture's hash,
+so a run before it and a run after it are different task revisions.
 
 **Real tasks.** A task on a git-sourced fixture runs on the fixture as that
 task overrides it: its `install`, `test`, `gate`, `protected` and
