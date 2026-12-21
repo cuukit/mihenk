@@ -423,6 +423,10 @@ fixed. It does not account for repeat-to-repeat variation beyond what the task
 values carry, training contamination, provider drift or how the tasks were
 chosen.
 
+How many families, tasks and repeats this interval needs to detect a given
+difference, and how often it calls one that is not there, is simulated by
+`standard power`: see [Power analysis](power.md).
+
 ## Operational metrics
 
 Each result carries `operationalMetrics` beside the score, never inside it:
