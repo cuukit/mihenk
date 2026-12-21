@@ -8,7 +8,7 @@ import { evaluateTrial } from './engine.js';
 import { loadGateway, type LoadedGateway } from './gateway.js';
 import { checkComplete, checkRevision, incompatibility, lift, operationalDelta, operationalMetrics, score } from './scoring.js';
 import {
-  generateKeys, loadSigningKey, loadTrustedKeys, recordDir, recordReason, recordStatus, reserveRecordDir, runnerSource, verifyRecord, writeRecord,
+  describeRecord, generateKeys, loadSigningKey, loadTrustedKeys, recordDir, recordReason, recordStatus, reserveRecordDir, runnerSource, verifyRecord, writeRecord,
   RECORD_MARKER, type RecordCheck, type SigningKey, type TrustedKey,
 } from './record.js';
 import { label, loadSuite, type LoadedSuite } from './suite.js';
@@ -27,10 +27,12 @@ const help = `mihenk standard (1.0 candidate, method revision ${REVISION}, exper
   keygen DIR                    an ed25519 key pair for --sign-key (private key 0600)
 Every run and pair writes a record beside its result file (FILE.record/):
   a manifest of hashes over everything the score depends on, signed with
-  --sign-key (an ed25519 private key in PEM, owner-only). verify exits 0 when
-  the record is signed by a trusted key and intact, 3 when it is intact but
-  unsigned or not checked against a trusted key (or the run has no record),
-  1 when it FAILED. A signature shows the record was not altered after
+  --sign-key (an ed25519 private key in PEM, owner-only). verify exits 0 only
+  when the record is intact and signed by a trusted key; 1 when it FAILED, 3
+  when it is intact but not verified, 4 when the file has no record (a run
+  stripped of its record looks the same). score exits 1 on a FAILED record;
+  with --public-key or --trusted-keys, 3 on any record not verified, and lift
+  and a pair refuse it. A signature shows the record was not altered after
   signing; it does not show the run was honest (docs/standard.md, Run records).
 Local mode (the default) runs commands as host processes. It isolates
   nothing: use it only for trusted commands and suites, with absolute paths.
@@ -292,14 +294,17 @@ async function trustedKeys(v: { 'public-key'?: string; 'trusted-keys'?: string }
   return undefined;
 }
 
-/** Exit codes of verify: verified, failed, and neither (intact but not verified, or no record). */
-const VERIFY_EXIT = { verified: 0, failed: 1, 'intact-unsigned': 3, 'no-record': 3 } as const;
+/** Exit codes of verify: only a verified record exits 0. */
+const VERIFY_EXIT = { verified: 0, failed: 1, 'intact-unsigned': 3, 'no-record': 4 } as const;
+
+/** A file with its record marker and folder removed looks exactly like a run from before records: "no record" carries no assurance. */
+const NO_RECORD = 'not verified: this file carries no record; a run stripped of its record looks the same';
 
 function verifyText(file: string, check: RecordCheck) {
-  const head = check.verdict === 'verified' ? 'verified' : check.verdict === 'failed' ? 'FAILED' : check.verdict === 'no-record' ? 'no record' : 'intact, unsigned';
+  const head = check.verdict === 'verified' ? 'verified' : check.verdict === 'failed' ? 'FAILED' : check.verdict === 'no-record' ? 'no record' : describeRecord(check);
   const lines = [`Record of ${file}: ${head}`];
   if (check.verdict === 'verified') lines.push(`  signed by trusted key id ${check.keyId}`);
-  if (check.verdict === 'no-record') lines.push(`  no record folder (${path.basename(recordDir(file))}); the run predates records or its record was not kept`);
+  if (check.verdict === 'no-record') lines.push(`  ${NO_RECORD} (no ${path.basename(recordDir(file))} folder)`);
   for (const problem of check.problems) lines.push('  - ' + problem);
   for (const note of check.notes) lines.push('  note: ' + note);
   return lines.join('\n') + '\n';
@@ -338,10 +343,17 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (action === 'lift' && data.some(d => d.runs.length !== 1)) throw new Error('Use two single runs for lift');
     const runs = data.flatMap(d => d.runs);
     const records = data.flatMap((d, i) => d.runs.map(() => checks[i]!));
-    // A paired figure stands on both records: one that failed its check is not compared with anything.
-    if (runs.length === 2) {
-      const failed = files.flatMap((file, i) => checks[i]!.verdict === 'failed' ? [`${file}: ${checks[i]!.problems.join('; ')}`] : []);
-      if (failed.length) throw new Error('Refusing paired figures: the record check FAILED for ' + failed.join(' | '));
+    // Keys given are a demand for verification: then anything short of verified does not count as checked.
+    const demanded = trusted !== undefined;
+    const short = files.flatMap((file, i) => {
+      const check = checks[i]!;
+      if (check.verdict === 'failed') return [`${file}: ${describeRecord(check)}`];
+      if (demanded && check.verdict !== 'verified') return [`${file}: ${check.verdict === 'no-record' ? NO_RECORD : describeRecord(check)}`];
+      return [];
+    });
+    // A paired figure stands on both records: one that failed, or was not verified when verification was asked for, is compared with nothing.
+    if (runs.length === 2 && short.length) {
+      throw new Error((demanded ? 'Refusing paired figures: not every record verified against the keys given. ' : 'Refusing paired figures: the record check FAILED. ') + short.join(' | '));
     }
     const runtime = data[0]!.runtime;
     if (runtime.engine !== (await runtimeIdentity()).engine) throw new Error('Use the original engine build to score this run');
@@ -349,8 +361,10 @@ export async function standardMain(args: string[], write: (s: string) => unknown
       const reasons = [...incompatibility(runs[0]!, runs[1]!), ...runtimeDifferences(runtime, data[1]!.runtime)];
       if (reasons.length) throw new Error('Runtime mismatch, no Harness Lift: ' + reasons.join('; '));
     }
-    print({ ...report(set, runs, runtime, records), runtime });
-    return 0;
+    // A single run is still scored, but a failed or (with keys) unverified record cannot exit as success.
+    const alert = short.length ? { recordAlert: (checks[0]!.verdict === 'failed' ? 'RECORD FAILED: ' : 'RECORD NOT VERIFIED: ') + short.join(' | ') } : {};
+    print({ ...alert, ...report(set, runs, runtime, records), runtime });
+    return !short.length ? 0 : checks[0]!.verdict === 'failed' ? 1 : 3;
   }
   const split = rest.indexOf('--');
   if (split < 0 || !rest[split + 1]) throw new Error(help);

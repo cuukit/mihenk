@@ -224,7 +224,8 @@ describe('abuse cases: each fails verification with its reason', () => {
     await failed(file, /the signature is by key id [a-f0-9]{64}; the manifest declares key id [a-f0-9]{64}/, /signed by an untrusted key/);
     // The signature bytes of B under A's public key: invalid.
     await writeCanonical(file + '.record/signature.json', { ...sig, signature: forged.signature });
-    await failed(file, /the signature is invalid for its public key/);
+    await failed(file, /the signature is invalid for the trusted key its key id names/);
+    expect((await verifyRecord(file)).problems.join()).toMatch(/the signature is invalid for its public key/);
     // A whole record re-signed by B, signer included: consistent, but B is not trusted.
     const resigned = await copy(signedA);
     const m = { ...await manifestOf(resigned), signer: { algorithm: 'ed25519' as const, keyId: forged.keyId } };
@@ -233,6 +234,18 @@ describe('abuse cases: each fails verification with its reason', () => {
     await writeCanonical(resigned + '.record/signature.json', { ...forged, manifestSha256: h, signature: sign(null, Buffer.from('mihenk-standard-record-v1\n' + h), b).toString('base64') });
     await failed(resigned, /signed by an untrusted key \(key id [a-f0-9]{64}\)/);
     expect((await verifyRecord(resigned)).verdict).toBe('intact-unsigned');
+  });
+
+  it('a signature.json whose public key was swapped but whose key id still names the trusted key', async () => {
+    const file = await copy(signedA);
+    const { createPrivateKey, createPublicKey } = await import('node:crypto');
+    const b = createPrivateKey(await readFile(keyB, 'utf8'));
+    const sig = await signatureOf(file);
+    await writeCanonical(file + '.record/signature.json', {
+      ...sig, publicKey: createPublicKey(b).export({ type: 'spki', format: 'pem' }).toString(),
+      signature: sign(null, Buffer.from('mihenk-standard-record-v1\n' + sig.manifestSha256), b).toString('base64'),
+    });
+    await failed(file, /the key id does not match its public key/, /the signature is invalid for the trusted key its key id names/);
   });
 
   it('a trusted-keys file without the signer', async () => {
@@ -303,12 +316,15 @@ describe('abuse cases: each fails verification with its reason', () => {
 });
 
 describe('commands that print or compute from a run', () => {
-  it('verify prints a verdict and exits 0 verified, 3 intact or no record, 1 failed', async () => {
+  it('verify prints a verdict and exits 0 only when verified: 1 failed, 3 intact, 4 no record', async () => {
     let r = await standard('verify', signedA, '--public-key', pubA);
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/: verified\n  signed by trusted key id [a-f0-9]{64}\n$/);
     r = await standard('verify', unsigned, '--public-key', pubA);
-    expect(r).toMatchObject({ code: 3, out: expect.stringMatching(/: intact, unsigned\n  note: unsigned record\n$/) });
+    expect(r).toMatchObject({ code: 3, out: expect.stringMatching(/: intact, no signature\n  note: unsigned record\n$/) });
+    // A signature by a key nobody trusts is never headed as unsigned, nor as verified.
+    r = await standard('verify', signedA);
+    expect(r).toMatchObject({ code: 3, out: expect.stringMatching(/: intact, signed by key [a-f0-9]{64} that was not checked against a trusted key\n/) });
     const bad = await copy(signedA);
     await editRun(bad, d => d.runs[0].trials.splice(0, 1));
     r = await standard('verify', bad, '--trusted-keys', pubA);
@@ -326,7 +342,7 @@ describe('commands that print or compute from a run', () => {
     expect(scored.unpublishable).toEqual(['experimental candidate']);
     expect(scored.publishable).toBe(false);
     const open = JSON.parse((await standard('score', example, unsigned)).out);
-    expect(open.results[0].record).toMatchObject({ status: 'intact-unsigned', summary: 'intact, unsigned' });
+    expect(open.results[0].record).toMatchObject({ status: 'intact-unsigned', summary: 'intact, no signature' });
     expect(open.unpublishable).toEqual(['experimental candidate', 'unsigned record']);
 
     const old = path.join(t.dir, 'old.json');
@@ -335,17 +351,50 @@ describe('commands that print or compute from a run', () => {
     expect(legacy.results[0].record).toMatchObject({ status: 'no-record', summary: 'no record' });
     expect(legacy.unpublishable).toEqual(['experimental candidate', 'no record']);
     expect(legacy.results[0].mihenkScore).toEqual(open.results[0].mihenkScore);
-    expect((await standard('verify', old)).code).toBe(3);
+    expect((await standard('verify', old)).code).toBe(4);
 
     const bad = await copy(signedB);
     await editRun(bad, d => { d.runs[0].trials[0].elapsedMs += 1; });
-    const single = JSON.parse((await standard('score', example, bad)).out);
+    const failedScore = await standard('score', example, bad);
+    expect(failedScore.code).toBe(1);
+    const single = JSON.parse(failedScore.out);
+    expect(single.recordAlert).toMatch(/^RECORD FAILED: .*b.json: FAILED: the run file differs/);
     expect(single.results[0].record).toMatchObject({ status: 'failed', summary: expect.stringMatching(/^FAILED: the run file differs/) });
     expect(single.unpublishable).toContain('record failed verification');
-    await expect(standard('lift', example, signedA, bad)).rejects.toThrow(/Refusing paired figures: the record check FAILED for .*b.json: the run file differs/);
+    await expect(standard('lift', example, signedA, bad)).rejects.toThrow(/Refusing paired figures: the record check FAILED\. .*b.json: FAILED: the run file differs/);
     await expect(standard('lift', example, bad, old)).rejects.toThrow(/Refusing paired figures/);
     const lifted = JSON.parse((await standard('lift', example, signedA, old)).out);
     expect(lifted.results.map((x: { record: { status: string } }) => x.record.status)).toEqual(['intact-unsigned', 'no-record']);
+  });
+
+  it('strip attack: a signed run edited, its marker removed and its folder deleted is never accepted once keys are given', async () => {
+    const file = await copy(signedA);
+    const honest = JSON.parse((await standard('score', example, file)).out).results[0].mihenkScore;
+    await editRun(file, d => { d.runs[0].trials[0].outcome = 'failed'; delete d.record; });
+    await rm(file + '.record', { recursive: true });
+    const other = await copy(signedB);
+    await editRun(other, d => { delete d.record; });
+    await rm(other + '.record', { recursive: true });
+
+    // Without keys it is indistinguishable from an old run, by design: "no record" carries no assurance.
+    let r = await standard('verify', file);
+    expect(r.code).toBe(4);
+    expect(r.out).toMatch(/: no record\n  not verified: this file carries no record; a run stripped of its record looks the same/);
+    r = await standard('score', example, file);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out).results[0].mihenkScore).not.toEqual(honest);
+
+    // With keys: verify never exits 0, a single score exits non-zero with the alert, paired figures are refused.
+    r = await standard('verify', file, '--public-key', pubA);
+    expect(r.code).toBe(4);
+    r = await standard('score', example, file, '--public-key', pubA);
+    expect(r.code).toBe(3);
+    expect(JSON.parse(r.out).recordAlert).toMatch(/^RECORD NOT VERIFIED: .*a.json: not verified: this file carries no record/);
+    await expect(standard('lift', example, file, other, '--public-key', pubA))
+      .rejects.toThrow(/Refusing paired figures: not every record verified against the keys given\. .*a.json: not verified: this file carries no record.* \| .*b.json: not verified/);
+    await expect(standard('lift', example, signedA, unsigned, '--trusted-keys', pubA))
+      .rejects.toThrow(/not every record verified.*u.json: intact, no signature/);
+    expect((await standard('lift', example, signedA, signedB, '--public-key', pubA)).code).toBe(0);
   });
 
   it('refuses a pair file whose record failed, and a link given as a run file', async () => {
@@ -382,6 +431,9 @@ describe('keys and signing options', () => {
     await chmod(open, 0o644);
     vi.mocked(evaluateTrial).mockClear();
     await expect(run(path.join(t.dir, 'r1.json'), '--sign-key', open)).rejects.toThrow(/readable or writable by others \(mode 644\)/);
+    const linked = path.join(t.dir, 'linked.pem');
+    await symlink(keyA, linked);
+    await expect(run(path.join(t.dir, 'r0.json'), '--sign-key', linked)).rejects.toThrow(/is a symbolic link; links are not followed/);
     const rsa = path.join(t.dir, 'rsa.pem');
     await writeFile(rsa, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
     await expect(run(path.join(t.dir, 'r2.json'), '--sign-key', rsa)).rejects.toThrow(/not an ed25519 key/);

@@ -351,8 +351,12 @@ Not hashed: the suite tree itself (bound by its fingerprint, which `score`
 checks against the suite on disk), the participant's workspace, its output
 and anything outside the run file and the record folder.
 
-The run file carries a `record` marker, so a run whose record folder was
-deleted fails verification instead of passing for an old run.
+The run file carries a `record` marker. It catches a deleted record folder:
+a marked file without its folder fails. It does not catch more: a run file
+with the marker removed and its folder deleted is indistinguishable from a
+run written before records, edits included. So `no record` carries no
+assurance at all, and only `verified`, against a key the reader trusts,
+means anything.
 
 **Canonical JSON.** Object keys sorted by UTF-16 code units, no whitespace,
 strings and numbers in ECMAScript's JSON form, UTF-8: the rules of RFC 8785
@@ -365,8 +369,10 @@ whitespace included, fails.
 **Signing.** `standard keygen DIR` writes an ed25519 pair,
 `DIR/signing-key.pem` (mode 0600) and `DIR/signing-key.pub.pem`, and refuses
 to overwrite either. `--sign-key KEY` reads the private key from that file
-(never from an argument value), refuses one that others can read or write,
-or that is not ed25519, before anything runs, and never prints, logs or
+(never from an argument value) through one handle that does not follow a
+link, refuses one that is a link, not a regular file, not owned by the user
+running the benchmark, readable or writable by others, or not ed25519,
+before anything runs, and never prints, logs or
 records it. The signature covers the manifest hash under a fixed label
 (`mihenk-standard-record-v1`). `signature.json` holds the algorithm, the
 public key, the key id (the sha256 of the public key's DER encoding), the
@@ -377,16 +383,18 @@ recomputes every hash, the chain and the manifest hash, checks the signature,
 and names what differs: the file, the trial (missing, unlisted, edited or
 reordered), the field, a signature that is invalid, by another key or by an
 untrusted key, a declared signer without a signature. `KEYS` is a file of
-PEM public keys; a private key there is refused. Three verdicts:
+PEM public keys; a private key there is refused. With keys given, the
+signature is checked with the trusted key its key id names, never with the
+public key `signature.json` carries. Only `verified` exits 0:
 
 | Verdict | Meaning | Exit |
 | --- | --- | --- |
 | verified | everything matches, and the signature is valid and by a trusted key | 0 |
-| intact, unsigned | everything matches, but there is no signature, or no trusted key was given | 3 |
 | FAILED | anything does not match, or the signer is not among the trusted keys given | 1 |
+| intact, not verified | everything matches, but there is no signature (`intact, no signature`), or no trusted key was given (`intact, signed by key … that was not checked against a trusted key`) | 3 |
+| no record | no record folder and no marker: a run from before records, or one stripped of its record | 4 |
 
-A run without a record folder and without the marker predates records: it is
-reported as `no record` (exit 3). Run files and record files are read without
+Run files and record files are read without
 following links; a link, FIFO or other non-regular file where one is expected
 fails. Any file in the record folder other than the two above fails too: the
 runner writes nothing else there, and a warning would let a planted file (a
@@ -398,9 +406,18 @@ key options) and score exactly the bytes they checked. Each result carries
 `record: { status, summary, keyId }`, with the problems when it failed, and
 `unpublishable` lists why the report is `publishable: false`: always
 `experimental candidate`, and `unsigned record`, `record signer not checked
-against a trusted key`, `no record` or `record failed verification`. A single
-run whose record failed is still scored, labelled FAILED. Paired figures are
-refused when either record failed: `lift`, and `score` of a pair file. `run`
+against a trusted key`, `no record` or `record failed verification`.
+
+- A single run whose record failed is still scored and labelled FAILED, with
+  a top-level `recordAlert`, and `score` exits 1, as `run` does.
+- With `--public-key` or `--trusted-keys` the caller demands verification:
+  a single run whose record is anything but verified is scored with a
+  `recordAlert` and `score` exits 3.
+- Paired figures (`lift`, and `score` of a pair file) are refused when either
+  record failed, and, with keys given, when either is not verified; the
+  refusal names the status of each such run.
+
+Without keys, an unsigned or unrecorded run scores and compares as before. `run`
 and `pair` print the status of the record they just wrote; the report saved
 inside the run file predates its record and names none.
 
@@ -421,6 +438,10 @@ not changed since someone holding that key signed them. It does not show:
 
 Without trusted keys, an intact record only shows the files agree with each
 other: whoever edits a run file can write a new consistent record for it.
+The record is also only as trustworthy as the output directory during the
+run: the runner writes the record under a folder path it does not hold open,
+so whoever can change that directory while the run is going can change what
+gets recorded.
 Independent runners and access control over runs, keys and tasks are future
 work.
 

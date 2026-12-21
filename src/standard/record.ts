@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from 'node:crypto';
-import { lstat, mkdir, open, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -90,15 +90,27 @@ export type TrustedKey = { keyId: string; key: KeyObject };
 
 /** Read the signing key from its file. Its content never appears in an error, a report or a record. */
 export async function loadSigningKey(file: string): Promise<SigningKey> {
-  const info = await stat(file).catch(() => { throw new Error('Cannot read the signing key file ' + file); });
-  if (!info.isFile()) throw new Error('The signing key ' + file + ' is not a regular file');
-  if (info.mode & 0o077) {
-    throw new Error(`The signing key ${file} is readable or writable by others (mode ${(info.mode & 0o777).toString(8)}); restrict it to its owner (chmod 600)`);
+  // One open handle, not followed through a link: what is checked is what is read.
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
+    throw new Error(e.code === 'ELOOP' || e.code === 'EMLINK'
+      ? 'The signing key ' + file + ' is a symbolic link; links are not followed'
+      : 'Cannot read the signing key file ' + file);
+  });
+  let pem: Buffer;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('The signing key ' + file + ' is not a regular file');
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('The signing key ' + file + ' is not owned by the user running the benchmark');
+    if (info.mode & 0o077) {
+      throw new Error(`The signing key ${file} is readable or writable by others (mode ${(info.mode & 0o777).toString(8)}); restrict it to its owner (chmod 600)`);
+    }
+    pem = await handle.readFile();
+  } finally {
+    await handle.close();
   }
   let privateKey: KeyObject;
   try {
-    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
-    try { privateKey = createPrivateKey({ key: await handle.readFile(), format: 'pem' }); } finally { await handle.close(); }
+    privateKey = createPrivateKey({ key: pem, format: 'pem' });
   } catch {
     throw new Error('The signing key ' + file + ' is not a private key in PEM form');
   }
@@ -500,14 +512,16 @@ export async function verifyRecord(runFile: string, trusted?: TrustedKey[]): Pro
   if (sig.manifestSha256 !== manifestSha256) {
     problems.push(`the signature covers another manifest (sha256 ${sig.manifestSha256}; this manifest is ${manifestSha256})`);
   }
-  if (!verify(null, signedMessage(sig.manifestSha256), publicKey, Buffer.from(sig.signature, 'base64'))) {
-    problems.push('the signature is invalid for its public key');
+  // With trusted keys the signature is checked with the caller's own key, never with the one the record carries.
+  const trustedKey = trusted?.find(k => k.keyId === sig.keyId)?.key;
+  if (!verify(null, signedMessage(sig.manifestSha256), trustedKey ?? publicKey, Buffer.from(sig.signature, 'base64'))) {
+    problems.push(trustedKey ? 'the signature is invalid for the trusted key its key id names' : 'the signature is invalid for its public key');
   }
   if (!trusted) {
     notes.push(`signed by key id ${sig.keyId}, not checked against a trusted key`);
     return result(run.bytes, sig.keyId);
   }
-  if (!trusted.some(k => k.keyId === sig.keyId)) problems.push(`signed by an untrusted key (key id ${sig.keyId})`);
+  if (!trustedKey) problems.push(`signed by an untrusted key (key id ${sig.keyId})`);
   return result(run.bytes, sig.keyId, 'verified');
 }
 
@@ -516,7 +530,7 @@ export function describeRecord(check: RecordCheck): string {
   if (check.verdict === 'verified') return `verified (signed by trusted key id ${check.keyId})`;
   if (check.verdict === 'no-record') return 'no record';
   if (check.verdict === 'failed') return 'FAILED: ' + check.problems.join('; ');
-  return check.keyId ? `intact, signature not checked against a trusted key (key id ${check.keyId})` : 'intact, unsigned';
+  return check.keyId ? `intact, signed by key ${check.keyId} that was not checked against a trusted key` : 'intact, no signature';
 }
 
 /** The record status a report carries for a run. */
