@@ -1,8 +1,7 @@
-import { mean, percentileInterval, rng } from '../figures/stats.js';
+import { mean } from '../figures/stats.js';
+import { studentQuantile } from './student.js';
 import { GATEWAY_UNMEASURED, REVISION, STAGE_TURNS, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from './types.js';
 
-export const RESAMPLES = 10_000;
-export const SEED = 20261210;
 /** A floor below which no interval is shown. It is not the result of a power analysis. */
 export const MIN_FAMILIES_PER_STRATUM = 5;
 
@@ -165,7 +164,7 @@ function population(suite: Suite, run: Run): Observation[][] {
     slot.set(trial.repeat, trial);
   }
   return TRACKS.map((track) => {
-    // Canonical ordering makes sums and bootstrap draws independent of record and suite order.
+    // Canonical ordering makes sums and intervals independent of record and suite order.
     const ids = suite.tasks.filter((task) => task.track === track).map((task) => task.id).sort();
     if (!ids.length) throw new Error('Missing track ' + track);
     return ids.map((id) => {
@@ -184,19 +183,83 @@ function population(suite: Suite, run: Run): Observation[][] {
 
 type Family = { sums: number[][]; counts: number[] };
 
-/** Resample whole task families with replacement, within strata of families
- * that cover the same set of tracks, so every draw keeps every track and the
- * dependence between tracks. `sides` holds one run (a score) or two (a lift)
- * over the same tasks; a draw takes the same families for every side, so a
- * lift is a paired resample, and `statistic` turns the sides' scores in a
- * draw into the reported value. */
-function uncertainty(sides: Observation[][][], statistic: (scores: number[]) => number) {
-  const method = `nominal 95% percentile bootstrap of independent task families, stratified by the set of tracks each family covers (${RESAMPLES} draws, seed ${SEED}); it under-covers when families are few`;
-  const base = { method, minFamiliesPerStratum: MIN_FAMILIES_PER_STRATUM };
+/** Names the decision interval in every score and lift, so figures made under the earlier percentile bootstrap are never taken for these. */
+export const INTERVAL_METHOD = 'family-t' as const;
+export const INTERVAL_LEVEL = 0.95;
+
+/**
+ * A stratified sum over independent families: the estimate is the sum of the
+ * families' contributions, its variance Σₕ vₕ with vₕ = nₕ·sₕ² (sₕ² the
+ * sample variance of the contributions in stratum h, divisor nₕ − 1). The
+ * degrees of freedom are Satterthwaite's, (Σ vₕ)² / Σ vₕ²/(nₕ − 1): with
+ * strata of unequal variance the plain families − strata overstates them, and
+ * a stratum of five noisy families then dominates an interval that claims
+ * far more freedom than it has. `dfTerms` is Σ vₕ²/(nₕ − 1), for combining
+ * two such sums. A stratum of one family has no variance estimate at all, so
+ * it is refused rather than counted as zero.
+ */
+export function familyStratifiedSum(strata: ArrayLike<number>[]) {
+  let estimate = 0;
+  let variance = 0;
+  let dfTerms = 0;
+  for (const z of strata) {
+    const n = z.length;
+    if (n < 2) throw new Error('A stratum of fewer than two families has no variance estimate');
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += z[i]!;
+    const m = sum / n;
+    let squares = 0;
+    for (let i = 0; i < n; i++) squares += (z[i]! - m) ** 2;
+    const v = n * squares / (n - 1);
+    estimate += sum;
+    variance += v;
+    dfTerms += v * v / (n - 1);
+  }
+  return { estimate, variance, dfTerms, df: dfTerms > 0 ? variance * variance / dfTerms : null };
+}
+
+/**
+ * The decision interval of a score and of Harness Lift: a Student t interval
+ * over the families' contributions, stratified as above, with Satterthwaite
+ * degrees of freedom. It replaces the percentile bootstrap of whole families,
+ * which, like any percentile cluster bootstrap, is too narrow with few
+ * families: by its own (F − 1)/F variance and a normal quantile where a t
+ * quantile belongs, it calls a difference between identical participants
+ * about 15% of the time with five families and 10% with ten, against a
+ * nominal 5% (docs/standard.md, Uncertainty). Kept in one function so the
+ * power analysis simulates exactly this rule. When every family of every
+ * stratum contributes the same value there is no spread to estimate and no
+ * interval. The df is never below the smallest nₕ − 1 that carries variance
+ * (at least 4 under the five-family floor); the clamp at 1 only guards the
+ * arithmetic.
+ */
+export function familyTInterval(strata: ArrayLike<number>[], alpha = 1 - INTERVAL_LEVEL) {
+  if (!strata.length || strata.some(z => z.length < MIN_FAMILIES_PER_STRATUM)) {
+    return { estimate: null, se: null, df: null, interval: null, withheld: `No interval: every stratum needs at least ${MIN_FAMILIES_PER_STRATUM} independent families` };
+  }
+  const { estimate, variance, df } = familyStratifiedSum(strata);
+  const se = Math.sqrt(variance);
+  if (se < 1e-10 || df === null) return { estimate, se, df: null, interval: null, withheld: 'No interval: within every stratum the families give the same value' };
+  const half = studentQuantile(1 - alpha / 2, Math.max(1, df)) * se;
+  return { estimate, se, df, interval: { lo: estimate - half, hi: estimate + half }, withheld: null };
+}
+
+/** The interval of a figure over the families. `sides` holds one run (a
+ * score) or two (a lift) over the same tasks; `weights` turns the sides'
+ * scores into the figure (a score: [1]; a lift: [−1, 1]), which is linear in
+ * each family's task values once the tasks per track are fixed, so a family's
+ * contribution is 100/6 · Σ over tracks and sides of weight · its sum / the
+ * track's task count. Families are stratified by the set of tracks they
+ * cover; a lift's contributions are paired differences. */
+function uncertainty(sides: Observation[][][], weights: number[]) {
+  const level = round(100 * INTERVAL_LEVEL);
+  const base = { intervalMethod: INTERVAL_METHOD, minFamiliesPerStratum: MIN_FAMILIES_PER_STRATUM };
+  const describe = (df: number | null) => `${level}% Student t interval over independent task families, stratified by the set of tracks each family covers, ` +
+    `with Satterthwaite degrees of freedom over the strata${df === null ? '' : ` (${Number(df.toFixed(2))})`}`;
   const groups = sides[0]!;
   const missing = groups.flat().filter(x => x.family === undefined).length;
   if (missing) {
-    return { ...base, strata: null, interval: null, withheld: `No interval: ${missing} task(s) declare no family, so their independence is unknown` };
+    return { ...base, method: describe(null), df: null, se: null, strata: null, interval: null, withheld: `No interval: ${missing} task(s) declare no family, so their independence is unknown` };
   }
   const families = new Map<string, Family>();
   for (const [track, xs] of groups.entries()) {
@@ -219,30 +282,21 @@ function uncertainty(sides: Observation[][][], statistic: (scores: number[]) => 
   const small = strata.filter(s => s.families < MIN_FAMILIES_PER_STRATUM);
   if (small.length) {
     const named = small.map(s => `[${s.tracks.join(', ')}] has ${s.families}`).join('; ');
-    return { ...base, strata, interval: null, withheld: `No interval: every stratum needs at least ${MIN_FAMILIES_PER_STRATUM} independent families; ${named}` };
+    return { ...base, method: describe(null), df: null, se: null, strata, interval: null, withheld: `No interval: every stratum needs at least ${MIN_FAMILIES_PER_STRATUM} independent families; ${named}` };
   }
-  const ordered = keys.map(key => byKey.get(key)!);
-  const random = rng(SEED);
-  const samples = Array.from({ length: RESAMPLES }, () => {
-    const sums = sides.map(() => TRACKS.map(() => 0));
-    const counts = TRACKS.map(() => 0);
-    for (const stratum of ordered) {
-      for (let i = 0; i < stratum.length; i++) {
-        const family = stratum[Math.floor(random() * stratum.length)]!;
-        for (let track = 0; track < TRACKS.length; track++) {
-          for (let side = 0; side < sides.length; side++) sums[side]![track]! += family.sums[side]![track]!;
-          counts[track]! += family.counts[track]!;
-        }
-      }
+  const tasksPerTrack = TRACKS.map((_, t) => groups[t]!.length);
+  const contribution = (f: Family) => {
+    let z = 0;
+    for (let t = 0; t < TRACKS.length; t++) {
+      for (let side = 0; side < sides.length; side++) z += weights[side]! * f.sums[side]![t]! / tasksPerTrack[t]!;
     }
-    return statistic(sums.map(side => 100 * mean(side.map((sum, i) => sum / counts[i]!))));
-  });
-  const interval = percentileInterval(samples);
-  if (interval.hi - interval.lo < 1e-10) {
-    return { ...base, strata, interval: null, withheld: 'No interval: every bootstrap draw gives the same value, as the families do not differ' };
-  }
-  return { ...base, strata, interval, withheld: null };
+    return 100 * z / TRACKS.length;
+  };
+  const result = familyTInterval(keys.map(key => byKey.get(key)!.map(contribution)));
+  return { ...base, method: describe(result.df), df: result.df, se: result.se, strata, interval: result.interval, withheld: result.withheld };
 }
+
+const round = (x: number) => Number(x.toFixed(4));
 
 function summary(suite: Suite) {
   const tasks = suite.tasks.length;
@@ -261,7 +315,7 @@ export function score(suite: Suite, run: Run) {
   const groups = population(suite, run);
   return {
     ...summary(suite),
-    ...uncertainty([groups], ([value]) => value!),
+    ...uncertainty([groups], [1]),
     value: overall(groups),
     tracks: groups.map((xs, i) => ({
       track: TRACKS[i]!, tasks: xs.length, trials: xs.length * suite.repeats, value: 100 * trackMean(xs),
@@ -291,7 +345,7 @@ function contrast(suite: Suite, x: Observation[][], y: Observation[][]) {
     xScore, yScore, difference: yScore - xScore,
     wins: deltas.filter(d => d > 0).length, losses: deltas.filter(d => d < 0).length, ties: deltas.filter(d => d === 0).length,
     tracks: y.map((ys, i) => ({ track: TRACKS[i]!, tasks: ys.length, trials: ys.length * suite.repeats, difference: 100 * trackMean(ys) - 100 * trackMean(x[i]!) })),
-    ...uncertainty([x, y], ([xs, ys]) => ys! - xs!),
+    ...uncertainty([x, y], [-1, 1]),
   };
 }
 
@@ -322,7 +376,7 @@ export function lift(suite: Suite, a: Run, b: Run) {
   const sign = flip ? -1 : 1;
   return {
     ...summary(suite),
-    method: c.method, minFamiliesPerStratum: c.minFamiliesPerStratum, strata: c.strata, withheld: c.withheld,
+    method: c.method, intervalMethod: c.intervalMethod, df: c.df, se: c.se, minFamiliesPerStratum: c.minFamiliesPerStratum, strata: c.strata, withheld: c.withheld,
     interval: c.interval && (flip ? { lo: plain(-c.interval.hi), hi: plain(-c.interval.lo) } : { lo: plain(c.interval.lo), hi: plain(c.interval.hi) }),
     referenceScore: flip ? c.yScore : c.xScore,
     participantScore: flip ? c.xScore : c.yScore,

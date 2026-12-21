@@ -25,6 +25,7 @@ const help = `mihenk standard (1.0 candidate, method revision ${REVISION}, exper
   verify FILE [--public-key PUB | --trusted-keys KEYS]
                                 check a run file against its record FILE.record/
   keygen DIR                    an ed25519 key pair for --sign-key (private key 0600)
+  power ...                     (designs that detect a difference: power --help)
 Every run and pair writes a record beside its result file (FILE.record/):
   a manifest of hashes over everything the score depends on, signed with
   --sign-key (an ed25519 private key in PEM, owner-only). verify exits 0 only
@@ -313,6 +314,7 @@ function verifyText(file: string, check: RecordCheck) {
 export async function standardMain(args: string[], write: (s: string) => unknown): Promise<number> {
   const [action, dir, ...rest] = args;
   if (!action || action === '--help') { write(help); return 0; }
+  if (action === 'power') return (await import('./power/command.js')).powerMain(args.slice(1), write);
   if (!dir) throw new Error(help);
   if (action === 'keygen') {
     if (rest.length) throw new Error(help);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lift, MIN_FAMILIES_PER_STRATUM, operationalDelta, operationalMetrics, score } from '../src/standard/scoring.js';
+import { familyStratifiedSum, familyTInterval, lift, MIN_FAMILIES_PER_STRATUM, operationalDelta, operationalMetrics, score } from '../src/standard/scoring.js';
 import { rng } from '../src/figures/stats.js';
 import { REVISION, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from '../src/standard/types.js';
 
@@ -292,7 +292,52 @@ describe('uncertainty', () => {
     expect(score(suite, a).withheld).toMatch(/\[autonomy, reliability, verification, coordination, recovery, long-horizon\] has 4$/);
   });
 
-  it('resamples families, not tasks: tasks that move together in a family widen the interval', () => {
+  it('is a Student t interval over the families\' paired contributions, with families − strata degrees of freedom', () => {
+    // One stratum of five families (f0 also holds the sixth autonomy task), so df = 5 − 1 = 4.
+    const { suite, a, b } = sample(5, acrossTracks);
+    trialOf(b, 'reliability-0').outcome = 'failed';
+    trialOf(b, 'verification-1').outcome = 'failed';
+    // By hand: family f0 loses reliability-0 (1 of 5 reliability tasks), f1 a third of verification-1 (of 5):
+    // contributions 100/6 · (−1/5) = −10/3 and 100/6 · (−1/15) = −10/9; the other three families 0.
+    const z = [-10 / 3, -10 / 9, 0, 0, 0];
+    const estimate = z.reduce((s, x) => s + x, 0);
+    const m = estimate / 5;
+    const se = Math.sqrt(5 * z.reduce((s, x) => s + (x - m) ** 2, 0) / 4);
+    const half = 2.776445105 * se;
+    const result = lift(suite, a, b);
+    expect(result).toMatchObject({ intervalMethod: 'family-t', df: 4 });
+    expect(result.method).toMatch(/Student t interval .* \(4\)$/);
+    expect(result.difference).toBeCloseTo(estimate, 10);
+    expect(result.se).toBeCloseTo(se, 10);
+    expect(result.interval!.lo).toBeCloseTo(estimate - half, 6);
+    expect(result.interval!.hi).toBeCloseTo(estimate + half, 6);
+    expect(score(suite, b)).toMatchObject({ intervalMethod: 'family-t', df: 4 });
+  });
+
+  it('gives strata of unequal variance Satterthwaite degrees of freedom, by hand', () => {
+    // Stratum A: 0..4 (s² = 2.5, v = 5·2.5 = 12.5); stratum B: 0, 10, …, 40 (s² = 250, v = 1250).
+    // df = (12.5 + 1250)² / (12.5²/4 + 1250²/4) = 1593906.25 / 390664.0625 ≈ 4.08, not families − strata = 8.
+    const result = familyTInterval([[0, 1, 2, 3, 4], [0, 10, 20, 30, 40]]);
+    const df = 1593906.25 / 390664.0625;
+    expect(result.df).toBeCloseTo(df, 10);
+    expect(result.df).toBeCloseTo(4.0800, 4);
+    expect(result.estimate).toBe(110);
+    expect(result.se).toBeCloseTo(Math.sqrt(1262.5), 10);
+    // t at 4.08 df lies just below t at 4 df (2.7764); the interval is 110 ± t·√1262.5.
+    const t = (result.interval!.hi - 110) / Math.sqrt(1262.5);
+    expect(t).toBeLessThan(2.776445105);
+    expect(t).toBeGreaterThan(2.570581836);
+    expect(t).toBeCloseTo(2.7551, 3);
+    expect(result.interval!.lo).toBeCloseTo(110 - t * Math.sqrt(1262.5), 10);
+  });
+
+  it('withholds when every family contributes the same value, and refuses a stratum of one family (abuse case)', () => {
+    expect(familyTInterval([[2, 2, 2, 2, 2], [3, 3, 3, 3, 3]])).toMatchObject({ interval: null, df: null, withheld: expect.stringMatching(/same value/) });
+    expect(() => familyStratifiedSum([[1, 2, 3], [4]])).toThrow(/fewer than two families/);
+    expect(() => familyStratifiedSum([[]])).toThrow(/fewer than two families/);
+  });
+
+  it('counts families, not tasks: tasks that move together in a family widen the interval', () => {
     // Ten or eleven tasks per track with values in runs of two. Either every
     // task is its own family, or each run of two forms one family.
     const own = sample(10, (track, i) => track + '-' + i);

@@ -540,35 +540,108 @@ same image). Both must resolve to the same environment.
 ## Uncertainty
 
 Tasks that share a repository, a code base or an author are not independent.
-Each task may declare a `family`; the tasks of one family are resampled
-together.
+Each task may declare a `family`; the tasks of one family count as one
+independent unit.
 
-The interval is a **nominal 95% percentile bootstrap**: 10,000 draws, seed
-20261210, the same draws whatever the order of trials or tasks. Families are
-grouped into strata by the set of tracks they cover, and each draw resamples,
-with replacement, as many families as each stratum holds. Every draw keeps
-every track, and a family that spans tracks keeps its tasks together. A family
-may hold several tasks of one track, and families may differ in size; each
-track score in a draw is the mean over the tasks drawn. A percentile bootstrap
-over few families **under-covers**: its real coverage is below 95%, by an
-amount that grows as families get fewer.
+The interval is a **95% Student t interval over families**
+(`intervalMethod: "family-t"`). With the number of tasks on each track fixed,
+a score, and a lift, is a sum of one contribution per family: 100/6 × the sum,
+over the tracks the family covers, of its task values (for a lift, B's minus
+A's) divided by that track's task count. Families are grouped into strata by
+the set of tracks they cover. The estimate is the sum of the contributions;
+its variance is Σₕ vₕ with vₕ = nₕ·sₕ², where sₕ² is the sample variance
+(divisor nₕ − 1) of the contributions of the nₕ families in stratum h; the
+interval is the estimate ± t × its square root, with **Satterthwaite degrees
+of freedom**, (Σₕ vₕ)² / Σₕ vₕ²/(nₕ − 1). With a single stratum that is
+families − 1. With several strata of unequal variance, families − strata
+would claim far more freedom than a small noisy stratum gives and call too
+many differences (table below). The degrees of freedom are fractional and
+never below the smallest nₕ − 1 among strata that vary (at least 4 under the
+five-family floor); they are clamped at 1 only to guard the arithmetic. A
+family may hold several tasks of
+one track, and families may differ in size. For Harness Lift the
+contributions are paired differences: the same families on both sides. The
+output names the method, the degrees of freedom (`df`) and the standard
+error (`se`). The computation is one function, `familyTInterval` in
+`src/standard/scoring.ts`.
 
-For Harness Lift the resample is paired: each draw takes the same families for
-A and B, and the interval is that of the difference.
+**Why not the percentile bootstrap.** Earlier builds of revision 2 reported a
+nominal 95% percentile bootstrap of whole families. Any percentile cluster
+bootstrap is too narrow with few clusters: its variance carries a factor
+(F − 1)/F and it uses a normal quantile where a t quantile belongs. Between
+two identical participants it calls a difference with probability about
+P(|t₍F−1₎| > 1.96·√((F − 1)/F)):
+
+| Families | 5 | 10 | 20 | 40 | 60 | 80 | 120 |
+|---|---|---|---|---|---|---|---|
+| Percentile bootstrap, predicted | 0.154 | 0.096 | 0.071 | 0.060 | 0.057 | 0.055 | 0.053 |
+| t interval, measured (one stratum) | 0.047 | 0.050 | 0.049 | 0.049 | | 0.051 | |
+
+The measured row comes from `standard power`. The settings were: paired, six
+tasks per family (so one stratum), three repeats, 10,000 simulations each,
+standard error about 0.002. The model and its settings are in
+[Power analysis](power.md). The percentile bootstrap reached its nominal level
+only around 80 families or more. With **one stratum of equal-variance
+families**, the t interval held it at every count measured, from five
+families on.
+
+**Several strata of unequal variance.** The rule was also measured directly:
+normal contributions per stratum with the standard deviations given, no true
+difference, 50,000 runs per case, standard error about 0.001.
+
+| Strata (families, SD) | families − strata df | Satterthwaite df (the rule) |
+|---|---|---|
+| one stratum of 5 | 0.051 | 0.051 |
+| 5 and 5, equal | 0.051 | 0.046 |
+| 5 and 5, SD 1 and 10 | 0.081 | 0.052 |
+| 5, 5 and 5, SD 1, 3, 10 | 0.081 | 0.055 |
+| four of 5, one at SD 10 | 0.094 | 0.054 |
+| 5 at SD 10 and 20 at SD 1 | 0.099 | 0.055 |
+| six of 5, one at SD 10 | 0.097 | 0.054 |
+| 10 and 10, SD 1 and 10 | 0.066 | 0.051 |
+
+With strata of unequal variance the rule is slightly liberal, up to about
+0.055 where one small stratum dominates. With equal strata it is slightly
+conservative. These figures cover the cases in the table only. The
+percentile bootstrap is not kept as a second figure: a second, narrower
+interval beside the decision interval invites the reader to pick it.
+
+**A single participant's score interval is a description, not a decision.**
+Its bounds are not clamped and can leave [0, 100]. A t interval assumes
+roughly symmetric family contributions. Contributions to one participant's
+score can be skewed, while a lift between similar participants is a difference
+and tends to be symmetric. With centred lognormal contributions, the interval
+missed the true value 18% of the time with 5 families, 16% with 10, 13% with
+20 and 11% with 40 (50,000 runs each), against 5% nominal.
+
+**Method marker, not a new revision.** The method revision changes when what a
+trial measures changes. This change does not touch any trial, outcome or
+score; it changes how the interval is computed from them. So the revision
+stays 2, and every score and lift carries `intervalMethod` and names the
+method in `method`. Intervals are never stored and compared: `score` and
+`lift` recompute them from the trials, and they do so only with the engine
+build that made the run (the engine hash covers `scoring.ts`), so a figure of
+one method cannot silently mix with one of the other. A report saved inside an
+older run file shows the old method by name, and no `intervalMethod`.
 
 No interval is shown, and `withheld` says why, when:
 
 - any task declares no family (its independence is unknown);
-- any stratum has fewer than five families (`MIN_FAMILIES_PER_STRATUM`); the
-  output lists each stratum with its family count. **Five is a floor below
-  which no interval is shown, not the result of a power analysis**; meeting
-  it does not make an interval precise;
-- every draw gives the same value.
+- any stratum has fewer than five families (`MIN_FAMILIES_PER_STRATUM`), as
+  before; the output lists each stratum with its family count. **Five is a
+  floor below which no interval is shown, not the result of a power
+  analysis**; meeting it does not make an interval precise;
+- within every stratum the families give the same value (no spread to
+  estimate).
 
 The interval describes the sampling of families with the observed repeats
 fixed. It does not account for repeat-to-repeat variation beyond what the task
 values carry, training contamination, provider drift or how the tasks were
 chosen.
+
+How many families, tasks and repeats this interval needs to detect a given
+difference, and how often it calls one that is not there, is simulated by
+`standard power`: see [Power analysis](power.md).
 
 ## Operational metrics
 
