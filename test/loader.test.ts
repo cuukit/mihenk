@@ -77,8 +77,19 @@ describe('fixture.yaml', () => {
     [{ ...good, test_files: { command: ['jest', '{files}', '{files}'] } }, 'f.yaml: test_files.command: must hold exactly one element "{files}", where the test files go; it holds 2'],
     [{ ...good, test_files: { command: ['jest', '{files}'], timeout: 3 } }, 'f.yaml: test_files.timeout: is not a test_files key (command, match)'],
     [{ ...good, test_files: ['jest', '{files}'] }, 'f.yaml: test_files: must be a mapping, got a list'],
+    [{ ...good, test_file: ['npx', 'jest'] }, 'f.yaml: test_file: must hold "{{file}}" in an element, where the test file\'s path goes'],
+    [{ ...good, test_file: ['npx', 'jest', '{files}'] }, 'f.yaml: test_file: must hold "{{file}}" in an element, where the test file\'s path goes'],
+    [{ ...good, test_file: ['npx', 'jest', '{file}'] }, 'f.yaml: test_file: must hold "{{file}}" in an element, where the test file\'s path goes'],
+    [{ ...good, test_file: 'npx jest {{file}}' }, 'f.yaml: test_file: must be a non-empty list of strings (an argv), got "npx jest {{file}}"'],
+    [{ ...good, test_file: [] }, 'f.yaml: test_file: must be a non-empty list of strings (an argv), got a list'],
   ])('reports %# clearly', (doc, message) => {
     expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
+  });
+
+  it('takes test_file, the one-file command, with {{file}} as an element or inside one', () => {
+    expect(parseFixture({ ...good, test_file: ['npx', 'jest', '{{file}}'] }, 'f.yaml').spec?.testFile).toEqual(['npx', 'jest', '{{file}}']);
+    expect(parseFixture({ ...good, test_file: ['sh', '-c', 'npx jest {{file}}'] }, 'f.yaml').spec?.testFile).toEqual(['sh', '-c', 'npx jest {{file}}']);
+    expect(parseFixture(good, 'f.yaml').spec?.testFile).toBeUndefined();
   });
 });
 
@@ -134,6 +145,20 @@ describe('loading a task repository', () => {
     expect(before.fixtures.get('tiny-shop')!.spec.testFiles).toBeUndefined();
     expect(after.fingerprint).toBe(before.fingerprint);
     expect(after.tasks.get('ex-bulk-discount')!.hash).toBe(before.tasks.get('ex-bulk-discount')!.hash);
+  });
+
+  it('keeps test_file in the hashes: adding it changes the task hashes and the fingerprint, so runs before and after are not mixed', async () => {
+    // Arrange
+    const before = await loadTaskRepo(root);
+    const file = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    await writeFile(file, `${await readFile(file, 'utf8')}test_file: [node, --test, "{{file}}"]\n`);
+    // Act
+    const after = await loadTaskRepo(root);
+    // Assert: the Lonca arm receives it, so it is part of what a run is pinned to
+    expect(after.fixtures.get('tiny-shop')!.spec.testFile).toEqual(['node', '--test', '{{file}}']);
+    expect(after.fixtures.get('tiny-shop')!.hash).not.toBe(before.fixtures.get('tiny-shop')!.hash);
+    expect(after.tasks.get('ex-bulk-discount')!.hash).not.toBe(before.tasks.get('ex-bulk-discount')!.hash);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
   });
 
   it('refuses test_files over several lines, so nothing else can hide outside the hash (abuse case)', async () => {

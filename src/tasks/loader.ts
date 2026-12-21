@@ -9,6 +9,7 @@ import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
   COMPLEXITIES,
+  FILE_PLACEHOLDER,
   FILES_PLACEHOLDER,
   KINDS,
   SETS,
@@ -88,6 +89,12 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       if (command && holes === 1 && match) testFiles = { command, ...(match.length ? { match } : {}) };
     }
   }
+  let testFile: string[] | undefined;
+  if (o.test_file !== undefined && o.test_file !== null) {
+    const command = c.argv(o.test_file, 'test_file');
+    if (command && !command.some((a) => a.includes(FILE_PLACEHOLDER))) c.fail('test_file', `must hold "${FILE_PLACEHOLDER}" in an element, where the test file's path goes`);
+    else if (command) testFile = command;
+  }
   let source: FixtureSource | undefined;
   if (o.source !== undefined && o.source !== null) {
     const so = c.obj(o.source, 'source');
@@ -101,7 +108,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files', 'test_file'].includes(k)) c.fail(k, 'is not a fixture key');
   }
   // only a fetched repository can hold material under another licence; a repo/ fixture is the task set's own
   if (licenseExcludes.length && !source) c.fail('license_excludes', 'goes with source: (a git-sourced fixture); a repo/ fixture is the task set\'s own work');
@@ -121,6 +128,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       ...(source ? { source } : {}),
       ...(licenseExcludes.length ? { licenseExcludes } : {}),
       ...(testFiles ? { testFiles } : {}),
+      ...(testFile ? { testFile } : {}),
     },
     errors: [],
   };

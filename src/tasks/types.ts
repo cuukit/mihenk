@@ -37,6 +37,15 @@ export type Fixture = {
    * only: it changes no outcome, and it is kept out of the fixture's hash.
    */
   testFiles?: TestFilesCommand;
+  /**
+   * How to run one test file of the repository alone, from its root: an argv
+   * in which an element holds `{{file}}`, the file's path from the root
+   * (Lonca's own placeholder). It stands in for what Lonca's configuration
+   * agent writes from the repository as `gate.rerun_spec`, and the Lonca
+   * arm's frozen config carries it under that key; no other arm receives it.
+   * It is in the fixture's hash: it changes what an arm receives.
+   */
+  testFile?: Argv;
   /** The install needs its packages' lifecycle scripts; otherwise npm, pnpm, yarn and bun installs run with --ignore-scripts. */
   installScripts?: boolean;
   /**
@@ -66,6 +75,9 @@ export type FixtureSource = { git: string; license: string };
 
 /** The placeholder in `test_files.command` that becomes the list of test files. */
 export const FILES_PLACEHOLDER = '{files}';
+
+/** The placeholder in `test_file` that becomes the one test file's path (Lonca's `gate.rerun_spec` placeholder). */
+export const FILE_PLACEHOLDER = '{{file}}';
 
 export type TestFilesCommand = { command: Argv; match?: string[] };
 

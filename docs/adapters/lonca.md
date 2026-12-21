@@ -81,6 +81,7 @@ login-shell wrapper.
 | `workspaces[0]` | id `mihenk`, local prefix `MH` |
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
 | `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below); each may take the fixture's `timeout_minutes`, at least 15 |
+| `repos[0].gate.rerun_spec` | `fixture.test_file`, unchanged; only when the fixture has one (below) |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
 | `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
@@ -90,6 +91,17 @@ login-shell wrapper.
 | `orchestration.concurrency` | 1 |
 
 No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
+
+**`rerun_spec`.** Lonca runs one test file alone with `gate.rerun_spec`
+(`{{file}}` is its path from the repository's root): to tell a flaky spec
+from a broken one, and to run the base's versions of the tests a branch
+changed against the branch. In real use Lonca's configuration agent writes
+it from the repository; the frozen config stands in for that agent, so it
+carries the fixture's `test_file`, the repository's own runner on one file,
+checked by hand to run exactly that file. Without it Lonca records that
+check as not done. It reaches no other arm: the Claude Code arms' memory
+file and Lonca's tests guide are unchanged by it. It is in the fixture's
+hash, so a run before it and a run after it are different task revisions.
 
 **Real tasks.** A task on a git-sourced fixture runs on the fixture as that
 task overrides it: its `install`, `test`, `gate`, `protected` and

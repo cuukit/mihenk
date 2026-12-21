@@ -97,6 +97,7 @@ build: [[pnpm, build]]                          # optional: what the tests need 
 license_excludes: ["**/ee/**"]                  # paths of the repository under another licence; no hidden file or patch hunk may touch them
 timeout_minutes: 15                             # the limit of each grading command
 test_files: { command: [pnpm, vitest, run, "{files}"], match: ["**/*.test.ts"] }   # optional, one line: runs a list of test files for the evidence figure
+test_file: [pnpm, exec, vitest, run, "{{file}}"]  # optional: runs one test file alone; the Lonca arm's gate.rerun_spec
 ```
 
 `license` is the repository's SPDX identifier. Manifests, lockfiles and
@@ -128,6 +129,13 @@ named. Add it only where one root command runs any test file of the
 repository, and check it once on a reference solution with the upstream
 tests as the branch's own: evidence should read `yes`. Write it on one
 line: it is kept out of the fixture's hash.
+
+`test_file` runs one test file alone from the repository's root; an
+element must hold `{{file}}`, the file's path. It is the Lonca arm's
+`gate.rerun_spec` (docs/adapters/lonca.md), which Lonca's configuration
+agent would otherwise write. Run it once on an existing test file of the
+base and check it ran exactly that file and exited 0; leave it out rather
+than guess. It is part of the fixture's hash.
 
 `license_excludes` lists globs of paths under a licence other than
 `license` (an enterprise edition's folders, say). Check every LICENSE file

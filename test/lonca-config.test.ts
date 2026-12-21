@@ -104,6 +104,27 @@ describe('the Lonca config for a fixture', () => {
     expect(configTemplate(fixture, low).hash).not.toBe(configTemplate(fixture, await loadModelSetting('mid')).hash);
   });
 
+  it('writes the fixture\'s one-file command as gate.rerun_spec, unchanged and with {{file}} kept for Lonca', () => {
+    // Arrange
+    const f: Fixture = { ...fixture, testFile: ['node', '--test', '{{file}}'] };
+    // Act
+    const t = configTemplate(f, low);
+    const filled = YAML.parse(instantiate(t, { repoPath: '/r', issuesRoot: '/i', portStart: 45000 })) as Doc;
+    const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture }], low).doc as Doc;
+    // Assert
+    expect((filled.workspaces[0]!.repos[0]!.gate as { rerun_spec: string[] }).rerun_spec).toEqual(['node', '--test', '{{file}}']);
+    expect((batch.workspaces[0]!.repos[0]!.gate as { rerun_spec?: string[] }).rerun_spec).toEqual(['node', '--test', '{{file}}']);
+    expect((batch.workspaces[0]!.repos[1]!.gate as { rerun_spec?: string[] }).rerun_spec).toBeUndefined();
+    expect(t.hash).not.toBe(configTemplate(fixture, low).hash);
+  });
+
+  it('writes no rerun_spec when the fixture has no one-file command, and leaves the rest of the config as it was', () => {
+    const t = configTemplate(fixture, low);
+    const gate = (t.doc as Doc).workspaces[0]!.repos[0]!.gate as Record<string, unknown>;
+    expect(Object.keys(gate)).toEqual(['commands', 'timeout_minutes']);
+    expect(t.text).not.toContain('rerun_spec');
+  });
+
   it('maps a run command to a shell line and a PORT pool', () => {
     // Act
     const t = configTemplate({ ...fixture, run: { command: ['node', 'server.js', "it's"], port: 3000 } }, low);
@@ -241,6 +262,7 @@ describe.skipIf(!existsSync(LOADER))("Lonca's loader", () => {
   it.each([
     ['without a run command', fixture],
     ['with a run command and a custom install', { ...fixture, install: [['make', 'deps']], run: { command: ['node', 'server.js'], port: 3000 } }],
+    ['with a one-file command as rerun_spec', { ...fixture, testFile: ['env', 'CI=1', 'npx', 'vitest', 'run', '{{file}}'] }],
   ])('accepts the config %s', async (_name, f) => {
     // Arrange
     const { parseConfigText } = (await import(LOADER)) as { parseConfigText: (raw: string, file: string) => { orchestration: { workspaceLead: unknown } } };
@@ -297,6 +319,14 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
     expect(memory).toContain(GATE_RED_NOTE);
     expect(memory).toContain(BUILD_NOTE);
     expect(repo.gate.commands).toEqual([...full.build!, ...full.gate]);
+  });
+
+  it('the one-file command reaches Lonca\'s gate only: no memory file line and no guide line carries it', () => {
+    const withFile: Fixture = { ...full, testFile: ['npx', 'only-one-file', '{{file}}'] };
+    expect(renderRepoFacts(repoFacts(withFile, 4321))).toBe(renderRepoFacts(repoFacts(full, 4321)));
+    const repo = (configTemplate(withFile, low).doc as Doc).workspaces[0]!.repos[0]! as { tests: { guide: string } };
+    expect(repo.tests.guide).toBe(((configTemplate(full, low).doc as Doc).workspaces[0]!.repos[0]! as { tests: { guide: string } }).tests.guide);
+    expect(repo.tests.guide).not.toContain('only-one-file');
   });
 
   it('Lonca\'s guide adds only its own worktree install to the shared facts', () => {
