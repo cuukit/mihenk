@@ -86,6 +86,14 @@ describe('fixture.yaml', () => {
     [{ ...good, test_file: ['sh', '-c', `${'x'.repeat(1001)} {{file}}`] }, 'f.yaml: test_file[2]: must be 1 to 1000 characters, got 1010'],
     [{ ...good, test_file: [...Array.from({ length: 100 }, () => 'a'), '{{file}}'] }, 'f.yaml: test_file: must hold at most 100 arguments, got 101'],
     [{ ...good, gate: [], test_file: ['npx', 'jest', '{{file}}'] }, "f.yaml: test_file: goes with gate commands (it is written as the gate's rerun_spec); this fixture has none"],
+    [{ ...good, test_prepare: ['pnpm', 'build'] }, 'f.yaml: test_prepare: goes with test_file (it readies the checkout that command runs in); this fixture has none'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: ['pnpm', 'build', '{{file}}'] }, 'f.yaml: test_prepare[2]: must hold no placeholder ({{…}}): it runs once per checkout, before any test file; got "{{file}}"'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: ['sh', '-c', 'tsc -p {{name}}'] }, 'f.yaml: test_prepare[2]: must hold no placeholder ({{…}}): it runs once per checkout, before any test file; got "tsc -p {{name}}"'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: ['make', '{{junit}}'] }, 'f.yaml: test_prepare[1]: must hold no placeholder ({{…}}): it runs once per checkout, before any test file; got "{{junit}}"'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: 'pnpm build' }, 'f.yaml: test_prepare: must be a non-empty list of strings (an argv), got "pnpm build"'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: [] }, 'f.yaml: test_prepare: must be a non-empty list of strings (an argv), got a list'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: ['pnpm', ''] }, 'f.yaml: test_prepare[1]: must be 1 to 1000 characters, got 0'],
+    [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: Array.from({ length: 101 }, () => 'a') }, 'f.yaml: test_prepare: must hold at most 100 arguments, got 101'],
   ])('reports %# clearly', (doc, message) => {
     expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
   });
@@ -96,6 +104,14 @@ describe('fixture.yaml', () => {
     expect(parseFixture(good, 'f.yaml').spec?.testFile).toBeUndefined();
     // Lonca's own limits are inclusive
     expect(parseFixture({ ...good, test_file: ['sh', '-c', `${'x'.repeat(991)} {{file}}`] }, 'f.yaml').errors).toEqual([]);
+  });
+
+  it('takes test_prepare, the build a fresh checkout needs before test_file, beside test_file only', () => {
+    const doc = { ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: ['pnpm', '-r', 'build'] };
+    expect(parseFixture(doc, 'f.yaml').spec?.testPrepare).toEqual(['pnpm', '-r', 'build']);
+    expect(parseFixture({ ...good, test_file: ['npx', 'jest', '{{file}}'] }, 'f.yaml').spec?.testPrepare).toBeUndefined();
+    // a single brace is no placeholder (Lonca's are {{…}}), so a shell's own braces pass
+    expect(parseFixture({ ...doc, test_prepare: ['sh', '-c', 'for p in a b; do echo ${p}; done'] }, 'f.yaml').errors).toEqual([]);
   });
 });
 
@@ -162,6 +178,21 @@ describe('loading a task repository', () => {
     const after = await loadTaskRepo(root);
     // Assert: the Lonca arm receives it, so it is part of what a run is pinned to
     expect(after.fixtures.get('tiny-shop')!.spec.testFile).toEqual(['node', '--test', '{{file}}']);
+    expect(after.fixtures.get('tiny-shop')!.hash).not.toBe(before.fixtures.get('tiny-shop')!.hash);
+    expect(after.tasks.get('ex-bulk-discount')!.hash).not.toBe(before.tasks.get('ex-bulk-discount')!.hash);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it('keeps test_prepare in the hashes, as test_file is: adding it changes the task hashes and the fingerprint', async () => {
+    // Arrange
+    const file = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    await writeFile(file, `${await readFile(file, 'utf8')}test_file: [node, --test, "{{file}}"]\n`);
+    const before = await loadTaskRepo(root);
+    await writeFile(file, `${await readFile(file, 'utf8')}test_prepare: [node, build.js]\n`);
+    // Act
+    const after = await loadTaskRepo(root);
+    // Assert: the Lonca arm receives it as gate.rerun_prepare
+    expect(after.fixtures.get('tiny-shop')!.spec.testPrepare).toEqual(['node', 'build.js']);
     expect(after.fixtures.get('tiny-shop')!.hash).not.toBe(before.fixtures.get('tiny-shop')!.hash);
     expect(after.tasks.get('ex-bulk-discount')!.hash).not.toBe(before.tasks.get('ex-bulk-discount')!.hash);
     expect(after.fingerprint).not.toBe(before.fingerprint);
