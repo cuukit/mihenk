@@ -27,6 +27,16 @@ view`, `gh pr list` and `git fetch` show the truth: a merged pull request
 reads as merged, a conflicting one as conflicting, and `origin/main` is the
 integrated tree.
 
+The clone's origin reads as a repository on GitHub
+(`git@github.com:mihenk/<batch>.git`), and the clone's own `core.sshCommand`
+leads that address to the bare remote without a network. Under merge rules 1
+it read as a folder on this computer. On 2026-12-21 a Claude Code session
+took that to mean no pull request could be opened, never tried `gh` and
+delivered nothing, while the next repeat tried it and delivered all eight:
+the place it worked in, not the work, had decided the score. Merge rules 2
+changes this and lets `gh --version` answer, for every arm alike; the two are
+never compared.
+
 Every arm is told the world in the same sentence, placed at the top of every
 issue's text (for Lonca in the story body, for Claude Code in the prompt):
 

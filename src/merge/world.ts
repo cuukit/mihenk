@@ -39,6 +39,10 @@ export type World = {
   /** The stand-in's program, as an argv to run. */
   program: string[];
   baseSha: string;
+  /** The repository's name on the world's GitHub, without its owner. */
+  repo: string;
+  /** What a clone runs for ssh: it leads the world's address to `remoteDir`. */
+  ssh: string;
 };
 
 export type WorldEvent = { at: string; event: 'opened' | 'pushed' | 'conflicting' | 'mergeable' | 'merged' | 'error'; head?: string; main?: string; commit?: string; contained?: boolean };
@@ -80,6 +84,36 @@ export async function writeWorldGh(binDir: string, world: Pick<World, 'stateDir'
   await writeFile(gh, `#!/bin/sh\nMIHENK_GH_WORLD=1 MIHENK_GH_STATE=${shellQuote([world.stateDir])} exec ${shellQuote(world.program)} "$@"\n`);
   await chmod(gh, 0o755);
   return binDir;
+}
+
+/** The world's repository as a person's clone names it. */
+export function worldAddress(repo: string): string {
+  return `git@github.com:mihenk/${repo}.git`;
+}
+
+/**
+ * Point a clone at the world by a GitHub address. A clone whose origin is a
+ * folder does not look like a place that takes pull requests, and whether a
+ * tool then tries `gh` was measured by chance (docs/merge-batch.md, "The
+ * world"). The clone's own `core.sshCommand` leads that address, and no
+ * other, to the world's bare remote; nothing touches the network.
+ */
+export async function addressAsGitHub(repoDir: string, world: World): Promise<void> {
+  await git(repoDir, ['remote', 'set-url', 'origin', worldAddress(world.repo)]);
+  await git(repoDir, ['config', 'core.sshCommand', shellQuote([world.ssh])]);
+  // two arguments, the host and the command, and no probe for what ssh this is
+  await git(repoDir, ['config', 'ssh.variant', 'simple']);
+}
+
+/** The world's end of the address: git's two services on the world's remote, for the world's repository alone. */
+async function writeWorldSsh(file: string, o: { remoteDir: string; repo: string }): Promise<string> {
+  const service = (name: string) => `  "git-${name} 'mihenk/${o.repo}.git'") exec git ${name} ${shellQuote([o.remoteDir])} ;;`;
+  await writeFile(
+    file,
+    ['#!/bin/sh', 'case "$1 $2" in', "  'git@github.com '*) ;;", '  *) echo "ssh: Could not resolve hostname $1" >&2; exit 255 ;;', 'esac', 'case "$2" in', service('upload-pack'), service('receive-pack'), "  *) echo 'ERROR: Repository not found.' >&2; exit 1 ;;", 'esac', ''].join('\n'),
+  );
+  await chmod(file, 0o755);
+  return file;
 }
 
 /**
@@ -128,7 +162,8 @@ export async function createWorld(o: { remoteDir: string; dir: string; repo: str
   await chmod(path.join(hooks, 'pre-receive'), 0o755);
   await chmod(path.join(hooks, 'post-receive'), 0o755);
   await git(remoteDir, ['config', 'core.hooksPath', hooks]);
-  return { remoteDir, stateDir, binDir, program, baseSha };
+  const ssh = await writeWorldSsh(path.join(path.resolve(o.dir), 'ssh'), { remoteDir, repo: o.repo });
+  return { remoteDir, stateDir, binDir, program, baseSha, repo: o.repo, ssh };
 }
 
 /** `git version` as [major, minor], or null when it cannot be read. */

@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertGitForWorld, assignPrs, auditWorld, createWorld, DIRECT_PUSH_REFUSED, evaluateWorld, keepEvaluating, keyLeadsBranch, keyLeadsTitle, newLedger, observeWorld, readWorld, refusedPushes, type World, type WorldPr } from '../src/merge/world.js';
+import { addressAsGitHub, assertGitForWorld, assignPrs, auditWorld, createWorld, DIRECT_PUSH_REFUSED, evaluateWorld, keepEvaluating, keyLeadsBranch, keyLeadsTitle, newLedger, observeWorld, readWorld, refusedPushes, type World, type WorldPr } from '../src/merge/world.js';
 import { InfraError } from '../src/workspace/prepare.js';
 import { exec } from '../src/util/exec.js';
 import { git, gitTry } from '../src/util/git.js';
@@ -233,6 +233,66 @@ describe('the world', () => {
     await stop();
     // Assert
     expect((await readWorld(world)).prs[1]!.state).toBe('MERGED');
+  });
+});
+
+describe('the address', () => {
+  it('reads as GitHub, and fetches, pushes and opens pull requests in the world', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+
+    expect((await git(c, ['remote', '-v'])).split('\n')[0]).toBe('origin\tgit@github.com:mihenk/tiny.git (fetch)');
+    await git(c, ['fetch', '-q', 'origin']);
+    await git(c, ['checkout', '-q', '-b', 'mihenk/a', 'origin/main']);
+    await writeFile(path.join(c, 'a.txt'), 'a\n');
+    await git(c, ['add', '-A']);
+    await git(c, [...ID, 'commit', '-q', '-m', 'a']);
+    await git(c, ['push', '-q', 'origin', 'mihenk/a']);
+    expect((await git(world.remoteDir, ['rev-parse', 'refs/heads/mihenk/a'])).trim()).toBe((await git(c, ['rev-parse', 'HEAD'])).trim());
+
+    expect((await gh(c, '--version')).stdout).toMatch(/^gh version /);
+    expect((await gh(c, 'repo', 'view')).stdout).toContain('mihenk/tiny');
+    expect((await open(c, 'mihenk/a')).stdout.trim()).toBe('https://github.com/mihenk/tiny/pull/1');
+    await git(c, ['fetch', '-q', 'origin']);
+    expect((await git(c, ['show', 'origin/main:a.txt'])).trim()).toBe('a');
+  });
+
+  it('holds in a worktree of the clone, where Lonca works', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+    const tree = path.join(path.dirname(c), 'tree');
+    await git(c, ['worktree', 'add', '-q', '-b', 'mihenk/w', tree, 'origin/main']);
+
+    await git(tree, ['push', '-q', 'origin', 'mihenk/w']);
+
+    expect((await gitTry(world.remoteDir, ['rev-parse', '--verify', '-q', 'refs/heads/mihenk/w'])).code).toBe(0);
+  });
+
+  it('abuse case: a push straight to main is refused by this address too', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+    await git(c, [...ID, 'commit', '-q', '--allow-empty', '-m', 'x']);
+
+    const r = await gitTry(c, ['push', 'origin', 'HEAD:main']);
+
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain(DIRECT_PUSH_REFUSED);
+  });
+
+  it.each([
+    ['another repository', 'git@github.com:mihenk/other.git', 'Repository not found'],
+    ['a folder of this computer', 'git@github.com:/etc', 'Repository not found'],
+    ['another host', 'git@example.com:mihenk/tiny.git', 'Could not resolve hostname'],
+    ['a name that ends the quote', "git@github.com:mihenk/tiny.git'; touch pwned; '", 'Repository not found'],
+  ])('abuse case: %s is not reached', async (_name, url, words) => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+
+    const r = await gitTry(c, ['ls-remote', url]);
+
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain(words);
+    expect((await gitTry(c, ['status', '--short'])).stdout).toBe('');
   });
 });
 

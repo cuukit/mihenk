@@ -22,7 +22,7 @@ import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
-import { assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
+import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
  * The merge batch (docs/merge-batch.md): N issues of ONE repository handed
@@ -31,7 +31,7 @@ import { assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEva
  * frozen and numbered like the batch's; a change is a new MERGE_RULES.
  */
 
-export const MERGE_RULES = 1;
+export const MERGE_RULES = 2;
 
 /** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
 export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
@@ -359,11 +359,11 @@ function defaultMatch(task: LoadedTask): PrMatch {
 /**
  * Give a clone the world as its origin. Every workspace of one fixture has the
  * same base commit (its sha depends on the tree alone), so a fanout session's
- * own clone needs only its remote moved.
+ * own clone needs only its remote moved. The origin reads as a GitHub address.
  */
 async function pointAtWorld(ws: Workspace, world: World): Promise<void> {
-  const set = await gitTry(ws.repoDir, ['remote', 'set-url', 'origin', world.remoteDir]);
-  const fetched = set.code === 0 ? await gitTry(ws.repoDir, ['fetch', '-q', 'origin']) : set;
+  await addressAsGitHub(ws.repoDir, world);
+  const fetched = await gitTry(ws.repoDir, ['fetch', '-q', 'origin']);
   if (fetched.code !== 0) throw new InfraError(`the clone could not reach the world's remote: ${fetched.stderr.trim()}`);
   if (ws.baseSha !== world.baseSha) throw new InfraError(`the clone's base ${ws.baseSha} is not the world's ${world.baseSha}`);
 }
@@ -389,7 +389,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       wss.push(ws);
       // inside the remote's folder: every arm may read the remote, so its sessions can run the world's gh under any sandbox
       if (!world) world = await createWorld({ remoteDir: ws.remoteDir, dir: path.join(ws.remoteDir, 'mihenk-world'), repo: mb.name });
-      else await pointAtWorld(ws, world);
+      await pointAtWorld(ws, world);
     }
   } catch (e) {
     // a merge batch is handed over whole or not at all

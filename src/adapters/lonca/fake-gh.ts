@@ -522,7 +522,9 @@ function answer(state: Obj): Outcome {
     const fields = (json ?? 'number').split(',');
     return { log: { argv, cwd, found: prs.length }, stdout: jsonOut(listed.slice(0, limit).map((p: Obj) => prJson(state, p, fields))) };
   }
+  if (world && ['--version', 'version'].includes(group ?? '')) return { log: { argv, cwd }, stdout: 'gh version 2.83.0 (2025-11-04)\nhttps://github.com/cli/cli/releases/tag/v2.83.0\n' };
   if (group === 'repo' && verb === 'view') {
+    if (world && flag('--json') === undefined) return { log: { argv, cwd }, stdout: `name:\t${state.repo}\ndescription:\t\n` };
     const [owner, name] = String(state.repo).split('/');
     const fields = (flag('--json') ?? 'name').split(',');
     const full: Obj = { owner: { login: owner }, name, url: `https://github.com/${state.repo}`, defaultBranchRef: { name: 'main' }, nameWithOwner: state.repo };
