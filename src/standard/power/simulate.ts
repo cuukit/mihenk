@@ -1,7 +1,8 @@
-import { quantileSorted, rng } from '../../figures/stats.js';
-import { MIN_FAMILIES_PER_STRATUM, RESAMPLES, SEED } from '../scoring.js';
+import { familyStratifiedSum, familyTInterval, INTERVAL_METHOD, MIN_FAMILIES_PER_STRATUM } from '../scoring.js';
+import { studentQuantile } from '../student.js';
 import { TRACKS } from '../types.js';
 import { expectedScore, expit, normalCdf, normalQuantile } from './model.js';
+import { stream } from './random.js';
 
 const K = TRACKS.length;
 const RELIABILITY = TRACKS.indexOf('reliability');
@@ -24,29 +25,30 @@ export type Model = {
   paired: boolean;
 };
 
-export type RuleOptions = { resamples: number; alpha: number };
+export type RuleOptions = { alpha: number };
 
 /**
  * The decision rule a simulation applies to each simulated pair of runs.
- * `paired-family-bootstrap` is the one the standard reports for Harness Lift
- * today (src/standard/scoring.ts, `uncertainty`): a percentile interval of the
- * difference from a stratified bootstrap of whole families, withheld when a
- * stratum has fewer than five families; a difference is called when the
- * interval excludes zero. `unpaired-family-bootstrap` is a proposal: the
- * standard never compares runs over different tasks.
+ * Paired, it is the rule `standard lift` reports, called through the same
+ * function (`familyTInterval` in src/standard/scoring.ts): a Student t
+ * interval over the families' paired contributions, stratified by track set,
+ * families − strata degrees of freedom, withheld when a stratum has fewer
+ * than five families. A difference is called when the interval excludes
+ * zero. Unpaired is a proposal: the standard never compares runs over
+ * different tasks.
  */
 export function ruleName(paired: boolean) {
-  return paired ? 'paired-family-bootstrap' : 'unpaired-family-bootstrap';
+  return paired ? `paired-${INTERVAL_METHOD}` : `unpaired-${INTERVAL_METHOD}`;
 }
 
 export function ruleDescription(paired: boolean, options: RuleOptions) {
   const level = round4(100 * (1 - options.alpha));
-  const base = `${level}% percentile interval of B minus A from a bootstrap of whole families, stratified by the set of tracks each family covers ` +
-    `(${options.resamples} draws, seed ${SEED}); no interval, and so no call, when a stratum has fewer than ${MIN_FAMILIES_PER_STRATUM} families or every draw is equal; a difference is called when the interval excludes zero`;
+  const base = `${level}% Student t interval of B minus A over task families, stratified by the set of tracks each family covers; ` +
+    `no interval, and so no call, when a stratum has fewer than ${MIN_FAMILIES_PER_STRATUM} families or the families do not vary; a difference is called when the interval excludes zero`;
   return paired
-    ? { name: ruleName(true), inStandard: true, description: base + '. This is the rule `standard lift` reports' +
-      (options.resamples === RESAMPLES && options.alpha === 0.05 ? '' : `, which uses ${RESAMPLES} draws at 95%; this analysis used other settings`) }
-    : { name: ruleName(false), inStandard: false, description: base + '; each side resampled on its own. A proposal: the standard compares only runs over the same tasks' };
+    ? { name: ruleName(true), inStandard: true, description: base + '; families − strata degrees of freedom. This is the rule `standard lift` reports' +
+      (options.alpha === 0.05 ? '' : ', which uses 95%; this analysis used another level') }
+    : { name: ruleName(false), inStandard: false, description: base + '; each side\'s variance estimated on its own, Welch–Satterthwaite degrees of freedom. A proposal: the standard compares only runs over the same tasks' };
 }
 
 const round4 = (x: number) => Number(x.toFixed(4));
@@ -89,82 +91,56 @@ export function layout(families: number, tasksPerFamily: number): Layout {
   return { families, tasksPerFamily, track, counts, strata, withheld };
 }
 
-/** Family indices drawn by the standard's bootstrap, draw by draw, and each draw's 1 / (tasks per track). */
-type Draws = { picks: Int32Array; inverse: Float64Array };
+export type Interval = { lo: number; hi: number } | null;
 
-function draws(l: Layout, resamples: number, sides: number): Draws[] {
-  const random = rng(SEED);
-  const F = l.families;
-  const out = Array.from({ length: sides }, () => ({ picks: new Int32Array(resamples * F), inverse: new Float64Array(resamples * K) }));
-  const counts = new Float64Array(K);
-  for (let b = 0; b < resamples; b++) {
-    for (const side of out) {
-      counts.fill(0);
-      let i = 0;
-      for (const stratum of l.strata) {
-        for (let n = 0; n < stratum.length; n++) {
-          const f = stratum[Math.floor(random() * stratum.length)]!;
-          side.picks[b * F + i++] = f;
-          for (let t = 0; t < K; t++) counts[t]! += l.counts[f * K + t]!;
-        }
-      }
-      for (let t = 0; t < K; t++) side.inverse[b * K + t] = 1 / counts[t]!;
+/** Each family's contribution to a side's score (or, given differences, to B − A): 100/6 · Σ over tracks of its sum / the track's task count. */
+function contributions(l: Layout, sums: Float64Array, inverseTrackCounts: Float64Array, out: Float64Array[]) {
+  for (const [h, stratum] of l.strata.entries()) {
+    const z = out[h]!;
+    for (let i = 0; i < stratum.length; i++) {
+      const base = stratum[i]! * K;
+      let s = 0;
+      for (let t = 0; t < K; t++) s += sums[base + t]! * inverseTrackCounts[t]!;
+      z[i] = 100 * s / K;
     }
   }
   return out;
 }
 
-/** Score samples of one side, or of the difference when `sums` holds per-family differences: 100 × the mean over tracks of the drawn mean. */
-function bootstrapScores(sums: Float64Array, d: Draws, F: number, resamples: number, out: Float64Array, sign: number) {
-  const acc = new Float64Array(K);
-  for (let b = 0; b < resamples; b++) {
-    acc.fill(0);
-    const offset = b * F;
-    for (let i = 0; i < F; i++) {
-      const base = d.picks[offset + i]! * K;
-      for (let t = 0; t < K; t++) acc[t]! += sums[base + t]!;
-    }
-    let s = 0;
-    for (let t = 0; t < K; t++) s += acc[t]! * d.inverse[b * K + t]!;
-    out[b]! += sign * 100 * s / K;
-  }
+/** 1 / the number of tasks on each track. */
+export function inverseTrackCounts(l: Layout) {
+  const out = new Float64Array(K);
+  for (let f = 0; f < l.families; f++) for (let t = 0; t < K; t++) out[t]! += l.counts[f * K + t]!;
+  for (let t = 0; t < K; t++) out[t] = 1 / out[t]!;
+  return out;
 }
-
-export type Interval = { lo: number; hi: number } | null;
 
 /**
  * The decision rule on one pair of runs, given as per-family, per-track sums
- * of task values (`a`, `b`). Paired: one draw of families serves both sides.
- * Unpaired: each side draws its own. Kept in one place so it can be replaced.
+ * of task values (`a`, `b`). Paired: the standard's own interval over the
+ * paired differences. Unpaired: the proposal described in `ruleDescription`.
  */
-export function decide(l: Layout, a: Float64Array, b: Float64Array, paired: boolean, options: RuleOptions, cached?: Draws[]): Interval {
-  if (l.withheld) return null;
-  const d = cached ?? draws(l, options.resamples, paired ? 1 : 2);
-  const samples = new Float64Array(options.resamples);
-  if (paired) {
-    const diff = new Float64Array(a.length);
-    for (let i = 0; i < a.length; i++) diff[i] = b[i]! - a[i]!;
-    bootstrapScores(diff, d[0]!, l.families, options.resamples, samples, 1);
-  } else {
-    bootstrapScores(a, d[0]!, l.families, options.resamples, samples, -1);
-    bootstrapScores(b, d[1]!, l.families, options.resamples, samples, 1);
-  }
-  samples.sort();
-  const sorted = samples as unknown as number[];
-  const lo = quantileSorted(sorted, options.alpha / 2);
-  const hi = quantileSorted(sorted, 1 - options.alpha / 2);
-  if (hi - lo < 1e-10) return null;
-  return { lo, hi };
-}
+const scratch = new WeakMap<Layout, { inverse: Float64Array; diff: Float64Array; x: Float64Array[]; y: Float64Array[] }>();
 
-/** A deterministic seed per scenario, so a cell gives the same figures whatever else is evaluated with it. */
-export function scenarioSeed(seed: number, parts: (string | number)[]) {
-  let h = 0x811c9dc5;
-  for (const ch of seed + '|' + parts.join('|')) {
-    h ^= ch.charCodeAt(0);
-    h = Math.imul(h, 0x01000193) >>> 0;
+export function decide(l: Layout, a: Float64Array, b: Float64Array, paired: boolean, options: RuleOptions): Interval {
+  if (l.withheld) return null;
+  if (!scratch.has(l)) {
+    const buffers = () => l.strata.map(s => new Float64Array(s.length));
+    scratch.set(l, { inverse: inverseTrackCounts(l), diff: new Float64Array(l.families * K), x: buffers(), y: buffers() });
   }
-  return h >>> 0;
+  const { inverse, diff, x: bx, y: by } = scratch.get(l)!;
+  if (paired) {
+    for (let i = 0; i < a.length; i++) diff[i] = b[i]! - a[i]!;
+    return familyTInterval(contributions(l, diff, inverse, bx), options.alpha).interval;
+  }
+  const x = familyStratifiedSum(contributions(l, a, inverse, bx));
+  const y = familyStratifiedSum(contributions(l, b, inverse, by));
+  const variance = x.variance + y.variance;
+  if (Math.sqrt(variance) < 1e-10) return null;
+  const df = variance ** 2 / ((x.variance ** 2) / x.df + (y.variance ** 2) / y.df);
+  const half = studentQuantile(1 - options.alpha / 2, Math.max(1, df)) * Math.sqrt(variance);
+  const estimate = y.estimate - x.estimate;
+  return { lo: estimate - half, hi: estimate + half };
 }
 
 function gaussian(random: () => number) {
@@ -191,27 +167,41 @@ export type CellResult = {
   se: number;
 };
 
-/** Precomputed per design: the layout and the standard's bootstrap draws, shared by every scenario on it. */
-export type Prepared = { layout: Layout; draws: Draws[] | null };
+/** A design's layout, shared by every scenario on it. */
+export type Prepared = { layout: Layout };
 
-export function prepare(cell: Cell, resamples: number, paired: boolean): Prepared {
-  const l = layout(cell.families, cell.tasksPerFamily);
-  return { layout: l, draws: l.withheld ? null : draws(l, resamples, paired ? 1 : 2) };
+export function prepare(cell: Cell): Prepared {
+  return { layout: layout(cell.families, cell.tasksPerFamily) };
 }
 
 /** Simulate `simulations` pairs of runs of one design under `model` and apply the decision rule to each. */
 export function simulateCell(model: Model, cell: Cell, options: RuleOptions & { simulations: number; seed: number }, prepared?: Prepared): CellResult {
   const { families: F, tasksPerFamily: T, repeats: R } = cell;
-  const p = prepared ?? prepare(cell, options.resamples, model.paired);
-  const l = p.layout;
-  const gauss = gaussian(rng(scenarioSeed(options.seed, [F, T, R, model.mu0, model.familyVariance, model.taskVariance, model.heterogeneityVariance, model.heterogeneityFamilyShare, model.effect, String(model.paired)])));
+  const l = (prepared ?? prepare(cell)).layout;
+  const scenario = [F, T, R, model.mu0, model.familyVariance, model.taskVariance, model.heterogeneityVariance, model.heterogeneityFamilyShare, model.effect, String(model.paired)].join('|');
+  // Effects and trial outcomes draw from separate streams, each fixed by the seed and the scenario.
+  const gauss = gaussian(stream(options.seed, 'effects|' + scenario));
+  const uniform = stream(options.seed, 'trials|' + scenario);
   const sdF = Math.sqrt(model.familyVariance);
   const sdT = Math.sqrt(model.taskVariance);
   const sdHF = Math.sqrt(model.heterogeneityFamilyShare * model.heterogeneityVariance);
   const sdHT = Math.sqrt((1 - model.heterogeneityFamilyShare) * model.heterogeneityVariance);
-  // Effects and trial outcomes draw from separate streams, each fixed by the seed and the scenario.
-  const uniform = rng(scenarioSeed(options.seed, ['bernoulli', F, T, R, model.mu0, model.familyVariance, model.taskVariance, model.heterogeneityVariance, model.heterogeneityFamilyShare, model.effect, String(model.paired)]));
-  const passes = (prob: number) => { let k = 0; for (let r = 0; r < R; r++) if (uniform() < prob) k++; return k; };
+  // A binomial count by inversion: one uniform per task and side, not one per repeat.
+  const passes = (prob: number) => {
+    if (prob >= 1) return R;
+    if (prob <= 0) return 0;
+    const u = uniform();
+    const odds = prob / (1 - prob);
+    let term = (1 - prob) ** R;
+    let cdf = term;
+    let k = 0;
+    while (u >= cdf && k < R) {
+      term *= (R - k) / (k + 1) * odds;
+      k++;
+      cdf += term;
+    }
+    return k;
+  };
   const value = (t: number, k: number) => t === RELIABILITY ? Number(k === R) : k / R;
   const a = new Float64Array(F * K);
   const b = new Float64Array(F * K);
@@ -232,7 +222,7 @@ export function simulateCell(model: Model, cell: Cell, options: RuleOptions & { 
         b[f * K + t]! += value(t, passes(expit(model.mu0 + uB + vB + model.effect + w)));
       }
     }
-    const interval = l.withheld ? null : decide(l, a, b, model.paired, options, p.draws ?? undefined);
+    const interval = l.withheld ? null : decide(l, a, b, model.paired, options);
     if (!interval) { withheld++; continue; }
     const up = interval.lo > 0;
     const down = interval.hi < 0;

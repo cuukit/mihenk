@@ -91,10 +91,11 @@ export function estimateFromPasses(passes: number[], repeats: number, seed: numb
   const implied = normalExpectation(x => expit(x) ** repeats + (1 - expit(x)) ** repeats, fit.mu, sd2);
   const allOrNothingSe = Math.sqrt(implied * (1 - implied) / n);
   const notes: string[] = [
-    `Family variance cannot be estimated here: tasks are treated as independent, so the between-task variance holds family and task variance together, and the intervals are too narrow if families are correlated.`,
+    `Family variance cannot be estimated here: tasks are treated as independent, so the between-task variance holds family and task variance together, and these intervals ignore families: too narrow if families are correlated.`,
     `One baseline is fitted across all tracks; tracks that differ in difficulty add to the between-task variance.`,
   ];
   if (n < WEAK_BELOW) notes.unshift(`Weak: ${n} tasks (fewer than ${WEAK_BELOW}). Plan over the whole interval, not the point estimate.`);
+  if (n < 2 * WEAK_BELOW) notes.push(`With few tasks the variance estimate is right-skewed: at 30 tasks of three repeats it averaged about 30% above the true value while its median was close, and about 8% of estimates were zero (docs/power.md).`);
   if (fit.capped) notes.push(`The pass rates vary as much as they can (all-or-nothing tasks): the logit variance is capped at ${MAX_SD ** 2}, and a logit-normal model fits poorly.`);
   if (m.allOrNothing > implied + 2 * allOrNothingSe) {
     notes.push(`${r4(100 * m.allOrNothing)}% of tasks passed every repeat or none, against ${r4(100 * implied)}% under the fitted model: outcomes look bimodal per task, which the model does not describe.`);

@@ -1,12 +1,47 @@
 # Power analysis for the 1.0 candidate (experimental)
 
+## First finding: the earlier interval called too many differences
+
+Revision 2 first reported Harness Lift with a nominal 95% **percentile
+bootstrap** of whole families. Simulating that rule showed that it calls a
+difference between two identical participants far more often than 5% when
+families are few. That is the known small-cluster behaviour of any percentile
+cluster bootstrap: its variance carries a factor (F − 1)/F, and it uses a
+normal quantile where a t quantile belongs. Its false-positive rate is about
+P(|t₍F−1₎| > 1.96·√((F − 1)/F)):
+
+| Families | 5 | 10 | 20 | 40 | 60 | 80 | 120 |
+|---|---|---|---|---|---|---|---|
+| Percentile bootstrap (predicted) | 0.154 | 0.096 | 0.071 | 0.060 | 0.057 | 0.055 | 0.053 |
+
+It is near nominal only from about 80 families on. A difference it called with
+10 or 20 families was much weaker evidence than its "95%" claimed, and its
+power was overstated to the same degree.
+
+**The standard now uses a Student t interval over families** (`family-t`,
+docs/standard.md, Uncertainty). This tool simulates that rule by calling the
+same function `lift` uses (`familyTInterval` in `src/standard/scoring.ts`).
+These are the measured false-positive rates of the t interval. The settings
+were: six tasks per family, three repeats, baseline 0.5, family variance 0.5,
+task variance 1, seed 3 and 10,000 simulations each.
+
+| Families | 5 | 10 | 20 | 40 | 80 |
+|---|---|---|---|---|---|
+| Paired (the standard's rule) | 0.047 ± 0.002 | 0.050 ± 0.002 | 0.049 ± 0.002 | 0.049 ± 0.002 | 0.051 ± 0.002 |
+| Unpaired (proposal) | 0.051 ± 0.002 | 0.045 ± 0.002 | 0.052 ± 0.002 | 0.053 ± 0.002 | 0.051 ± 0.002 |
+
+(± one standard error.) All are within two standard errors of 0.05, except
+unpaired at 10 families, which is slightly conservative. The tests check the
+paired rule at 5, 10, 20, 40 and 160 families, with 4,000 simulations each.
+
+## What the tool does
+
 `mihenk standard power` estimates how many task **families**, tasks per family
 and repeats a comparison needs before the standard's own interval can tell two
-participants apart, and how often that interval calls a difference that is not
-there. It answers a planning question with a model. It never measures a
-harness, and nothing it prints is a result: the output carries
-`status: "experimental"` and `publishable: false`, like every other output of
-the candidate.
+participants apart. It also reports how often that interval calls a difference
+that is not there. It answers a planning question with a model. It never
+measures a harness, and nothing it prints is a result: the output carries
+`status: "experimental"` and `publishable: false`.
 
 The earlier planning figure for the suite size was an assumption, not a
 minimum. This tool replaces it with a figure that follows from four inputs: the
@@ -60,72 +95,60 @@ or more tasks covers every track; a smaller family covers some tracks only.
 This matters, because the standard stratifies families by the set of tracks they
 cover and shows **no interval when any stratum has fewer than five families**.
 With one task per family there are six strata, so 30 families is the least that
-gives an interval at all; with three tasks per family there are two. A
-simulation with no interval counts as no call, and the share is reported as
-`withheld`.
+gives an interval at all; with three tasks per family there are two. Each
+stratum also costs a degree of freedom. A simulation with no interval counts as
+no call, and the share is reported as `withheld`.
 
 ## The decision rule
 
-For the paired design the rule is the one `standard lift` reports today, not a
-new one: the nominal 95% percentile interval of B − A from a bootstrap of whole
-families, stratified by track set, with the same stratum floor, the same
-withholding rules and the standard's own seed (20261210) for every simulated
-pair, as a real run would get. A difference is **called** when the interval
-excludes zero. A test pins it: on the same data it reproduces `lift`'s interval
-draw for draw.
+Paired, the rule is the one `standard lift` reports: the 95% Student t
+interval over the families' paired contributions, stratified by track set,
+with families − strata degrees of freedom and the same five-family floor. A
+difference is **called** when the interval excludes zero. The tool calls the
+standard's own function; a test checks that the interval it gets equals
+`lift`'s on the same runs. `--alpha` sets the level (0.05 matches the
+standard).
 
-Two settings differ by default, both echoed in the output: 1,000 draws instead
-of the standard's 10,000 (`--resamples` goes up to 10,000), and `--alpha`,
-which sets the interval's level (0.05 matches the standard).
-
-The **unpaired** rule (each side's families resampled on its own) is a proposal:
-the standard never compares runs over different tasks. It lives in one function
-(`decide` in `src/standard/power/simulate.ts`) so it can be replaced.
+The **unpaired** rule is a proposal, because the standard never compares runs
+over different tasks. Each side's stratified variance is estimated on its own,
+the two are added, and the degrees of freedom are Welch–Satterthwaite's. It
+lives in `decide` in `src/standard/power/simulate.ts`.
 
 **Power** is the share of simulations whose interval lies wholly on the side of
 the true effect. `wrongSign` is the share that calls the opposite side.
 **The false-positive rate** is the share of simulations between two identical
 participants (no effect, no heterogeneity) whose interval excludes zero. It is
-reported next to every power figure. A rule that calls differences too often is
-not powerful but wrong, so `--solve` passes over any design whose false-positive
-rate exceeds alpha by more than two Monte Carlo standard errors (marked `!` in
-the table).
-
-### What the rule does at small designs
-
-The standard already says that a percentile bootstrap over few families
-under-covers. Simulation puts numbers on it. These were measured with the tool
-under one model (baseline 0.5, family variance 0.5, task variance 1, three
-repeats, no effect, 2,000 simulations, 1,000 draws, seed 3). They describe the
-rule, not any harness:
-
-| Design (families × tasks) | Paired false-positive rate | Unpaired |
-|---|---|---|
-| 5 × 6 | 0.154 | 0.108 |
-| 10 × 6 | 0.100 | 0.074 |
-| 20 × 6 | 0.072 | 0.066 |
-| 40 × 6 | 0.049 | 0.056 |
-| 80 × 6 | 0.059 | 0.055 |
-| 30 × 1 (six strata of five) | 0.106 | 0.082 |
-
-(Standard error about 0.005 each.) At the five-family floor the nominal 95%
-interval calls a non-existent difference about three times as often as it
-claims. Below about 40 families the rule over-detects, and so its power there
-is overstated. The floor of five is a floor for showing an interval, not one for
-trusting it. A test records this finding; it is not a tolerance.
+reported with its standard error next to every power figure, from
+`--null-simulations` (default 10,000) simulations per design.
 
 ## Reading the output
 
 Each row of the grid: families, tasks per family, repeats, tasks, trials (both
 participants, every task and repeat), `E[diff]`, power ± its Monte Carlo
-standard error, the false-positive rate, the withheld share, and, with
-`--cost-per-trial` and `--minutes-per-trial`, the total cost and the hours if
-the trials run one after another.
+standard error, the false-positive rate ± its standard error, the withheld
+share, and, with `--cost-per-trial` and `--minutes-per-trial`, the total cost
+and the hours if the trials run one after another.
+
+A `!` after a false-positive rate means the rate is significantly above alpha:
+the lower Clopper–Pearson bound exceeds alpha, at one-sided 95% confidence
+Bonferroni-adjusted over the designs shown. The flag is descriptive. It
+excludes nothing, and with the adjustment a calibrated grid shows a flag by
+chance in under 5% of analyses.
 
 `--solve` evaluates designs from the fewest trials up and reports the first that
-reaches `--power` (default 0.8) without over-detecting. With 400 simulations a
-power near 0.8 is known to about ±0.04, so a design just above the target may
-be just below it. Raise `--simulations` for a decision.
+reaches `--power` (default 0.8) and is **eligible**. A design is eligible only
+if the one-sided 95% Clopper–Pearson upper bound of its false-positive rate is
+at most alpha + `--fpr-margin` (default 0.01). That asks for evidence that the
+rule is calibrated there, not only for the absence of evidence against it. With
+10,000 null simulations a design whose true rate is exactly 0.05 fails this test
+by chance about 0.2% of the time, so a search through a few designs rarely
+skips a good one. `--solve` refuses, with "increase --null-simulations", when
+there are so few null simulations that a design whose rate is exactly alpha
+would be excluded by chance more than 1% of the time.
+
+Power has Monte Carlo error too. With the default 1,000 simulations a power
+near 0.8 is known to about ±0.025, so a design just above the target may be just
+below it. Raise `--simulations` for a decision.
 
 With `--solve`, a **sensitivity view** solves again while varying the two least
 known inputs, the others held fixed:
@@ -137,8 +160,13 @@ known inputs, the others held fixed:
   0.25, 0.5), with δ solved again so the mean effect in points stays the same.
 
 `--json` prints everything machine-readable, with every assumption echoed:
-seed, simulations, draws, alpha, the rule and whether the standard has it, the
-model's parameters in both forms, and, with `--from`, the estimates.
+seed, simulations, null simulations, alpha, the margin, the rule and whether
+the standard has it, the interval method, the model's parameters in both forms,
+and, with `--from`, the estimates.
+
+Random numbers come from separate sfc32 streams (128-bit state) seeded through
+splitmix32 from the seed and the stream's name. A design's figures depend only
+on the seed and its own parameters, not on what else is evaluated with it.
 
 ## Why families matter more than tasks
 
@@ -146,7 +174,8 @@ Tasks of one family share a code base, so their outcomes move together. With
 `T` tasks per family and a within-family correlation ρ, a family of `T` tasks
 carries the information of about `T / (1 + (T − 1)ρ)` independent tasks, which
 can never exceed 1/ρ. Past that, more tasks in the same families buy almost
-nothing. More families keep adding information.
+nothing. More families keep adding information, and each adds a degree of
+freedom to the interval.
 
 Which correlation counts depends on the design:
 
@@ -167,7 +196,8 @@ more power than the reverse.
     standard power --from RESULT... --suite DIR (--family-share S | --family-var V) --effect POINTS
 
 `RESULT` is a result file written by `standard run` or `pair`, or a folder
-holding such files. Each run is validated as the scoring engine validates it,
+holding such files. The file's record marker and its `.record/` folder are not
+needed and not read. Each run is validated as the scoring engine validates it,
 against the suite given with `--suite`, and must have that suite's fingerprint.
 The first run (in a pair file, the reference) provides the parameters; every
 run's estimate is shown.
@@ -185,10 +215,14 @@ How far to trust it:
 - **Below 10 tasks no estimate is made**, because a variance from so few
   tasks fits almost any value. The bundled suites have six tasks and are refused.
 - Below 30 tasks the estimate is labelled **weak**.
+- **The estimate is right-skewed with few tasks.** We simulated 2,000 suites of
+  30 tasks with three repeats and a true logit variance of 1. The estimate
+  averaged 1.31 (31% high) and its median was 0.97; 8% of the estimates were
+  zero. At 100 tasks it averaged 1.08. The output notes this below 60 tasks.
 - Every estimate carries a 95% bootstrap interval over tasks. The variance
   interval is taken on the proportion scale and converted at the point
-  baseline. It treats tasks as independent, so with correlated families it is
-  too narrow.
+  baseline. **It ignores families**, so with correlated families it is too
+  narrow; the output says so on the same line.
 - **Family variance cannot be estimated** from these runs: the estimate holds
   family and task variance together. You give the family's share of it
   (`--family-share`) or the family variance itself, and then vary it in the
@@ -203,7 +237,8 @@ How far to trust it:
 
 - It assumes its model. Real harness outcomes may be **bimodal per task** (a
   task is solved every time or never), effects may depend on difficulty, and
-  tracks differ. Power under another model can be lower.
+  tracks differ. Power and the false-positive rate under another model can
+  differ.
 - Estimates from a handful of tasks are weak, and the family share is a guess
   until a suite with many families has been run.
 - It plans the interval the standard reports. It says nothing about task
@@ -217,9 +252,10 @@ the logit scale, an effect must keep the participant's rate inside (0, 100),
 and repeats must be 3 to 100 (the standard's own range). A grid has at most 200
 designs, families up to 2,000 and tasks per family up to 200, and the smallest
 design needs six tasks. Before simulating, the command estimates its work and
-refuses an analysis that would take more than a couple of minutes, saying what
-to lower. The defaults (400 simulations, 1,000 draws) run a 24-design grid in a
-few seconds.
+refuses an analysis that would take more than a few minutes, saying what to
+lower. With the defaults (1,000 simulations, 10,000 null simulations) a
+24-design grid takes about 16 seconds, and `--solve` with the sensitivity view
+about 8.
 
 ## Worked example (illustrative)
 
@@ -234,21 +270,20 @@ some currency and takes 6 minutes:
       --tasks-per-family 3,6,12 --repeats 3,5 --cost-per-trial 0.4 \
       --minutes-per-trial 6 --solve
 
-Part of the grid (same parameters, without `--solve`; seed 1, 400 simulations):
+Part of the grid (same parameters, without `--solve`; seed 1):
 
-    families  tasks/fam  repeats  tasks  trials  E[diff]        power  false+
-          10         12        5    120    1200     7.65  0.620±0.024  0.098!
-          20          6        3    120     720     7.95  0.557±0.025  0.083!
-          40          3        3    120     720     7.95  0.568±0.025   0.055
-          20         12        3    240    1440     7.95  0.770±0.021  0.077!
-          40          6        3    240    1440     7.95  0.785±0.021   0.060
-          80          3        3    240    1440     7.95  0.853±0.018   0.065
+    families  tasks/fam  repeats  tasks  trials  E[diff]        power       false+
+          10         12        5    120    1200     7.65  0.488±0.016  0.050±0.002
+          40          3        5    120    1200     7.65  0.700±0.014  0.050±0.002
+          20         12        3    240    1440     7.95  0.712±0.014  0.046±0.002
+          40          6        3    240    1440     7.95  0.815±0.012  0.049±0.002
+          80          3        3    240    1440     7.95  0.838±0.012  0.051±0.002
 
-At 1,440 trials, 80 families of 3 tasks reach more power than 20 families of
-12, and only the designs with 40 or more families keep the false-positive rate
-near 5%. `--solve` chose 80 × 3 × 3 (1,440 trials, cost 576, 144 hours). The
-sensitivity view kept that answer across family shares from 0 to 1, with power
-from 0.88 down to 0.82. With a constant effect (τ² = 0) the cheapest design
-fell to 40 × 3 × 5 (1,200 trials). Under these made-up inputs, the number of
-families decides the design, and the rule's behaviour below 40 families matters
-as much as its power.
+At 1,200 trials, 40 families of 3 tasks reach 0.70 against 0.49 for 10
+families of 12. At 1,440 trials, 80 × 3 beats 20 × 12. Every design keeps its
+false-positive rate near 5%. `--solve` chose 80 × 3 × 3 (1,440 trials, cost
+576, 144 hours). The sensitivity view kept 80 × 3 × 3 for most family shares
+and heterogeneities, with power from 0.81 to 0.88. At a family share of 0.75
+it moved to 80 × 3 × 5: 80 × 3 × 3 fell just short of 0.8 there, within Monte
+Carlo error. Under these made-up inputs, the number of families decides the
+design.

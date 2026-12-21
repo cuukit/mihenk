@@ -3,16 +3,18 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { main } from '../src/cli.js';
 import { rng } from '../src/figures/stats.js';
-import { powerMain } from '../src/standard/power/command.js';
+import { clopperPearson, powerMain } from '../src/standard/power/command.js';
+import { clopperPearson as referenceBounds } from '../src/figures/stats.js';
 import { estimateFromPasses, MIN_TASKS, taskPasses, WEAK_BELOW } from '../src/standard/power/estimate.js';
 import { effectLogit, expit, iccs, logit, marginal, medianLogit, variancesFromIccs } from '../src/standard/power/model.js';
 import { closedFormPower, decide, layout, simulateCell, type Cell, type Model } from '../src/standard/power/simulate.js';
-import { lift, RESAMPLES } from '../src/standard/scoring.js';
+import { lift } from '../src/standard/scoring.js';
+import { studentCdf, studentQuantile } from '../src/standard/student.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { REVISION, STANDARD, TRACKS, type Run, type Suite, type Trial } from '../src/standard/types.js';
 import { tempDir } from './helpers/env.js';
 
-const RULE = { resamples: 1000, alpha: 0.05 };
+const RULE = { alpha: 0.05 };
 const model = (over: Partial<Model> & { baseline?: number } = {}): Model => {
   const { baseline = 0.5, ...rest } = over;
   const familyVariance = rest.familyVariance ?? 0;
@@ -34,7 +36,7 @@ async function power(...args: string[]) {
   return result;
 }
 
-const SMALL = ['--baseline', '0.5', '--family-icc', '0.1', '--task-icc', '0.2', '--effect', '10', '--families', '10,20', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '60', '--resamples', '200'];
+const SMALL = ['--baseline', '0.5', '--family-icc', '0.1', '--task-icc', '0.2', '--effect', '10', '--families', '10,20', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '60', '--null-simulations', '200'];
 
 describe('power model', () => {
   it('converts ICCs to variances and back', () => {
@@ -56,8 +58,26 @@ describe('power model', () => {
   });
 });
 
+describe('Student t', () => {
+  it('matches published 97.5% quantiles to 1e-6', () => {
+    const table: [number, number][] = [[1, 12.706204736], [2, 4.302652730], [4, 2.776445105], [9, 2.262157163], [30, 2.042272456], [120, 1.979930405]];
+    for (const [df, q] of table) expect(Math.abs(studentQuantile(0.975, df) - q)).toBeLessThan(1e-6);
+    expect(studentQuantile(0.025, 9)).toBeCloseTo(-2.262157163, 6);
+    expect(studentCdf(2.776445105, 4)).toBeCloseTo(0.975, 8);
+    // Fractional df, as Welch–Satterthwaite gives, lies between its neighbours.
+    const q = studentQuantile(0.975, 9.5);
+    expect(q).toBeLessThan(studentQuantile(0.975, 9));
+    expect(q).toBeGreaterThan(studentQuantile(0.975, 10));
+  });
+
+  it('refuses what is not a quantile or a df (abuse case)', () => {
+    for (const p of [0, 1, -1, NaN]) expect(() => studentQuantile(p, 5)).toThrow(/0 < p < 1/);
+    for (const df of [0, 0.5, -3, Infinity, NaN]) expect(() => studentQuantile(0.975, df)).toThrow(/df/);
+  });
+});
+
 describe('the decision rule', () => {
-  it('is the interval standard lift reports, draw for draw', () => {
+  it('is the interval standard lift reports, through the same function', () => {
     // A suite in the simulation's own layout: 12 families of 6 tasks, task i on track i mod 6.
     const F = 12, T = 6, R = 3;
     const l = layout(F, T);
@@ -82,7 +102,7 @@ describe('the decision rule', () => {
       }
       return out;
     };
-    const ours = decide(l, sums(a), sums(b), true, { resamples: RESAMPLES, alpha: 0.05 });
+    const ours = decide(l, sums(a), sums(b), true, { alpha: 0.05 });
     const theirs = lift(suite, a, b).interval;
     expect(theirs).not.toBeNull();
     expect(ours!.lo).toBeCloseTo(theirs!.lo, 9);
@@ -100,9 +120,9 @@ describe('the decision rule', () => {
 describe('statistical correctness', () => {
   it('matches the closed-form power with independent, identical tasks', () => {
     // No family, task or heterogeneity variance: task values are binomial, and with 60 families of six tasks
-    // the bootstrap interval is close to the normal one. Tolerance: three Monte Carlo standard errors
-    // (1500 simulations: about 0.013 each) plus 0.02 for the percentile bootstrap's known under-coverage
-    // at 60 families, which can only raise the simulated rate.
+    // the t interval (59 df) is close to the normal one. Tolerance: three Monte Carlo standard errors
+    // (1500 simulations: about 0.013 each) plus 0.02 for the t quantile (2.00 against 1.96) and the
+    // variance estimated from 60 families rather than known.
     const cell = { families: 60, tasksPerFamily: 6, repeats: 3 };
     const expected = closedFormPower(0.5, 0.56, cell, 0.05);
     const simulated = run({ ...model(), effect: logit(0.56) }, cell, 1500);
@@ -111,16 +131,10 @@ describe('statistical correctness', () => {
     expect(Math.abs(simulated.rate - expected.power)).toBeLessThan(3 * simulated.se + 0.02);
   });
 
-  it('keeps the false-positive rate at alpha when families are many', () => {
-    // 160 families: the bootstrap's under-coverage is negligible. Tolerance: three standard errors of a 5% rate over 1000 simulations.
-    const result = run(model({ familyVariance: 0.5, taskVariance: 1 }), { families: 160, tasksPerFamily: 6, repeats: 3 }, 1000);
-    expect(Math.abs(result.rate - 0.05)).toBeLessThan(3 * Math.sqrt(0.05 * 0.95 / 1000));
-  });
-
-  it('records that the standard rule over-detects with ten families (docs/power.md)', () => {
-    // A finding about the rule, not a tolerance: the percentile bootstrap under-covers with few families.
-    const result = run(model({ familyVariance: 0.5, taskVariance: 1 }), { families: 10, tasksPerFamily: 6, repeats: 3 }, 1000);
-    expect(result.rate).toBeGreaterThan(0.05 + 2 * result.se);
+  it.each([5, 10, 20, 40, 160])('keeps the false-positive rate at alpha with %i families', (families) => {
+    // 4000 simulations: a 5% rate is known to about ±0.0034; the tolerance is three of those. Not tuned: a miss is a finding about the rule.
+    const result = run(model({ familyVariance: 0.5, taskVariance: 1 }), { families, tasksPerFamily: 6, repeats: 3 }, 4000);
+    expect(Math.abs(result.rate - 0.05)).toBeLessThan(3 * Math.sqrt(0.05 * 0.95 / 4000));
   });
 
   it('gains power with effect size, families, tasks and repeats', () => {
@@ -269,7 +283,7 @@ describe('estimates from runs', () => {
       const file = path.join(dir, 'result.json');
       await writeFile(file, JSON.stringify({ runs: [record] }));
       const result = await power('--from', file, '--suite', suiteDir, '--family-share', '0.5', '--effect', '10',
-        '--families', '10', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '40', '--resamples', '200');
+        '--families', '10', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '40', '--null-simulations', '200');
       const [estimate] = result.assumptions.source.from;
       expect(estimate).toMatchObject({ participant: 'reference', tasks: 24, repeats: 3, strength: 'weak' });
       expect(result.assumptions.model.baseline).toBe(estimate.baseline);
@@ -282,13 +296,23 @@ describe('estimates from runs', () => {
 });
 
 describe('the command', () => {
+  it('bounds false-positive rates as Clopper–Pearson does', () => {
+    for (const [x, n] of [[0, 100], [5, 100], [500, 10000], [100, 100]] as const) {
+      const ours = clopperPearson(x, n, 0.05);
+      const theirs = referenceBounds(x, n, 0.05);
+      expect(ours.lo).toBeCloseTo(theirs.lo, 8);
+      expect(ours.hi).toBeCloseTo(theirs.hi, 8);
+    }
+  });
+
+
   it('is reachable from mihenk standard and marks its output experimental', async () => {
     let out = '';
     await main(['standard', 'power', ...SMALL, '--json', '--cost-per-trial', '0.5', '--minutes-per-trial', '3'], s => out += s);
     const result = JSON.parse(out);
     expect(result).toMatchObject({ status: 'experimental', publishable: false });
-    expect(result.assumptions).toMatchObject({ seed: 1, simulations: 60, resamples: 200, alpha: 0.05, design: 'paired' });
-    expect(result.assumptions.decisionRule).toMatchObject({ name: 'paired-family-bootstrap', inStandard: true });
+    expect(result.assumptions).toMatchObject({ seed: 1, simulations: 60, nullSimulations: 200, alpha: 0.05, design: 'paired', intervalMethod: 'family-t' });
+    expect(result.assumptions.decisionRule).toMatchObject({ name: 'paired-family-t', inStandard: true });
     expect(result.grid).toHaveLength(2);
     for (const row of result.grid) {
       expect(row.falsePositiveRate).not.toBeNull();
@@ -300,20 +324,21 @@ describe('the command', () => {
 
   it('solves for the cheapest design and shows how it moves', async () => {
     const result = await power('--baseline', '0.5', '--family-var', '0.5', '--task-var', '1', '--effect', '15', '--families', '10,20,40', '--tasks-per-family', '6',
-      '--repeats', '3', '--solve', '--simulations', '100', '--resamples', '300', '--sensitivity-family-share', '0,1', '--sensitivity-heterogeneity', '0,1');
+      '--repeats', '3', '--solve', '--simulations', '100', '--sensitivity-family-share', '0,1', '--sensitivity-heterogeneity', '0,1');
     expect(result.grid).toBeUndefined();
     expect(result.solve.design).not.toBeNull();
     expect(result.solve.design.power).toBeGreaterThanOrEqual(0.8);
-    expect(result.solve.design.overDetects).toBe(false);
+    expect(result.solve.design.eligible).toBe(true);
+    expect(result.solve.design.falsePositiveUpper).toBeLessThanOrEqual(0.06);
     expect(result.sensitivity.familyShare.map((r: { familyShare: number }) => r.familyShare)).toEqual([0, 1]);
     expect(result.sensitivity.heterogeneity).toHaveLength(2);
     const unpaired = await power(...SMALL, '--unpaired');
-    expect(unpaired.assumptions.decisionRule).toMatchObject({ name: 'unpaired-family-bootstrap', inStandard: false });
+    expect(unpaired.assumptions.decisionRule).toMatchObject({ name: 'unpaired-family-t', inStandard: false });
   });
 
   it('refuses parameters outside the model', async () => {
     const base = SMALL.filter((_, i) => i < 8);
-    const grid = ['--families', '10', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '20', '--resamples', '100'];
+    const grid = ['--families', '10', '--tasks-per-family', '6', '--repeats', '3', '--simulations', '20', '--null-simulations', '100'];
     const with_ = (flag: string, value: string) => {
       const args = [...base];
       const i = args.indexOf(flag);
@@ -329,11 +354,12 @@ describe('the command', () => {
     await expect(with_('--effect', '150')).rejects.toThrow(/--effect/);
     await expect(power(...base, '--families', '1', '--tasks-per-family', '1', '--repeats', '3')).rejects.toThrow(/at least six/);
     await expect(power(...base, '--families', '10', '--tasks-per-family', '6', '--repeats', '2')).rejects.toThrow(/--repeats/);
-    await expect(power(...base, '--families', '1000,2000', '--tasks-per-family', '100,200', '--repeats', '50,100', '--simulations', '20000', '--resamples', '10000'))
+    await expect(power(...base, '--families', '1000,2000', '--tasks-per-family', '100,200', '--repeats', '50,100', '--simulations', '100000'))
       .rejects.toThrow(/would take about \d+ minutes/);
     await expect(power(...base, '--families', '6,7,8,9,10,11,12', '--tasks-per-family', '6,7,8,9,10,11,12', '--repeats', '3,4,5,6,7')).rejects.toThrow(/at most 200/);
     await expect(power(...base, '--families', '999999')).rejects.toThrow(/--families/);
     await expect(power(...base, ...grid, '--simulations', '1e9')).rejects.toThrow(/--simulations/);
+    await expect(power(...base, ...grid, '--solve', '--no-sensitivity')).rejects.toThrow(/increase --null-simulations/);
     await expect(power(...base, ...grid, 'stray')).rejects.toThrow(/Unexpected argument/);
     await expect(power(...base.filter(x => x !== '--effect' && x !== '10'), ...grid)).rejects.toThrow(/exactly one of --effect/);
   });
