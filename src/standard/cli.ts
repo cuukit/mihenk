@@ -17,6 +17,7 @@ const help = `mihenk standard (1.0 candidate, method revision ${REVISION}, exper
         (the reference A and the participant B alternate first by task and repeat)
   score DIR FILE
   lift DIR FILE-A FILE-B        (Harness Lift of B against the reference A)
+  power ...                     (designs that detect a difference: power --help)
 Local mode (the default) runs commands as host processes. It isolates
   nothing: use it only for trusted commands and suites, with absolute paths.
 Docker mode: add --docker-image IMAGE --judge-image IMAGE [--memory-mib N]
@@ -265,6 +266,7 @@ async function reserve(file: string): Promise<FileHandle> {
 export async function standardMain(args: string[], write: (s: string) => unknown): Promise<number> {
   const [action, dir, ...rest] = args;
   if (!action || action === '--help') { write(help); return 0; }
+  if (action === 'power') return (await import('./power/command.js')).powerMain(args.slice(1), write);
   if (!dir) throw new Error(help);
   const set = await loadSuite(dir);
   const { suite, root, suiteHash } = set;
