@@ -124,7 +124,8 @@ tasks/<id>/
   solutions.enc    solutions/ once sealed, with solutions.sha256
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
-                   timeout_minutes, install_scripts, test_files, test_file; a real repository's
+                   timeout_minutes, install_scripts, test_files, test_file,
+                   test_prepare; a real repository's
                    fixture also source: { git, license }
   repo/            a synthetic fixture's source tree; Mihenk makes the git
                    repository from it. A fixture has repo/ or source:, never both
@@ -179,6 +180,9 @@ fixtures/<name>/
 - `test_file: [..., "{{file}}"]`: how to run one test file alone; the
   Lonca arm's `gate.rerun_spec` (docs/adapters/lonca.md). Optional; in the
   fixture's hash, since an arm receives it.
+- `test_prepare: [...]`: what a fresh checkout needs built before
+  `test_file` runs there; the Lonca arm's `gate.rerun_prepare`. Optional,
+  only with `test_file`, no placeholder; in the fixture's hash.
 
 **Real repositories.** Each source URL gets one mirror under Mihenk's cache
 (`<cache>/sources/`), made with `git clone --mirror` and fetched again only

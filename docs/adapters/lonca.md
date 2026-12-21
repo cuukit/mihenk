@@ -82,6 +82,7 @@ login-shell wrapper.
 | `repos[0].path`, `base`, `branch_pattern` | the clone, `origin/main`, `feature/{{issueKey}}-{{slug}}` |
 | `repos[0].gate.commands` | `fixture.gate` (after the install commands, see below); each may take the fixture's `timeout_minutes`, at least 15 |
 | `repos[0].gate.rerun_spec` | `fixture.test_file`, unchanged; only when the fixture has one (below) |
+| `repos[0].gate.rerun_prepare` | `fixture.test_prepare`, unchanged; only when the fixture has one, which it may only beside `test_file` (below) |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
 | `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
@@ -107,6 +108,19 @@ a build that cannot be made in such a checkout has no `test_file`, and the
 key is left out. It reaches no other arm: the Claude Code arms' memory file
 and Lonca's tests guide are unchanged by it. It is in the fixture's hash,
 so a run before it and a run after it are different task revisions.
+
+**`rerun_prepare`.** A fixture whose tests need a build first (workspace
+packages compiled, code generated) carries `test_prepare`, an argv with no
+placeholder, written unchanged as `gate.rerun_prepare`. Lonca runs it once
+in each scratch checkout, after the installed folders are linked and
+before the first test file, for at most 10 minutes (or the gate's timeout,
+if less); one that fails makes the check unchecked, never a finding. The
+checkout's `node_modules` is a real folder whose entries are linked one by
+one, and an entry that is a workspace package leads into the checkout's own
+copy, so what the prepare builds there is what the tests import. Like
+`test_file` it reaches no other arm and is in the fixture's hash: adding
+it changes the fixture's task hashes and the task set's fingerprint, so
+runs from before and after neither resume nor compare.
 
 **Real tasks.** A task on a git-sourced fixture runs on the fixture as that
 task overrides it: its `install`, `test`, `gate`, `protected` and

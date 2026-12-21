@@ -98,6 +98,7 @@ license_excludes: ["**/ee/**"]                  # paths of the repository under 
 timeout_minutes: 15                             # the limit of each grading command
 test_files: { command: [pnpm, vitest, run, "{files}"], match: ["**/*.test.ts"] }   # optional, one line: runs a list of test files for the evidence figure
 test_file: [pnpm, exec, vitest, run, "{{file}}"]  # optional: runs one test file alone; the Lonca arm's gate.rerun_spec
+test_prepare: [pnpm, -r, build]                  # optional, only with test_file: what a fresh checkout needs built first; the Lonca arm's gate.rerun_prepare
 ```
 
 `license` is the repository's SPDX identifier. Manifests, lockfiles and
@@ -136,15 +137,27 @@ characters, at most 100, as Lonca's schema allows, and only with gate
 commands). It is the Lonca arm's `gate.rerun_spec` (docs/adapters/lonca.md),
 which Lonca's configuration agent would otherwise write. Check it the way
 Lonca runs it, never in a built workspace: in a fresh checkout of the base
-with only the installed folders linked, nothing built, no shell.
-`scripts/check-test-file.mjs` does exactly that (`pnpm build`, then
+with the installed folders linked (each `node_modules` made anew, its
+entries linked one by one and its workspace packages led into the
+checkout), nothing built, no shell. `scripts/check-test-file.mjs` does
+exactly that (`pnpm build`, then
 `MIHENK_TASKS=… node scripts/check-test-file.mjs <task-id> <test file>…`;
-`--argv '<json>'` tries a candidate first). If the tests need a build, put
-a quick one in the command (`sh -c '<build> && <runner> "$0"'`); if the
-build cannot be made there (a workspace package reached through a linked
-`node_modules`), leave `test_file` out rather than guess. A command that
-`cd`s into one package must refuse any other path with a message, never
-run it wrongly. It is part of the fixture's hash.
+`--argv '<json>'` and `--prepare '<json>'` try candidates first). A
+command that `cd`s into one package must refuse any other path with a
+message, never run it wrongly. It is part of the fixture's hash.
+
+`test_prepare` is what that checkout needs before `test_file` can run
+there: a build of the workspace packages the tests import, a codegen. It
+is an argv with no `{{…}}` placeholder (it runs once per checkout, for no
+file in particular), allowed only beside `test_file`, and the Lonca arm's
+`gate.rerun_prepare`. Keep it the smallest build that makes a test file
+run, well inside Lonca's 10 minutes; the script runs it once before the
+files and fails when it fails, or when it changed the workspace's tracked
+files through a linked folder (Lonca then calls the check unchecked). If
+no build made in the checkout lets a file run, leave both keys out rather
+than guess. It is part of the fixture's hash too: adding or changing it
+changes the fixture's task hashes and the task set's fingerprint, so runs
+from before and after neither resume nor compare.
 
 `license_excludes` lists globs of paths under a licence other than
 `license` (an enterprise edition's folders, say). Check every LICENSE file

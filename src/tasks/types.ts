@@ -46,6 +46,14 @@ export type Fixture = {
    * It is in the fixture's hash: it changes what an arm receives.
    */
   testFile?: Argv;
+  /**
+   * What a fresh checkout with only its dependencies installed needs before
+   * `testFile` can run there (a build, a codegen): an argv with no
+   * placeholder, run once in each such checkout before its first test
+   * file. The Lonca arm's frozen config carries it as `gate.rerun_prepare`;
+   * no other arm receives it. Only with `testFile`. In the fixture's hash.
+   */
+  testPrepare?: Argv;
   /** The install needs its packages' lifecycle scripts; otherwise npm, pnpm, yarn and bun installs run with --ignore-scripts. */
   installScripts?: boolean;
   /**

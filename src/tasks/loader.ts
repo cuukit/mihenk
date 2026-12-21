@@ -51,6 +51,8 @@ async function readYaml(file: string, problems: string[]): Promise<unknown> {
 /** Lonca's limits on an argv (`argvSchema` in its config schema): each argument 1 to 1,000 characters, at most 100. */
 const TEST_FILE_ARG_MAX = 1000;
 const TEST_FILE_ARGS_MAX = 100;
+/** Any `{{…}}` placeholder: Lonca refuses each of its own in `gate.rerun_prepare`, and an unknown one could only be a mistake. */
+const PLACEHOLDER = /\{\{[^{}]*\}\}/;
 
 export function parseFixture(doc: unknown, file: string): { spec?: Fixture; errors: string[] } {
   const c = new Checker(file);
@@ -105,6 +107,19 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     // Lonca reads it as part of the gate: without gate commands it would be dropped without a word
     if (!gate?.length) c.fail('test_file', 'goes with gate commands (it is written as the gate\'s rerun_spec); this fixture has none');
   }
+  let testPrepare: string[] | undefined;
+  if (o.test_prepare !== undefined && o.test_prepare !== null) {
+    const command = c.argv(o.test_prepare, 'test_prepare');
+    const bad = command?.findIndex((a) => a.length === 0 || a.length > TEST_FILE_ARG_MAX) ?? -1;
+    const hole = command?.findIndex((a) => PLACEHOLDER.test(a)) ?? -1;
+    if (command && command.length > TEST_FILE_ARGS_MAX) c.fail('test_prepare', `must hold at most ${TEST_FILE_ARGS_MAX} arguments, got ${command.length}`);
+    else if (bad >= 0) c.fail(`test_prepare[${bad}]`, `must be 1 to ${TEST_FILE_ARG_MAX} characters, got ${command![bad]!.length}`);
+    // Lonca refuses every placeholder in gate.rerun_prepare: it runs once per checkout, for no file in particular
+    else if (hole >= 0) c.fail(`test_prepare[${hole}]`, `must hold no placeholder ({{…}}): it runs once per checkout, before any test file; got "${command![hole]}"`);
+    else if (command) testPrepare = command;
+    // a prepare with nothing to run after it is a mistake, and Lonca would read it for no command
+    if (o.test_file === undefined || o.test_file === null) c.fail('test_prepare', 'goes with test_file (it readies the checkout that command runs in); this fixture has none');
+  }
   let source: FixtureSource | undefined;
   if (o.source !== undefined && o.source !== null) {
     const so = c.obj(o.source, 'source');
@@ -118,7 +133,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files', 'test_file'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files', 'test_file', 'test_prepare'].includes(k)) c.fail(k, 'is not a fixture key');
   }
   // only a fetched repository can hold material under another licence; a repo/ fixture is the task set's own
   if (licenseExcludes.length && !source) c.fail('license_excludes', 'goes with source: (a git-sourced fixture); a repo/ fixture is the task set\'s own work');
@@ -139,6 +154,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       ...(licenseExcludes.length ? { licenseExcludes } : {}),
       ...(testFiles ? { testFiles } : {}),
       ...(testFile ? { testFile } : {}),
+      ...(testPrepare ? { testPrepare } : {}),
     },
     errors: [],
   };
