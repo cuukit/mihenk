@@ -68,7 +68,7 @@ async function craft(file: string, over: { run?: Record<string, unknown>; runtim
 it('checks the calibration bases and references, balances the order and recomputes scores from raw records', async () => {
   const t = await tempDir('standard-cli');
   try {
-    const file = path.join(t.dir, 'pair.json');
+    let file = path.join(t.dir, 'pair.json');
     const config = ['--participant', 'other', '--model', 'model-independent', '--environment', 'fixture', '--out', file];
     const checked = await cli('check', example, '--', ...reference);
     expect(checked.checked).toBe(6);
@@ -81,9 +81,14 @@ it('checks the calibration bases and references, balances the order and recomput
     expect(saved.runtime.execution).toEqual({ mode: 'trusted-local' });
     expect(saved.runs[1].payload).toMatchObject({ argv: reference, imageId: null });
     expect(Object.keys(saved.runs[1].payload.files)).toEqual(reference);
-    saved.report = { publishable: true, score: -1000 };
-    await writeFile(file, JSON.stringify(saved));
     expect(await cli('score', example, file)).toEqual(result);
+    expect(result.results[0].record.status).toBe('intact-unsigned');
+    // From here on the copies carry no record: edited copies of a recorded file fail their record check (test/standard-record.test.ts).
+    delete saved.record;
+    saved.report = { publishable: true, score: -1000 };
+    const withoutRecord = (value: any) => ({ ...value, unpublishable: expect.any(Array), results: value.results.map((r: any) => ({ ...r, record: expect.anything() })) });
+    await writeFile(file = path.join(t.dir, 'copy.json'), JSON.stringify(saved));
+    expect(await cli('score', example, file)).toEqual(withoutRecord(result));
     const single = path.join(t.dir, 'one.json');
     await writeFile(single, JSON.stringify({ ...saved, runs: saved.runs.slice(0, 1) }));
     const solo = await cli('score', example, single);

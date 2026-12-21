@@ -31,9 +31,12 @@ beside the score, never in it. A runner failure is `infra` only before the
 participant's first invocation, on a Docker daemon or transport error, or
 when the verdict process cannot start or load its grade; anything else after
 the participant starts is a failure. An attempt that stops on `infra` is kept
-as a void attempt and never scored; run files are not signed, so keeping
-evaluators to their void attempts needs an independent runner, which is not
-built.
+as a void attempt and never scored. Every run file gets a record beside it: a
+manifest of hashes, optionally signed with an ed25519 key, that `standard
+verify` checks, so later edits are detectable. A signature does not show that
+the run was honest or the environment the claimed one, so keeping evaluators
+to their void attempts still needs an independent runner, which is not built
+(see [Run records](docs/standard.md#run-records)).
 
 Every report names its execution mode at the top. Local mode isolates nothing:
 submitted code can find the grade through the process list, and a detached
