@@ -25,7 +25,7 @@ The **Mihenk Score** weights the six tracks equally. **Harness Lift** is a
 separate signed difference against a reference the evaluator chooses, only
 between complete runs of the same revision, suite, model and environment, and
 it never changes either score. Intervals are 95% Student t intervals over
-independent task families (families − strata degrees of freedom), withheld
+independent task families (Satterthwaite degrees of freedom over the strata), withheld
 with the reason when the families cannot support one. Operational metrics
 (time, timeouts, questions, resources) sit beside the score, never in it. A runner failure is `infra` only before the
 participant's first invocation, on a Docker daemon or transport error, or

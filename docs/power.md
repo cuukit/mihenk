@@ -30,9 +30,50 @@ task variance 1, seed 3 and 10,000 simulations each.
 | Paired (the standard's rule) | 0.047 ± 0.002 | 0.050 ± 0.002 | 0.049 ± 0.002 | 0.049 ± 0.002 | 0.051 ± 0.002 |
 | Unpaired (proposal) | 0.051 ± 0.002 | 0.045 ± 0.002 | 0.052 ± 0.002 | 0.053 ± 0.002 | 0.051 ± 0.002 |
 
-(± one standard error.) All are within two standard errors of 0.05, except
-unpaired at 10 families, which is slightly conservative. The tests check the
-paired rule at 5, 10, 20, 40 and 160 families, with 4,000 simulations each.
+(± one standard error.) These designs have **one stratum of families of equal
+variance**, the case the table covers. All are within two standard errors of
+0.05, except unpaired at 10 families, which is slightly conservative. The
+tests check the paired rule at 5, 10, 20, 40 and 160 families, with 4,000
+simulations each. (These figures were measured with families − strata degrees
+of freedom; with one stratum that equals the Satterthwaite degrees of freedom
+the rule now uses, so they stand.)
+
+**Strata of unequal variance.** With families − strata degrees of freedom the
+rule was anti-conservative when strata differ in variance: 0.081 for two
+strata of five at SD 1 and 10, about 0.10 when one noisy stratum of five sits
+beside quieter ones. The rule now uses Satterthwaite degrees of freedom.
+Measured on normal contributions with no true difference, 50,000 runs per
+case (± 0.001):
+
+| Strata (families, SD) | families − strata df | Satterthwaite (the rule) |
+|---|---|---|
+| one stratum of 5 | 0.051 | 0.051 |
+| 5 and 5, equal | 0.051 | 0.046 |
+| 5 and 5, SD 1 and 10 | 0.081 | 0.052 |
+| 5, 5 and 5, SD 1, 3, 10 | 0.081 | 0.055 |
+| four of 5, one at SD 10 | 0.094 | 0.054 |
+| 5 at SD 10 and 20 at SD 1 | 0.099 | 0.055 |
+| six of 5, one at SD 10 | 0.097 | 0.054 |
+| 10 and 10, SD 1 and 10 | 0.066 | 0.051 |
+
+**Still off nominal:** where one small stratum dominates the variance, the
+rule is slightly liberal, about 0.054–0.055 against 0.05. With two equal
+strata of five it is slightly conservative, 0.046. The tests pin the first
+three cases to within three standard errors of 0.05. For the last two they
+record the finding as a range, 0.045 to 0.065, without widening a tolerance.
+Through the full model (`--stratum-scale`, 20,000 null simulations, three
+repeats, seed 3), the measured rates were:
+
+| Design | Stratum scale | False-positive rate |
+|---|---|---|
+| 10 × 3 | 1, 4 | 0.044 ± 0.0015 |
+| 20 × 3 | 1, 4 | 0.048 ± 0.0015 |
+| 15 × 2 | 1, 1, 4 | 0.044 ± 0.0015 |
+| 30 × 1 | 4, 1, 1, 1, 1, 1 | 0.045 ± 0.0015 |
+| 10 × 6 | (one stratum) | 0.051 ± 0.0016 |
+
+Binary outcomes over three repeats bound how far one stratum can dominate, so
+there the rule came out slightly conservative.
 
 ## What the tool does
 
@@ -99,11 +140,22 @@ gives an interval at all; with three tasks per family there are two. Each
 stratum also costs a degree of freedom. A simulation with no interval counts as
 no call, and the share is reported as `withheld`.
 
+**Strata of unequal variance.** Families that cover different track sets can
+differ in how much their outcomes spread. `--stratum-scale 1,4` multiplies
+every between-task standard deviation (family, task and heterogeneity) of the
+second stratum's families by 4. The median task stays where it is. Strata are
+in the order the layout gives them: with three tasks per family, families
+covering tracks 1–3 first, then 4–6. Give one value per stratum. Every design
+on the grid must then have the same number of strata. It exists to check the
+rule's false-positive rate when one stratum is noisier. Nothing in a run
+estimates it.
+
 ## The decision rule
 
 Paired, the rule is the one `standard lift` reports: the 95% Student t
 interval over the families' paired contributions, stratified by track set,
-with families − strata degrees of freedom and the same five-family floor. A
+with Satterthwaite degrees of freedom, (Σₕ vₕ)² / Σₕ vₕ²/(nₕ − 1), and the
+same five-family floor. A
 difference is **called** when the interval excludes zero. The tool calls the
 standard's own function; a test checks that the interval it gets equals
 `lift`'s on the same runs. `--alpha` sets the level (0.05 matches the
@@ -111,7 +163,8 @@ standard).
 
 The **unpaired** rule is a proposal, because the standard never compares runs
 over different tasks. Each side's stratified variance is estimated on its own,
-the two are added, and the degrees of freedom are Welch–Satterthwaite's. It
+the two are added, and the Satterthwaite degrees of freedom run over the strata
+of both sides. It
 lives in `decide` in `src/standard/power/simulate.ts`.
 
 **Power** is the share of simulations whose interval lies wholly on the side of

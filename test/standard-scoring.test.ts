@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lift, MIN_FAMILIES_PER_STRATUM, operationalDelta, operationalMetrics, score } from '../src/standard/scoring.js';
+import { familyStratifiedSum, familyTInterval, lift, MIN_FAMILIES_PER_STRATUM, operationalDelta, operationalMetrics, score } from '../src/standard/scoring.js';
 import { rng } from '../src/figures/stats.js';
 import { REVISION, STANDARD, TRACKS, type Run, type StageResources, type Suite, type Trial } from '../src/standard/types.js';
 
@@ -312,6 +312,29 @@ describe('uncertainty', () => {
     expect(result.interval!.lo).toBeCloseTo(estimate - half, 6);
     expect(result.interval!.hi).toBeCloseTo(estimate + half, 6);
     expect(score(suite, b)).toMatchObject({ intervalMethod: 'family-t', df: 4 });
+  });
+
+  it('gives strata of unequal variance Satterthwaite degrees of freedom, by hand', () => {
+    // Stratum A: 0..4 (s² = 2.5, v = 5·2.5 = 12.5); stratum B: 0, 10, …, 40 (s² = 250, v = 1250).
+    // df = (12.5 + 1250)² / (12.5²/4 + 1250²/4) = 1593906.25 / 390664.0625 ≈ 4.08, not families − strata = 8.
+    const result = familyTInterval([[0, 1, 2, 3, 4], [0, 10, 20, 30, 40]]);
+    const df = 1593906.25 / 390664.0625;
+    expect(result.df).toBeCloseTo(df, 10);
+    expect(result.df).toBeCloseTo(4.0800, 4);
+    expect(result.estimate).toBe(110);
+    expect(result.se).toBeCloseTo(Math.sqrt(1262.5), 10);
+    // t at 4.08 df lies just below t at 4 df (2.7764); the interval is 110 ± t·√1262.5.
+    const t = (result.interval!.hi - 110) / Math.sqrt(1262.5);
+    expect(t).toBeLessThan(2.776445105);
+    expect(t).toBeGreaterThan(2.570581836);
+    expect(t).toBeCloseTo(2.7551, 3);
+    expect(result.interval!.lo).toBeCloseTo(110 - t * Math.sqrt(1262.5), 10);
+  });
+
+  it('withholds when every family contributes the same value, and refuses a stratum of one family (abuse case)', () => {
+    expect(familyTInterval([[2, 2, 2, 2, 2], [3, 3, 3, 3, 3]])).toMatchObject({ interval: null, df: null, withheld: expect.stringMatching(/same value/) });
+    expect(() => familyStratifiedSum([[1, 2, 3], [4]])).toThrow(/fewer than two families/);
+    expect(() => familyStratifiedSum([[]])).toThrow(/fewer than two families/);
   });
 
   it('counts families, not tasks: tasks that move together in a family widen the interval', () => {

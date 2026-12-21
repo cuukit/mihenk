@@ -189,39 +189,49 @@ export const INTERVAL_LEVEL = 0.95;
 
 /**
  * A stratified sum over independent families: the estimate is the sum of the
- * families' contributions, its variance Σₕ nₕ·sₕ² (sₕ² the sample variance of
- * the contributions in stratum h, divisor nₕ − 1), with families − strata
- * degrees of freedom: each stratum spends one on its own mean, as in
- * design-based inference for stratified cluster samples.
+ * families' contributions, its variance Σₕ vₕ with vₕ = nₕ·sₕ² (sₕ² the
+ * sample variance of the contributions in stratum h, divisor nₕ − 1). The
+ * degrees of freedom are Satterthwaite's, (Σ vₕ)² / Σ vₕ²/(nₕ − 1): with
+ * strata of unequal variance the plain families − strata overstates them, and
+ * a stratum of five noisy families then dominates an interval that claims
+ * far more freedom than it has. `dfTerms` is Σ vₕ²/(nₕ − 1), for combining
+ * two such sums. A stratum of one family has no variance estimate at all, so
+ * it is refused rather than counted as zero.
  */
 export function familyStratifiedSum(strata: ArrayLike<number>[]) {
   let estimate = 0;
   let variance = 0;
-  let families = 0;
+  let dfTerms = 0;
   for (const z of strata) {
     const n = z.length;
+    if (n < 2) throw new Error('A stratum of fewer than two families has no variance estimate');
     let sum = 0;
     for (let i = 0; i < n; i++) sum += z[i]!;
     const m = sum / n;
     let squares = 0;
     for (let i = 0; i < n; i++) squares += (z[i]! - m) ** 2;
+    const v = n * squares / (n - 1);
     estimate += sum;
-    variance += n > 1 ? n * squares / (n - 1) : 0;
-    families += n;
+    variance += v;
+    dfTerms += v * v / (n - 1);
   }
-  return { estimate, variance, df: families - strata.length };
+  return { estimate, variance, dfTerms, df: dfTerms > 0 ? variance * variance / dfTerms : null };
 }
 
 /**
  * The decision interval of a score and of Harness Lift: a Student t interval
- * over the families' contributions, stratified as above. It replaces the
- * percentile bootstrap of whole families, which, like any percentile cluster
- * bootstrap, is too narrow with few families: by its own
- * (F − 1)/F variance and a normal quantile where a t quantile belongs, it
- * calls a difference between identical participants about 15% of the time
- * with five families and 10% with ten, against a nominal 5%
- * (docs/standard.md, Uncertainty). Kept in one function so the power
- * analysis simulates exactly this rule.
+ * over the families' contributions, stratified as above, with Satterthwaite
+ * degrees of freedom. It replaces the percentile bootstrap of whole families,
+ * which, like any percentile cluster bootstrap, is too narrow with few
+ * families: by its own (F − 1)/F variance and a normal quantile where a t
+ * quantile belongs, it calls a difference between identical participants
+ * about 15% of the time with five families and 10% with ten, against a
+ * nominal 5% (docs/standard.md, Uncertainty). Kept in one function so the
+ * power analysis simulates exactly this rule. When every family of every
+ * stratum contributes the same value there is no spread to estimate and no
+ * interval. The df is never below the smallest nₕ − 1 that carries variance
+ * (at least 4 under the five-family floor); the clamp at 1 only guards the
+ * arithmetic.
  */
 export function familyTInterval(strata: ArrayLike<number>[], alpha = 1 - INTERVAL_LEVEL) {
   if (!strata.length || strata.some(z => z.length < MIN_FAMILIES_PER_STRATUM)) {
@@ -229,8 +239,8 @@ export function familyTInterval(strata: ArrayLike<number>[], alpha = 1 - INTERVA
   }
   const { estimate, variance, df } = familyStratifiedSum(strata);
   const se = Math.sqrt(variance);
-  if (se < 1e-10) return { estimate, se, df, interval: null, withheld: 'No interval: within every stratum the families give the same value' };
-  const half = studentQuantile(1 - alpha / 2, df) * se;
+  if (se < 1e-10 || df === null) return { estimate, se, df: null, interval: null, withheld: 'No interval: within every stratum the families give the same value' };
+  const half = studentQuantile(1 - alpha / 2, Math.max(1, df)) * se;
   return { estimate, se, df, interval: { lo: estimate - half, hi: estimate + half }, withheld: null };
 }
 
@@ -245,7 +255,7 @@ function uncertainty(sides: Observation[][][], weights: number[]) {
   const level = round(100 * INTERVAL_LEVEL);
   const base = { intervalMethod: INTERVAL_METHOD, minFamiliesPerStratum: MIN_FAMILIES_PER_STRATUM };
   const describe = (df: number | null) => `${level}% Student t interval over independent task families, stratified by the set of tracks each family covers, ` +
-    `with families − strata degrees of freedom${df === null ? '' : ` (${df})`}`;
+    `with Satterthwaite degrees of freedom over the strata${df === null ? '' : ` (${Number(df.toFixed(2))})`}`;
   const groups = sides[0]!;
   const missing = groups.flat().filter(x => x.family === undefined).length;
   if (missing) {

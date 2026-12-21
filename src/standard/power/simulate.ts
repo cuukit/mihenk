@@ -23,6 +23,13 @@ export type Model = {
   /** Mean shift of the participant's logit. */
   effect: number;
   paired: boolean;
+  /**
+   * Optional: one factor per stratum (in the layout's stratum order) on every
+   * between-task standard deviation of that stratum's families, so strata can
+   * differ in variance as families covering different tracks may. The median
+   * task stays where it is.
+   */
+  stratumScale?: number[];
 };
 
 export type RuleOptions = { alpha: number };
@@ -32,7 +39,7 @@ export type RuleOptions = { alpha: number };
  * Paired, it is the rule `standard lift` reports, called through the same
  * function (`familyTInterval` in src/standard/scoring.ts): a Student t
  * interval over the families' paired contributions, stratified by track set,
- * families − strata degrees of freedom, withheld when a stratum has fewer
+ * Satterthwaite degrees of freedom, withheld when a stratum has fewer
  * than five families. A difference is called when the interval excludes
  * zero. Unpaired is a proposal: the standard never compares runs over
  * different tasks.
@@ -46,9 +53,9 @@ export function ruleDescription(paired: boolean, options: RuleOptions) {
   const base = `${level}% Student t interval of B minus A over task families, stratified by the set of tracks each family covers; ` +
     `no interval, and so no call, when a stratum has fewer than ${MIN_FAMILIES_PER_STRATUM} families or the families do not vary; a difference is called when the interval excludes zero`;
   return paired
-    ? { name: ruleName(true), inStandard: true, description: base + '; families − strata degrees of freedom. This is the rule `standard lift` reports' +
+    ? { name: ruleName(true), inStandard: true, description: base + '; Satterthwaite degrees of freedom over the strata. This is the rule `standard lift` reports' +
       (options.alpha === 0.05 ? '' : ', which uses 95%; this analysis used another level') }
-    : { name: ruleName(false), inStandard: false, description: base + '; each side\'s variance estimated on its own, Welch–Satterthwaite degrees of freedom. A proposal: the standard compares only runs over the same tasks' };
+    : { name: ruleName(false), inStandard: false, description: base + '; each side\'s variance estimated on its own, Satterthwaite degrees of freedom over the strata of both sides. A proposal: the standard compares only runs over the same tasks' };
 }
 
 const round4 = (x: number) => Number(x.toFixed(4));
@@ -137,7 +144,8 @@ export function decide(l: Layout, a: Float64Array, b: Float64Array, paired: bool
   const y = familyStratifiedSum(contributions(l, b, inverse, by));
   const variance = x.variance + y.variance;
   if (Math.sqrt(variance) < 1e-10) return null;
-  const df = variance ** 2 / ((x.variance ** 2) / x.df + (y.variance ** 2) / y.df);
+  // Satterthwaite over every stratum of both sides.
+  const df = variance ** 2 / (x.dfTerms + y.dfTerms);
   const half = studentQuantile(1 - options.alpha / 2, Math.max(1, df)) * Math.sqrt(variance);
   const estimate = y.estimate - x.estimate;
   return { lo: estimate - half, hi: estimate + half };
@@ -178,7 +186,7 @@ export function prepare(cell: Cell): Prepared {
 export function simulateCell(model: Model, cell: Cell, options: RuleOptions & { simulations: number; seed: number }, prepared?: Prepared): CellResult {
   const { families: F, tasksPerFamily: T, repeats: R } = cell;
   const l = (prepared ?? prepare(cell)).layout;
-  const scenario = [F, T, R, model.mu0, model.familyVariance, model.taskVariance, model.heterogeneityVariance, model.heterogeneityFamilyShare, model.effect, String(model.paired)].join('|');
+  const scenario = [F, T, R, (model.stratumScale ?? []).join(','), model.mu0, model.familyVariance, model.taskVariance, model.heterogeneityVariance, model.heterogeneityFamilyShare, model.effect, String(model.paired)].join('|');
   // Effects and trial outcomes draw from separate streams, each fixed by the seed and the scenario.
   const gauss = gaussian(stream(options.seed, 'effects|' + scenario));
   const uniform = stream(options.seed, 'trials|' + scenario);
@@ -186,6 +194,13 @@ export function simulateCell(model: Model, cell: Cell, options: RuleOptions & { 
   const sdT = Math.sqrt(model.taskVariance);
   const sdHF = Math.sqrt(model.heterogeneityFamilyShare * model.heterogeneityVariance);
   const sdHT = Math.sqrt((1 - model.heterogeneityFamilyShare) * model.heterogeneityVariance);
+  const scaleOf = new Float64Array(F).fill(1);
+  if (model.stratumScale) {
+    if (model.stratumScale.length !== l.strata.length) {
+      throw new Error(`--stratum-scale has ${model.stratumScale.length} values; the design ${F}×${T} has ${l.strata.length} strata`);
+    }
+    for (const [h, stratum] of l.strata.entries()) for (const f of stratum) scaleOf[f] = model.stratumScale[h]!;
+  }
   // A binomial count by inversion: one uniform per task and side, not one per repeat.
   const passes = (prob: number) => {
     if (prob >= 1) return R;
@@ -210,14 +225,15 @@ export function simulateCell(model: Model, cell: Cell, options: RuleOptions & { 
     a.fill(0);
     b.fill(0);
     for (let f = 0; f < F; f++) {
-      const u = sdF * gauss();
-      const uB = model.paired ? u : sdF * gauss();
-      const wF = sdHF ? sdHF * gauss() : 0;
+      const k = scaleOf[f]!;
+      const u = k * sdF * gauss();
+      const uB = model.paired ? u : k * sdF * gauss();
+      const wF = sdHF ? k * sdHF * gauss() : 0;
       for (let j = 0; j < T; j++) {
         const t = l.track[f * T + j]!;
-        const v = sdT * gauss();
-        const vB = model.paired ? v : sdT * gauss();
-        const w = wF + (sdHT ? sdHT * gauss() : 0);
+        const v = k * sdT * gauss();
+        const vB = model.paired ? v : k * sdT * gauss();
+        const w = wF + (sdHT ? k * sdHT * gauss() : 0);
         a[f * K + t]! += value(t, passes(expit(model.mu0 + u + v)));
         b[f * K + t]! += value(t, passes(expit(model.mu0 + uB + vB + model.effect + w)));
       }

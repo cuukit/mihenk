@@ -6,7 +6,7 @@ import { REVISION, STANDARD } from '../types.js';
 import { estimateFrom, type Estimate } from './estimate.js';
 import { effectLogit, iccs, marginal, medianLogit, round, variancesFromIccs } from './model.js';
 import {
-  expectedDifference, prepare, ruleDescription, simulateCell, type Cell, type CellResult, type Model, type Prepared,
+  expectedDifference, layout, prepare, ruleDescription, simulateCell, type Cell, type CellResult, type Model, type Prepared,
 } from './simulate.js';
 
 export const powerHelp = `mihenk standard power (experimental): how many families, tasks and repeats a comparison needs
@@ -26,6 +26,9 @@ Options:
   --heterogeneity-family-share S   its share that a family's tasks share
                           (default: the family share of the difficulty variance)
   --unpaired              the two sides run different tasks (default: paired)
+  --stratum-scale LIST    a factor per stratum on its families' standard
+                          deviations (families of fewer than six tasks fall
+                          into strata by the tracks they cover)
   --families LIST  --tasks-per-family LIST  --repeats LIST   the grid
                           (defaults 10,20,40,80 / 1,3,6,12 / 3,5)
   --solve                 the cheapest design on the grid reaching --power
@@ -71,7 +74,7 @@ function reals(raw: string | undefined, flag: string, min: number, max: number, 
 const options = {
   baseline: { type: 'string' }, 'family-var': { type: 'string' }, 'family-icc': { type: 'string' }, 'family-share': { type: 'string' },
   'task-var': { type: 'string' }, 'task-icc': { type: 'string' }, effect: { type: 'string' }, 'effect-logit': { type: 'string' },
-  'heterogeneity-var': { type: 'string' }, 'heterogeneity-family-share': { type: 'string' }, unpaired: { type: 'boolean' },
+  'stratum-scale': { type: 'string' }, 'heterogeneity-var': { type: 'string' }, 'heterogeneity-family-share': { type: 'string' }, unpaired: { type: 'boolean' },
   families: { type: 'string' }, 'tasks-per-family': { type: 'string' }, repeats: { type: 'string' },
   solve: { type: 'boolean' }, power: { type: 'string' }, alpha: { type: 'string' },
   simulations: { type: 'string' }, 'null-simulations': { type: 'string' }, 'fpr-margin': { type: 'string' }, seed: { type: 'string' },
@@ -80,7 +83,7 @@ const options = {
   from: { type: 'string', multiple: true }, suite: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean' },
 } as const;
 
-type Parameters = { baseline: number; familyVariance: number; taskVariance: number; heterogeneityVariance: number; heterogeneityFamilyShare: number; effect: { points: number } | { logit: number }; paired: boolean };
+type Parameters = { baseline: number; familyVariance: number; taskVariance: number; heterogeneityVariance: number; heterogeneityFamilyShare: number; stratumScale?: number[]; effect: { points: number } | { logit: number }; paired: boolean };
 
 /** The simulation model for a set of parameters: the median logit and the effect's logit shift. */
 export function buildModel(p: Parameters): Model & { effectPoints: number } {
@@ -90,7 +93,7 @@ export function buildModel(p: Parameters): Model & { effectPoints: number } {
   const effect = 'points' in p.effect ? effectLogit(p.baseline, p.effect.points / 100, mu0, participantVariance) : p.effect.logit;
   const effectPoints = 100 * (marginal(mu0 + effect, participantVariance) - p.baseline);
   if (Math.abs(effectPoints) < 0.05) throw new Error('The effect moves the success rate by less than 0.05 points: there is nothing to detect');
-  return { mu0, familyVariance: p.familyVariance, taskVariance: p.taskVariance, heterogeneityVariance: p.heterogeneityVariance, heterogeneityFamilyShare: p.heterogeneityFamilyShare, effect, paired: p.paired, effectPoints };
+  return { mu0, familyVariance: p.familyVariance, taskVariance: p.taskVariance, heterogeneityVariance: p.heterogeneityVariance, heterogeneityFamilyShare: p.heterogeneityFamilyShare, ...(p.stratumScale ? { stratumScale: p.stratumScale } : {}), effect, paired: p.paired, effectPoints };
 }
 
 export async function powerMain(args: string[], write: (s: string) => unknown): Promise<number> {
@@ -166,7 +169,14 @@ export async function powerMain(args: string[], write: (s: string) => unknown): 
 
   const heterogeneityFamilyShare = number(v['heterogeneity-family-share'], 'heterogeneity-family-share', x => x >= 0 && x <= 1, 'a share in [0, 1]') ??
     (familyVariance + taskVariance > 0 ? familyVariance / (familyVariance + taskVariance) : 0);
-  const parameters: Parameters = { baseline, familyVariance, taskVariance, heterogeneityVariance, heterogeneityFamilyShare, effect, paired };
+  const stratumScale = v['stratum-scale'] === undefined ? undefined
+    : v['stratum-scale'].split(',').map(x => number(x, 'stratum-scale', y => y > 0 && y <= 10, 'each factor must lie in (0, 10]')!);
+  if (stratumScale) {
+    if (stratumScale.length > 6) throw new Error('--stratum-scale: at most six strata');
+    const wrong = cells.filter(c => layout(c.families, c.tasksPerFamily).strata.length !== stratumScale.length);
+    if (wrong.length) throw new Error(`--stratum-scale has ${stratumScale.length} values, but ${wrong.map(c => `${c.families}×${c.tasksPerFamily} has ${layout(c.families, c.tasksPerFamily).strata.length}`).slice(0, 3).join(', ')} strata: every design on the grid needs one value per stratum`);
+  }
+  const parameters: Parameters = { baseline, familyVariance, taskVariance, heterogeneityVariance, heterogeneityFamilyShare, ...(stratumScale ? { stratumScale } : {}), effect, paired };
   const model = buildModel(parameters);
 
   const sensitivity = v.solve && !v['no-sensitivity'];
@@ -260,6 +270,7 @@ export async function powerMain(args: string[], write: (s: string) => unknown): 
         familyIcc: round(ic.family, 4), taskIcc: round(ic.task, 4),
         heterogeneityVariance, heterogeneityFamilyShare: round(heterogeneityFamilyShare, 4), effectPoints: round(model.effectPoints, 2), effectLogit: round(model.effect, 4),
         minFamiliesPerStratum: MIN_FAMILIES_PER_STRATUM,
+        stratumScale: stratumScale ?? null,
       },
       source: estimates ? { from: estimates } : 'parameters',
       costPerTrial: costPerTrial ?? null, minutesPerTrial: minutesPerTrial ?? null,

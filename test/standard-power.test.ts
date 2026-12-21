@@ -8,7 +8,8 @@ import { clopperPearson as referenceBounds } from '../src/figures/stats.js';
 import { estimateFromPasses, MIN_TASKS, taskPasses, WEAK_BELOW } from '../src/standard/power/estimate.js';
 import { effectLogit, expit, iccs, logit, marginal, medianLogit, variancesFromIccs } from '../src/standard/power/model.js';
 import { closedFormPower, decide, layout, simulateCell, type Cell, type Model } from '../src/standard/power/simulate.js';
-import { lift } from '../src/standard/scoring.js';
+import { familyTInterval, lift } from '../src/standard/scoring.js';
+import { stream } from '../src/standard/power/random.js';
 import { studentCdf, studentQuantile } from '../src/standard/student.js';
 import { loadSuite } from '../src/standard/suite.js';
 import { REVISION, STANDARD, TRACKS, type Run, type Suite, type Trial } from '../src/standard/types.js';
@@ -137,6 +138,47 @@ describe('statistical correctness', () => {
     expect(Math.abs(result.rate - 0.05)).toBeLessThan(3 * Math.sqrt(0.05 * 0.95 / 4000));
   });
 
+  /** The standard's interval on normal contributions: strata given as [families, standard deviation]. */
+  function nullRate(name: string, strata: [number, number][], runs = 20000) {
+    const random = stream(7, name);
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+    let calls = 0;
+    for (let i = 0; i < runs; i++) {
+      const { interval } = familyTInterval(strata.map(([n, sd]) => Array.from({ length: n }, () => sd * gauss())));
+      if (interval && (interval.lo > 0 || interval.hi < 0)) calls++;
+    }
+    return calls / runs;
+  }
+  // 20,000 runs: a 5% rate is known to about ±0.0015; the tolerance is three of those.
+  const tolerance = 3 * Math.sqrt(0.05 * 0.95 / 20000);
+
+  it.each([
+    ['[5,5] equal', [[5, 1], [5, 1]]],
+    ['[5,5] sd 1 and 10', [[5, 1], [5, 10]]],
+    ['[5,5,5,5] one at 10', [[5, 1], [5, 1], [5, 1], [5, 10]]],
+  ] as [string, [number, number][]][])('keeps alpha across strata of unequal variance: %s', (name, strata) => {
+    expect(Math.abs(nullRate(name, strata) - 0.05)).toBeLessThan(tolerance);
+  });
+
+  it.each([
+    ['[5,20] the 5 at 10', [[5, 10], [20, 1]]],
+    ['six strata of 5, one at 10', [[5, 10], [5, 1], [5, 1], [5, 1], [5, 1], [5, 1]]],
+  ] as [string, [number, number][]][])('records a slightly liberal rate when one small stratum dominates: %s (docs/power.md)', (name, strata) => {
+    // A finding, not a tolerance: Satterthwaite can be a little liberal here (measured 0.053–0.058
+    // over 20,000 runs, docs/power.md), against about 0.10 under families − strata degrees of freedom.
+    const rate = nullRate(name, strata);
+    expect(rate).toBeGreaterThan(0.045);
+    expect(rate).toBeLessThan(0.065);
+  });
+
+  it('simulates strata of unequal variance in the model and keeps alpha there', () => {
+    // Three tasks per family: two strata of ten families; the second stratum's spread four times the first's.
+    const m = { ...model({ familyVariance: 0.5, taskVariance: 1 }), stratumScale: [1, 4] };
+    const result = run(m, { families: 20, tasksPerFamily: 3, repeats: 3 }, 4000);
+    expect(Math.abs(result.rate - 0.05)).toBeLessThan(3 * Math.sqrt(0.05 * 0.95 / 4000));
+    expect(() => run({ ...m, stratumScale: [1, 2, 3] }, { families: 20, tasksPerFamily: 3, repeats: 3 }, 10)).toThrow(/has 2 strata/);
+  });
+
   it('gains power with effect size, families, tasks and repeats', () => {
     const base = model({ familyVariance: 0.3, taskVariance: 0.6 });
     const sims = 300;
@@ -179,7 +221,10 @@ describe('statistical correctness', () => {
     const m = withEffect(model({ familyVariance: 0.3, taskVariance: 0.6 }), 0.5, 10);
     const others = [1, 2, 3].map(seed => run(m, cell, 400, seed));
     expect(new Set(others.map(r => r.detected)).size).toBeGreaterThan(1);
-    for (const r of others.slice(1)) expect(apart(others[0]!, r)).toBe(false);
+    // Each against a large reference run rather than against each other: two small runs differ by three
+    // combined standard errors more often than one small run differs that much from a precise one.
+    const reference = run(m, cell, 4000, 99);
+    for (const r of others) expect(apart(reference, r)).toBe(false);
   });
 });
 
@@ -360,6 +405,8 @@ describe('the command', () => {
     await expect(power(...base, '--families', '999999')).rejects.toThrow(/--families/);
     await expect(power(...base, ...grid, '--simulations', '1e9')).rejects.toThrow(/--simulations/);
     await expect(power(...base, ...grid, '--solve', '--no-sensitivity')).rejects.toThrow(/increase --null-simulations/);
+    await expect(power(...base, ...grid, '--stratum-scale', '1,2')).rejects.toThrow(/one value per stratum/);
+    await expect(power(...base, ...grid, '--stratum-scale', '0,1')).rejects.toThrow(/--stratum-scale/);
     await expect(power(...base, ...grid, 'stray')).rejects.toThrow(/Unexpected argument/);
     await expect(power(...base.filter(x => x !== '--effect' && x !== '10'), ...grid)).rejects.toThrow(/exactly one of --effect/);
   });
