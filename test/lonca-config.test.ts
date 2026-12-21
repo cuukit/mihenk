@@ -118,11 +118,22 @@ describe('the Lonca config for a fixture', () => {
     expect(t.hash).not.toBe(configTemplate(fixture, low).hash);
   });
 
-  it('writes no rerun_spec when the fixture has no one-file command, and leaves the rest of the config as it was', () => {
+  it('writes no rerun_spec when the fixture has no one-file command: the frozen config is byte for byte what it was before test_file existed', () => {
+    // Arrange: a real fixture with every other fact; the hashes were computed with the code of origin/main before test_file (3b272b1)
+    const real: Fixture = { ...fixture, id: 'calc', install: [['sh', '-c', 'corepack pnpm install --frozen-lockfile']], build: [['pnpm', 'build']], test: ['pnpm', 'vitest', 'run', 'x.test.ts'], gate: [['pnpm', 'lint']], timeoutMinutes: 40, gateRedAtBase: true, run: { command: ['node', 'server.js'], port: 3000 }, source: { git: 'https://github.com/acme/calc.git', license: 'MIT' } };
+    // Act
     const t = configTemplate(fixture, low);
-    const gate = (t.doc as Doc).workspaces[0]!.repos[0]!.gate as Record<string, unknown>;
-    expect(Object.keys(gate)).toEqual(['commands', 'timeout_minutes']);
-    expect(t.text).not.toContain('rerun_spec');
+    // Assert
+    expect(Object.keys((t.doc as Doc).workspaces[0]!.repos[0]!.gate as Record<string, unknown>)).toEqual(['commands', 'timeout_minutes']);
+    expect(t.hash).toBe('99b528dc1b9c441e76ed281750ccdfb1423da016fbc4727bc22b7f7c070b6ef4');
+    expect(configTemplate(real, low).hash).toBe('89071556130800c1f4d58b859e7778f931599b8c4402e2879bc11bda7ce09e53');
+    expect(batchConfigTemplate([{ task: 'a-task', fixture }, { task: 'b-task', fixture: real }], low).hash).toBe('4c0bc31092ec7af3d54ef0b81f6fde5c3f269bde63d6b65ad84d9dbe0ff7440b');
+  });
+
+  it('refuses a one-file command with no gate to carry it, rather than dropping it (abuse case)', () => {
+    const f: Fixture = { ...fixture, gate: [], testFile: ['node', '--test', '{{file}}'] };
+    expect(() => configTemplate(f, low)).toThrow('fixture tiny-shop has a test_file but no gate commands to carry it as gate.rerun_spec');
+    expect(() => batchConfigTemplate([{ task: 'a-task', fixture: f }], low)).toThrow(/no gate commands/);
   });
 
   it('maps a run command to a shell line and a PORT pool', () => {

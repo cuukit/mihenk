@@ -149,6 +149,7 @@ function repoEntry(fixture: Fixture, repoId: string, repoPath: string, portStart
     tests: { match: [testMatchPattern(fixture.test)], forbidden: [], guide: guideLines.join('\n') },
   };
   // `rerun_spec`: what Lonca's configuration agent would write from the repository; without it Lonca's base-tests check reads "not done"
+  if (fixture.testFile && !gateCommands.length) throw new Error(`fixture ${fixture.id} has a test_file but no gate commands to carry it as gate.rerun_spec`);
   if (gateCommands.length) entry.gate = { commands: gateCommands, ...(fixture.testFile ? { rerun_spec: fixture.testFile } : {}), timeout_minutes: gateTimeoutMinutes(fixture) };
   if (fixture.run) {
     // The fixture's app reads PORT; Lonca hands each task a port from this pool. No e2e block: fixtures carry no E2E routine.

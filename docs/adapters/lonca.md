@@ -92,16 +92,21 @@ login-shell wrapper.
 
 No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
 
-**`rerun_spec`.** Lonca runs one test file alone with `gate.rerun_spec`
-(`{{file}}` is its path from the repository's root): to tell a flaky spec
-from a broken one, and to run the base's versions of the tests a branch
-changed against the branch. In real use Lonca's configuration agent writes
-it from the repository; the frozen config stands in for that agent, so it
-carries the fixture's `test_file`, the repository's own runner on one file,
-checked by hand to run exactly that file. Without it Lonca records that
-check as not done. It reaches no other arm: the Claude Code arms' memory
-file and Lonca's tests guide are unchanged by it. It is in the fixture's
-hash, so a run before it and a run after it are different task revisions.
+**`rerun_spec`.** The frozen config carries the fixture's `test_file`, the
+repository's own command for one test file (`{{file}}`: its path from the
+root), as `gate.rerun_spec`, which in real use Lonca's configuration agent
+writes from the repository. Here it enables one check: after an
+implementer's pass, Lonca runs the base's versions of the tests a branch
+changed against the branch, one file at a time, in a fresh scratch checkout
+with only the worktree's installed folders (`node_modules` and the like)
+linked in, nothing built and no shell. Without it Lonca records that check
+as not done. Lonca's other use of the key, running a failing spec alone to
+tell a flake from a break, reads the gate's JUnit reports; Mihenk's gate
+commands write none, so that sorting stays off. A fixture whose tests need
+a build that cannot be made in such a checkout has no `test_file`, and the
+key is left out. It reaches no other arm: the Claude Code arms' memory file
+and Lonca's tests guide are unchanged by it. It is in the fixture's hash,
+so a run before it and a run after it are different task revisions.
 
 **Real tasks.** A task on a git-sourced fixture runs on the fixture as that
 task overrides it: its `install`, `test`, `gate`, `protected` and

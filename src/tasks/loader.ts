@@ -48,6 +48,10 @@ async function readYaml(file: string, problems: string[]): Promise<unknown> {
   }
 }
 
+/** Lonca's limits on an argv (`argvSchema` in its config schema): each argument 1 to 1,000 characters, at most 100. */
+const TEST_FILE_ARG_MAX = 1000;
+const TEST_FILE_ARGS_MAX = 100;
+
 export function parseFixture(doc: unknown, file: string): { spec?: Fixture; errors: string[] } {
   const c = new Checker(file);
   const o = c.obj(doc, '');
@@ -92,8 +96,14 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
   let testFile: string[] | undefined;
   if (o.test_file !== undefined && o.test_file !== null) {
     const command = c.argv(o.test_file, 'test_file');
-    if (command && !command.some((a) => a.includes(FILE_PLACEHOLDER))) c.fail('test_file', `must hold "${FILE_PLACEHOLDER}" in an element, where the test file's path goes`);
+    // what Lonca's argv schema refuses, refused here, so a fixture never yields a config Lonca will not load
+    const bad = command?.findIndex((a) => a.length === 0 || a.length > TEST_FILE_ARG_MAX) ?? -1;
+    if (command && command.length > TEST_FILE_ARGS_MAX) c.fail('test_file', `must hold at most ${TEST_FILE_ARGS_MAX} arguments, got ${command.length}`);
+    else if (bad >= 0) c.fail(`test_file[${bad}]`, `must be 1 to ${TEST_FILE_ARG_MAX} characters, got ${command![bad]!.length}`);
+    else if (command && !command.some((a) => a.includes(FILE_PLACEHOLDER))) c.fail('test_file', `must hold "${FILE_PLACEHOLDER}" in an element, where the test file's path goes`);
     else if (command) testFile = command;
+    // Lonca reads it as part of the gate: without gate commands it would be dropped without a word
+    if (!gate?.length) c.fail('test_file', 'goes with gate commands (it is written as the gate\'s rerun_spec); this fixture has none');
   }
   let source: FixtureSource | undefined;
   if (o.source !== undefined && o.source !== null) {

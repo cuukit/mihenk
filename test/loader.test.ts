@@ -82,6 +82,10 @@ describe('fixture.yaml', () => {
     [{ ...good, test_file: ['npx', 'jest', '{file}'] }, 'f.yaml: test_file: must hold "{{file}}" in an element, where the test file\'s path goes'],
     [{ ...good, test_file: 'npx jest {{file}}' }, 'f.yaml: test_file: must be a non-empty list of strings (an argv), got "npx jest {{file}}"'],
     [{ ...good, test_file: [] }, 'f.yaml: test_file: must be a non-empty list of strings (an argv), got a list'],
+    [{ ...good, test_file: ['npx', '', 'jest', '{{file}}'] }, 'f.yaml: test_file[1]: must be 1 to 1000 characters, got 0'],
+    [{ ...good, test_file: ['sh', '-c', `${'x'.repeat(1001)} {{file}}`] }, 'f.yaml: test_file[2]: must be 1 to 1000 characters, got 1010'],
+    [{ ...good, test_file: [...Array.from({ length: 100 }, () => 'a'), '{{file}}'] }, 'f.yaml: test_file: must hold at most 100 arguments, got 101'],
+    [{ ...good, gate: [], test_file: ['npx', 'jest', '{{file}}'] }, "f.yaml: test_file: goes with gate commands (it is written as the gate's rerun_spec); this fixture has none"],
   ])('reports %# clearly', (doc, message) => {
     expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
   });
@@ -90,6 +94,8 @@ describe('fixture.yaml', () => {
     expect(parseFixture({ ...good, test_file: ['npx', 'jest', '{{file}}'] }, 'f.yaml').spec?.testFile).toEqual(['npx', 'jest', '{{file}}']);
     expect(parseFixture({ ...good, test_file: ['sh', '-c', 'npx jest {{file}}'] }, 'f.yaml').spec?.testFile).toEqual(['sh', '-c', 'npx jest {{file}}']);
     expect(parseFixture(good, 'f.yaml').spec?.testFile).toBeUndefined();
+    // Lonca's own limits are inclusive
+    expect(parseFixture({ ...good, test_file: ['sh', '-c', `${'x'.repeat(991)} {{file}}`] }, 'f.yaml').errors).toEqual([]);
   });
 });
 
