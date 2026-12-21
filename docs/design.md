@@ -207,7 +207,9 @@ its base commit as well as its manifests and lockfiles, keeps everything
 the install added (every `node_modules` of a pnpm or yarn workspace, not only
 the root's), copies it as an APFS clone (the whole tree in one clonefile call), checks
 its content digest before each use (once per `validate` process, where no
-tool runs), and each attempt records its
+tool runs), shares the files a repository's cached versions have in common
+(copy-on-write clones, so no version can change another; `mihenk cache share`
+does it for versions cached before), and each attempt records its
 install time. A fixture's install should only install: a build output the
 tests need belongs in the test command, since the cache would serve the
 base's build to every branch.
