@@ -36,8 +36,9 @@ compared with revision 1 runs (see [Method revision](#method-revision)).
 | Engine | `src/standard/engine.ts`, `src/standard/docker.ts`, `src/standard/scenarios.ts` | Runs one trial: copies the base tree, drives the participant stage by stage, answers questions, writes injections, snapshots milestones and has them graded. Records an outcome, observed counts and, in Docker mode, resources. |
 | Suite | `src/standard/suite.ts`, `standard/example/`, `standard/scenarios/` | Loads and validates `suite.json` and fingerprints the whole task tree. |
 | Scoring | `src/standard/scoring.ts` | Validates trial records against the suite and computes the score, the lift, their uncertainty and the operational metrics. |
+| Record | `src/standard/record.ts` | Writes the manifest that binds a run file, signs it on request and verifies both. |
 
-`src/standard/cli.ts` joins them: `mihenk standard check | run | pair | score | lift`.
+`src/standard/cli.ts` joins them: `mihenk standard check | run | pair | score | lift | verify | keygen`.
 
 ## Method revision
 
@@ -49,6 +50,10 @@ what a trial measures changes.
   newer, with a message that names its revision and the current one. A run is
   never re-read under rules it was not recorded under.
 - Runs of different revisions are never scored together or compared.
+
+Run records (below) did not change the revision: they change what is kept
+about a run, not what a trial measures. The run file gains a top-level
+`record` marker, outside the run records that scoring validates.
 
 ## Running it
 
@@ -64,6 +69,16 @@ node dist/cli.js standard run standard/example --participant reference \
   --model scripted --environment local --out check.json \
   -- node "$PWD/standard/example/reference.cjs"
 node dist/cli.js standard score standard/example check.json
+```
+
+To sign the record of a run (see [Run records](#run-records)):
+
+```sh
+node dist/cli.js standard keygen keys
+node dist/cli.js standard run standard/example --participant reference \
+  --model scripted --environment local --out signed.json --sign-key keys/signing-key.pem \
+  -- node "$PWD/standard/example/reference.cjs"
+node dist/cli.js standard verify signed.json --public-key keys/signing-key.pub.pem
 ```
 
 `check` runs a no-op participant and the supplied reference once per task. It
@@ -293,10 +308,142 @@ reason. `score` and `lift` refuse a void run. A complete run has `status:
 attempts, so an evaluator cannot discard a run it does not like and try again
 unseen.
 
-The void status and the run files themselves are not authenticated: whoever
-holds a file can edit it or delete it, a void attempt included. Holding an
-evaluator to its void attempts needs a signed record from an independent
-runner. That is not built.
+A void attempt gets a record like a complete run (see [Run records](#run-records)),
+so an edit to it is detectable. Deleting a run file together with its record
+is not: holding an evaluator to its void attempts needs records kept by an
+independent runner. That is not built.
+
+## Run records
+
+`run` and `pair` are the commands that produce a result set. Each writes,
+beside its run file `FILE`, a record folder `FILE.record/`, reserved with the
+file before the first trial (a taken name refuses the run), for complete and
+void attempts alike:
+
+- `manifest.json`: canonical JSON (below) and one newline;
+- `signature.json`: only with `--sign-key KEY`.
+
+**What the manifest binds.** The run file is the only file `score` and `lift`
+read from a run: trials, the participant payload, the environment identity and
+the gateway meter all live in it, and a standard run keeps no other log. The
+manifest holds:
+
+- the sha256 and byte length of the run file, over its exact bytes;
+- the suite fingerprint, the method revision, the standard version, the
+  status, and the start and end times, each checked against the run file;
+- `environment`: the sha256 of the run file's canonical `runtime` (the
+  environment identity and the engine build);
+- `runner`: the engine build (the hash of every module of the standard
+  runner, as built: the same hash the runtime identity already carries), and
+  the git commit of the runner's own checkout and whether it had uncommitted
+  changes to tracked files, both `null` when the runner does not run from a
+  git checkout of its own;
+- `trials`: one entry per trial in file order (each run's trials in turn):
+  its index, run, participant, task, repeat, outcome, the sha256 of the
+  trial's canonical JSON, and `prev`, the hash of the entry before it (the
+  first links to a hash of the record's random `recordId`). Each entry's
+  `hash` is the sha256 of its canonical JSON without `hash`. Removing,
+  inserting or reordering a trial breaks the chain or its match with the run
+  file, and `verify` names the trial;
+- `signer`: the key id it was signed with, or `null`.
+
+Not hashed: the suite tree itself (bound by its fingerprint, which `score`
+checks against the suite on disk), the participant's workspace, its output
+and anything outside the run file and the record folder.
+
+The run file carries a `record` marker. It catches a deleted record folder:
+a marked file without its folder fails. It does not catch more: a run file
+with the marker removed and its folder deleted is indistinguishable from a
+run written before records, edits included. So `no record` carries no
+assurance at all, and only `verified`, against a key the reader trusts,
+means anything.
+
+**Canonical JSON.** Object keys sorted by UTF-16 code units, no whitespace,
+strings and numbers in ECMAScript's JSON form, UTF-8: the rules of RFC 8785
+for the values Mihenk writes (not tested against its conformance vectors).
+The manifest hash is the sha256 of the manifest's canonical form, and a
+record file that is not exactly canonical (a whitespace, line-ending or
+key-order change) fails. The run file is hashed as bytes: any change to it,
+whitespace included, fails.
+
+**Signing.** `standard keygen DIR` writes an ed25519 pair,
+`DIR/signing-key.pem` (mode 0600) and `DIR/signing-key.pub.pem`, and refuses
+to overwrite either. `--sign-key KEY` reads the private key from that file
+(never from an argument value) through one handle that does not follow a
+link, refuses one that is a link, not a regular file, not owned by the user
+running the benchmark, readable or writable by others, or not ed25519,
+before anything runs, and never prints, logs or
+records it. The signature covers the manifest hash under a fixed label
+(`mihenk-standard-record-v1`). `signature.json` holds the algorithm, the
+public key, the key id (the sha256 of the public key's DER encoding), the
+manifest hash and the signature. Node's own `crypto` does the work.
+
+**Verifying.** `standard verify FILE [--public-key PUB | --trusted-keys KEYS]`
+recomputes every hash, the chain and the manifest hash, checks the signature,
+and names what differs: the file, the trial (missing, unlisted, edited or
+reordered), the field, a signature that is invalid, by another key or by an
+untrusted key, a declared signer without a signature. `KEYS` is a file of
+PEM public keys; a private key there is refused. With keys given, the
+signature is checked with the trusted key its key id names, never with the
+public key `signature.json` carries. Only `verified` exits 0:
+
+| Verdict | Meaning | Exit |
+| --- | --- | --- |
+| verified | everything matches, and the signature is valid and by a trusted key | 0 |
+| FAILED | anything does not match, or the signer is not among the trusted keys given | 1 |
+| intact, not verified | everything matches, but there is no signature (`intact, no signature`), or no trusted key was given (`intact, signed by key … that was not checked against a trusted key`) | 3 |
+| no record | no record folder and no marker: a run from before records, or one stripped of its record | 4 |
+
+Run files and record files are read without
+following links; a link, FIFO or other non-regular file where one is expected
+fails. Any file in the record folder other than the two above fails too: the
+runner writes nothing else there, and a warning would let a planted file (a
+second signature, say) pass unread. Verification is deterministic: the same
+files give the same verdict and the same account.
+
+**In reports.** `score` and `lift` check each file's record (with the same
+key options) and score exactly the bytes they checked. Each result carries
+`record: { status, summary, keyId }`, with the problems when it failed, and
+`unpublishable` lists why the report is `publishable: false`: always
+`experimental candidate`, and `unsigned record`, `record signer not checked
+against a trusted key`, `no record` or `record failed verification`.
+
+- A single run whose record failed is still scored and labelled FAILED, with
+  a top-level `recordAlert`, and `score` exits 1, as `run` does.
+- With `--public-key` or `--trusted-keys` the caller demands verification:
+  a single run whose record is anything but verified is scored with a
+  `recordAlert` and `score` exits 3.
+- Paired figures (`lift`, and `score` of a pair file) are refused when either
+  record failed, and, with keys given, when either is not verified; the
+  refusal names the status of each such run.
+
+Without keys, an unsigned or unrecorded run scores and compares as before. `run`
+and `pair` print the status of the record they just wrote; the report saved
+inside the run file predates its record and names none.
+
+**What a signature proves, and what it does not.** A valid signature by a key
+you trust shows that the manifest, and through its hashes the run file, have
+not changed since someone holding that key signed them. It does not show:
+
+- that the key holder ran the benchmark honestly, ran it only once, or kept
+  every void attempt: a key holder can sign whatever run it chooses to keep;
+- that the environment was the one claimed: the environment identity and the
+  runner's commit are what the runner recorded about itself, not attested by
+  anything outside it;
+- that the participant did not see the tasks, the grades or the answers
+  beforehand;
+- that the key was not stolen or shared, or who holds it: a key id names a
+  key, not a person. There is no revocation and no timestamp authority; the
+  times in a record are the runner's own clock.
+
+Without trusted keys, an intact record only shows the files agree with each
+other: whoever edits a run file can write a new consistent record for it.
+The record is also only as trustworthy as the output directory during the
+run: the runner writes the record under a folder path it does not hold open,
+so whoever can change that directory while the run is going can change what
+gets recorded.
+Independent runners and access control over runs, keys and tasks are future
+work.
 
 ## Score
 
@@ -650,8 +797,9 @@ workflows, real integration conflicts, ambiguity and several injected
 failures; sample sizes estimated with repository dependence; a list of every
 void attempt beside every result; and the protocol repeated on independently
 operated runners with isolated filesystems, metered inference, controlled
-network access and audited logs. The format does not attest model identity,
-enforce equal token spend or sign submissions. Task selection, budgets,
+network access and audited logs. The format does not attest model identity
+or enforce equal token spend; it can sign a run's record, which shows only
+that the record was not altered after signing (see [Run records](#run-records)). Task selection, budgets,
 weights and grades must be fixed before seeing results.
 
 ## Existing product experiments
@@ -679,6 +827,11 @@ Exercised so far:
 - the gateway with a fake upstream container on the same daemon: forwarding,
   credential injection, refusals of direct, external and DNS access, floods
   past its limits, a gateway that cannot start, abort and cleanup.
+- run records in local mode on macOS: the abuse cases in
+  `test/standard-record.test.ts` (edited, deleted, added, reordered and
+  swapped trials, edited, truncated and replayed manifests, foreign and
+  untrusted signatures, a missing signature, links, a FIFO and extra files,
+  whitespace changes) and a signed run verified by hand with the built CLI.
 
 Not exercised:
 
@@ -691,3 +844,8 @@ Not exercised:
 - the gateway against a real hosted upstream over https, TLS failures, or a
   real streaming upstream (streaming is tested only on a local server);
 - gateway DNS and host reachability on any daemon but Docker Desktop 29.7.2.
+- run records written by a live Docker-mode run (the record code does not
+  depend on the mode; only CLI tests with a mocked Docker layer wrote one), on Linux or
+  Windows, or on file systems without Unix modes, where the key's owner-only
+  check means nothing;
+- verification against a record written by another build of the runner.

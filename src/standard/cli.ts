@@ -7,16 +7,33 @@ import { prepareDockerIsolation, type DockerIsolation, type DockerLimits } from 
 import { evaluateTrial } from './engine.js';
 import { loadGateway, type LoadedGateway } from './gateway.js';
 import { checkComplete, checkRevision, incompatibility, lift, operationalDelta, operationalMetrics, score } from './scoring.js';
+import {
+  describeRecord, generateKeys, loadSigningKey, loadTrustedKeys, recordDir, recordReason, recordStatus, reserveRecordDir, runnerSource, verifyRecord, writeRecord,
+  RECORD_MARKER, type RecordCheck, type SigningKey, type TrustedKey,
+} from './record.js';
 import { label, loadSuite, type LoadedSuite } from './suite.js';
 import { REVISION, STANDARD, type ParticipantPayload, type Run, type Task } from './types.js';
 
 const help = `mihenk standard (1.0 candidate, method revision ${REVISION}, experimental)
   check DIR -- <reference executable and arguments>
-  run DIR --model ID --environment ID --participant NAME --out FILE -- <executable and arguments>
-  pair DIR --model ID --environment ID --baseline A --participant B --out FILE -- <command A> ::: <command B>
+  run DIR --model ID --environment ID --participant NAME --out FILE [--sign-key KEY] -- <executable and arguments>
+  pair DIR --model ID --environment ID --baseline A --participant B --out FILE [--sign-key KEY] -- <command A> ::: <command B>
         (the reference A and the participant B alternate first by task and repeat)
-  score DIR FILE
-  lift DIR FILE-A FILE-B        (Harness Lift of B against the reference A)
+  score DIR FILE [--public-key PUB | --trusted-keys KEYS]
+  lift DIR FILE-A FILE-B [--public-key PUB | --trusted-keys KEYS]
+                                (Harness Lift of B against the reference A)
+  verify FILE [--public-key PUB | --trusted-keys KEYS]
+                                check a run file against its record FILE.record/
+  keygen DIR                    an ed25519 key pair for --sign-key (private key 0600)
+Every run and pair writes a record beside its result file (FILE.record/):
+  a manifest of hashes over everything the score depends on, signed with
+  --sign-key (an ed25519 private key in PEM, owner-only). verify exits 0 only
+  when the record is intact and signed by a trusted key; 1 when it FAILED, 3
+  when it is intact but not verified, 4 when the file has no record (a run
+  stripped of its record looks the same). score exits 1 on a FAILED record;
+  with --public-key or --trusted-keys, 3 on any record not verified, and lift
+  and a pair refuse it. A signature shows the record was not altered after
+  signing; it does not show the run was honest (docs/standard.md, Run records).
 Local mode (the default) runs commands as host processes. It isolates
   nothing: use it only for trusted commands and suites, with absolute paths.
 Docker mode: add --docker-image IMAGE --judge-image IMAGE [--memory-mib N]
@@ -37,9 +54,11 @@ const unchanged = async (set: LoadedSuite) => {
   if ((await loadSuite(set.root)).suiteHash !== set.suiteHash) throw new Error('Suite changed during evaluation');
 };
 
-function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
+/** `records[i]` is the record check of the file that holds `runs[i]`; none for the report saved inside a run file, which predates its record. */
+function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity, records?: RecordCheck[]) {
   if (!Array.isArray(runs) || runs.length < 1 || runs.length > 2) throw new Error('Expected one or two participants');
-  const results = runs.map(run => {
+  if (records && records.length !== runs.length) throw new Error('Expected one record check per run');
+  const results = runs.map((run, i) => {
     checkRevision(run);
     if (run.suiteHash !== set.suiteHash) throw new Error('Suite fingerprint mismatch');
     checkComplete(run);
@@ -49,8 +68,9 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
         (trial.resources?.gateway !== undefined) !== (runtime.execution.mode === 'docker-gateway'))) {
       throw new Error('Trial resource evidence does not match runtime mode');
     }
-    return { participant, modelId, environmentId, payload, mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
+    return { participant, modelId, environmentId, payload, ...(records ? { record: recordStatus(records[i]!) } : {}), mihenkScore, operationalMetrics: operationalMetrics(set.suite, run) };
   });
+  const reasons = ['experimental candidate', ...new Set((records ?? []).map(recordReason).filter((r): r is string => r !== null))];
   const [a, b] = runs;
   const mode = runtime.execution.mode;
   return {
@@ -61,7 +81,7 @@ function report(set: LoadedSuite, runs: Run[], runtime: RuntimeIdentity) {
         ? 'Docker with a gateway: participant, verdict and exercises in separate containers; the participant reaches only the metered gateway, verdict and exercises no network; upstream answers are not reproducible'
         : 'Local: runs isolate nothing, trusted scripts only; not comparable with isolated (Docker) runs',
     suite: set.suite.name, suiteHash: set.suiteHash,
-    status: 'experimental', publishable: false, results,
+    status: 'experimental', publishable: false, unpublishable: reasons, results,
     ...(a && b ? {
       harnessLift: { baseline: a.participant, participant: b.participant, ...lift(set.suite, a, b) },
       operationalDelta: operationalDelta(results[0]!.operationalMetrics, results[1]!.operationalMetrics),
@@ -136,8 +156,10 @@ function validateRuntime(runtime: any): asserts runtime is RuntimeIdentity {
     !Number.isSafeInteger(e.limits.pidsLimit) || e.limits.pidsLimit <= 0) throw new Error('Invalid isolation identity');
 }
 
-async function readRuns(file: string) {
-  const data = JSON.parse(await readFile(file, 'utf8'));
+/** Parse the exact bytes the record check read, so what is scored is what was checked. */
+function readRuns(bytes: Buffer) {
+  let data;
+  try { data = JSON.parse(bytes.toString('utf8')); } catch { throw new Error('The run file is not valid JSON'); }
   if (!data || typeof data !== 'object' || !Array.isArray(data.runs) || !data.runs.length) throw new Error('Missing run records');
   // The revision decides how everything else is read, so it is checked first.
   for (const run of data.runs) checkRevision(run);
@@ -262,26 +284,87 @@ async function reserve(file: string): Promise<FileHandle> {
   }
 }
 
+const keyOptions = { 'public-key': { type: 'string' }, 'trusted-keys': { type: 'string' } } as const;
+
+/** The trusted set from --public-key or --trusted-keys, or undefined when neither is given. */
+async function trustedKeys(v: { 'public-key'?: string; 'trusted-keys'?: string }): Promise<TrustedKey[] | undefined> {
+  if (v['public-key'] !== undefined && v['trusted-keys'] !== undefined) throw new Error('Use --public-key or --trusted-keys, not both');
+  if (v['public-key'] !== undefined) return loadTrustedKeys(v['public-key'], true);
+  if (v['trusted-keys'] !== undefined) return loadTrustedKeys(v['trusted-keys'], false);
+  return undefined;
+}
+
+/** Exit codes of verify: only a verified record exits 0. */
+const VERIFY_EXIT = { verified: 0, failed: 1, 'intact-unsigned': 3, 'no-record': 4 } as const;
+
+/** A file with its record marker and folder removed looks exactly like a run from before records: "no record" carries no assurance. */
+const NO_RECORD = 'not verified: this file carries no record; a run stripped of its record looks the same';
+
+function verifyText(file: string, check: RecordCheck) {
+  const head = check.verdict === 'verified' ? 'verified' : check.verdict === 'failed' ? 'FAILED' : check.verdict === 'no-record' ? 'no record' : describeRecord(check);
+  const lines = [`Record of ${file}: ${head}`];
+  if (check.verdict === 'verified') lines.push(`  signed by trusted key id ${check.keyId}`);
+  if (check.verdict === 'no-record') lines.push(`  ${NO_RECORD} (no ${path.basename(recordDir(file))} folder)`);
+  for (const problem of check.problems) lines.push('  - ' + problem);
+  for (const note of check.notes) lines.push('  note: ' + note);
+  return lines.join('\n') + '\n';
+}
+
 export async function standardMain(args: string[], write: (s: string) => unknown): Promise<number> {
   const [action, dir, ...rest] = args;
   if (!action || action === '--help') { write(help); return 0; }
   if (!dir) throw new Error(help);
+  if (action === 'keygen') {
+    if (rest.length) throw new Error(help);
+    const keys = await generateKeys(dir);
+    write(`Key pair written; key id ${keys.keyId}\n  private key (keep it owner-only): ${keys.privateKey}\n  public key: ${keys.publicKey}\n`);
+    return 0;
+  }
+  if (action === 'verify') {
+    const { values } = parseArgs({ args: rest, options: keyOptions });
+    const check = await verifyRecord(dir, await trustedKeys(values));
+    write(verifyText(dir, check));
+    return VERIFY_EXIT[check.verdict];
+  }
   const set = await loadSuite(dir);
   const { suite, root, suiteHash } = set;
   const print = (value: unknown) => write(JSON.stringify(value, null, 2) + '\n');
   if (action === 'score' || action === 'lift') {
-    if (rest.length !== (action === 'score' ? 1 : 2)) throw new Error(help);
-    const data = await Promise.all(rest.map(readRuns));
+    const { values, positionals: files } = parseArgs({ args: rest, options: keyOptions, allowPositionals: true });
+    if (files.length !== (action === 'score' ? 1 : 2)) throw new Error(help);
+    const trusted = await trustedKeys(values);
+    const checks: RecordCheck[] = [];
+    for (const file of files) {
+      const check = await verifyRecord(file, trusted);
+      if (!check.bytes) throw new Error(`Cannot score ${file}: ${check.problems.join('; ')}`);
+      checks.push(check);
+    }
+    const data = checks.map(check => readRuns(check.bytes!));
     if (action === 'lift' && data.some(d => d.runs.length !== 1)) throw new Error('Use two single runs for lift');
+    const runs = data.flatMap(d => d.runs);
+    const records = data.flatMap((d, i) => d.runs.map(() => checks[i]!));
+    // Keys given are a demand for verification: then anything short of verified does not count as checked.
+    const demanded = trusted !== undefined;
+    const short = files.flatMap((file, i) => {
+      const check = checks[i]!;
+      if (check.verdict === 'failed') return [`${file}: ${describeRecord(check)}`];
+      if (demanded && check.verdict !== 'verified') return [`${file}: ${check.verdict === 'no-record' ? NO_RECORD : describeRecord(check)}`];
+      return [];
+    });
+    // A paired figure stands on both records: one that failed, or was not verified when verification was asked for, is compared with nothing.
+    if (runs.length === 2 && short.length) {
+      throw new Error((demanded ? 'Refusing paired figures: not every record verified against the keys given. ' : 'Refusing paired figures: the record check FAILED. ') + short.join(' | '));
+    }
     const runtime = data[0]!.runtime;
     if (runtime.engine !== (await runtimeIdentity()).engine) throw new Error('Use the original engine build to score this run');
-    const runs = data.flatMap(d => d.runs);
     if (action === 'lift') {
       const reasons = [...incompatibility(runs[0]!, runs[1]!), ...runtimeDifferences(runtime, data[1]!.runtime)];
       if (reasons.length) throw new Error('Runtime mismatch, no Harness Lift: ' + reasons.join('; '));
     }
-    print({ ...report(set, runs, runtime), runtime });
-    return 0;
+    // A single run is still scored, but a failed or (with keys) unverified record cannot exit as success.
+    const alert = short.length ? { recordAlert: (checks[0]!.verdict === 'failed' ? 'RECORD FAILED: ' : 'RECORD NOT VERIFIED: ') + short.join(' | ') } : {};
+    print({ ...alert, ...report(set, runs, runtime, records), runtime });
+    return !short.length ? 0 : checks[0]!.verdict === 'failed' ? 1 : 3;
   }
   const split = rest.indexOf('--');
   if (split < 0 || !rest[split + 1]) throw new Error(help);
@@ -303,7 +386,7 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (action !== 'run' && action !== 'pair') throw new Error(help);
     const { values: v } = parseArgs({ args: rest.slice(0, split), options: {
       model: { type: 'string' }, environment: { type: 'string' }, out: { type: 'string' },
-      participant: { type: 'string' }, baseline: { type: 'string' },
+      participant: { type: 'string' }, baseline: { type: 'string' }, 'sign-key': { type: 'string' },
       ...isolationOptions,
     } });
     const pair = action === 'pair';
@@ -315,14 +398,33 @@ export async function standardMain(args: string[], write: (s: string) => unknown
     if (participants[0] === participants[1]) throw new Error('Use distinct participant labels');
     const modelId = label(v.model, 'model');
     const environmentId = label(v.environment, 'environment');
+    // Before anything runs: a key that cannot sign refuses the run here.
+    const signingKey: SigningKey | undefined = v['sign-key'] !== undefined ? await loadSigningKey(v['sign-key']) : undefined;
     const { isolations, gateway } = await prepare(v, commands);
     const payloads = await Promise.all(commands.map((command, slot) => participantPayload(command, isolations[slot])));
     const runs = participants.map((participant, slot) => ({
       version: STANDARD, revision: REVISION, suiteHash, participant, modelId, environmentId, payload: payloads[slot]!, trials: [] as Run['trials'],
     }));
     const build = await runtimeIdentity(isolations[0]);
-    const out = await reserve(v.out);
+    const source = await runnerSource(build.engine);
+    const releaseRecord = await reserveRecordDir(v.out);
+    let out: FileHandle;
+    try {
+      out = await reserve(v.out);
+    } catch (error) {
+      await releaseRecord();
+      throw error;
+    }
     const startedAt = new Date().toISOString();
+    /** The run file and then its record, from the exact bytes written. */
+    let saved = false;
+    const save = async (value: Record<string, unknown>) => {
+      saved = true;
+      const bytes = Buffer.from(JSON.stringify({ ...value, record: RECORD_MARKER }, null, 2) + '\n', 'utf8');
+      await out.writeFile(bytes);
+      await out.sync();
+      await writeRecord(v.out!, bytes, source, signingKey);
+    };
     try {
       for (let repeat = 1; repeat <= suite.repeats; repeat++) {
         for (const [i, task] of suite.tasks.entries()) {
@@ -336,15 +438,19 @@ export async function standardMain(args: string[], write: (s: string) => unknown
       await unchanged(set);
       const runtime = await unchangedRuntime(build, payloads, commands, isolations, gateway);
       const complete: Run[] = runs.map(run => ({ ...run, status: 'complete' }));
-      const result = { ...report(set, complete, runtime), runtime };
-      await out.writeFile(JSON.stringify({ status: 'complete', startedAt, endedAt: new Date().toISOString(), runtime, runs: complete, report: result }, null, 2) + '\n');
-      print(result);
-      return 0;
+      // The saved report predates its own record, so it names none; score recomputes it with the record's status.
+      const kept = { ...report(set, complete, runtime), runtime };
+      await save({ status: 'complete', startedAt, endedAt: new Date().toISOString(), runtime, runs: complete, report: kept });
+      const check = await verifyRecord(v.out);
+      print({ ...report(set, complete, runtime, complete.map(() => check)), runtime });
+      return check.verdict === 'failed' ? 1 : 0;
     } catch (error) {
+      // Written once: a failure while writing the record leaves the run file as it is, and its record check then fails.
+      if (saved) throw error;
       // The attempt stays on record: an evaluator cannot drop a run it does not like and try again unseen.
       const voidReason = error instanceof Error ? error.message : String(error);
       const voided: Run[] = runs.map(run => ({ ...run, status: 'void', voidReason }));
-      await out.writeFile(JSON.stringify({ status: 'void', voidReason, startedAt, endedAt: new Date().toISOString(), runtime: build, runs: voided }, null, 2) + '\n');
+      await save({ status: 'void', voidReason, startedAt, endedAt: new Date().toISOString(), runtime: build, runs: voided });
       throw new Error(`${voidReason}. No score issued; the void attempt is recorded in ${v.out}`);
     } finally {
       await out.close();
