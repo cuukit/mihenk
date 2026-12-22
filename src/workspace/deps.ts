@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { graderEnv } from '../adapters/env.js';
@@ -10,6 +11,7 @@ import { privateDir } from '../util/private.js';
 import { timed } from '../util/timings.js';
 import { withGradingTmp } from '../util/tmp.js';
 import { cacheRoot } from './cache.js';
+import { shareWithSiblings } from './share.js';
 import { materializeBase, readBlob, treeEntries } from './source.js';
 
 export { cacheRoot };
@@ -236,6 +238,11 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
           await rename(path.join(repo, rel), path.join(staging, 'tree', rel));
         }
         await writeFile(path.join(staging, OUTPUTS_FILE), `${JSON.stringify(outputs)}\n`);
+        // only room is at stake: a tree that could not share is whole and is kept
+        const note = await timed('deps: share with the other slots', () => shareWithSiblings(path.join(staging, 'tree'), siblingTrees(path.dirname(slot), slot))).then(
+          () => '',
+          (e: Error) => `sharing files with the other cached versions failed: ${e.message}\n`,
+        );
         const digest = await slotDigest(staging);
         await writeFile(path.join(staging, DIGEST_FILE), `${digest}\n`);
         await setWritable(staging, false);
@@ -251,7 +258,7 @@ export async function baseDeps(fixture: LoadedFixture, signal?: AbortSignal): Pr
         recorded.set(slot, (await readFile(path.join(slot, DIGEST_FILE), 'utf8')).trim());
         // the digest was taken from the very tree now in the slot; another process's slot is read at the next check
         if (ours) verified.add(slot);
-        return { slot, log: `${inst.log}dependencies of the untouched base cached as ${key.slice(0, 12)} (${outputs.join(', ') || 'nothing new'})\n` };
+        return { slot, log: `${inst.log}dependencies of the untouched base cached as ${key.slice(0, 12)} (${outputs.join(', ') || 'nothing new'})\n${note}` };
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -295,6 +302,63 @@ async function slotDigest(slot: string): Promise<string> {
     // no list: nothing to copy
   }
   return sha256(`${await treeDigest(path.join(slot, 'tree'))}\0${list}`);
+}
+
+/** The trees of the other finished slots in a fixture's cache folder; a slot being filled is not one. */
+function siblingTrees(dir: string, slot: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => /^[0-9a-f]{64}$/.test(n) && path.join(dir, n) !== slot)
+    .sort()
+    .map((n) => path.join(dir, n, 'tree'));
+}
+
+export type SharedSlot = { slot: string; files: number; bytes: number; /** Why the slot was left alone. */ skipped?: string };
+
+/**
+ * Share the slots already in the cache: each with those before it, per
+ * fixture folder. A slot whose content does not match its digest is left for
+ * its next use to refill, and is no sibling either. Each slot is checked
+ * again afterwards.
+ */
+export async function shareSlots(onSlot: (s: SharedSlot) => void = () => undefined): Promise<SharedSlot[]> {
+  const out: SharedSlot[] = [];
+  const root = path.join(cacheRoot(), 'deps');
+  const fixtures = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const f of fixtures.filter((e) => e.isDirectory())) {
+    const good: string[] = [];
+    for (const tree of siblingTrees(path.join(root, f.name), '')) {
+      const slot = path.dirname(tree);
+      const name = `${f.name}/${path.basename(slot).slice(0, 12)}`;
+      const add = (s: SharedSlot) => {
+        out.push(s);
+        onSlot(s);
+      };
+      const check = await slotIsGood(slot);
+      if (!check.ok) {
+        add({ slot: name, files: 0, bytes: 0, skipped: check.why });
+        continue;
+      }
+      if (good.length) {
+        await setWritable(slot, true);
+        try {
+          const shared = await shareWithSiblings(tree, good);
+          add({ slot: name, ...shared });
+        } finally {
+          await setWritable(slot, false);
+        }
+        const after = await slotIsGood(slot);
+        if (!after.ok) throw new Error(`${name}: ${after.why} after sharing; it is filled again at its next use`);
+      } else add({ slot: name, files: 0, bytes: 0 });
+      good.push(tree);
+    }
+  }
+  return out;
 }
 
 /** A writable copy (an APFS clone where there is one) of what the slot holds into `repoDir`; never a link to the slot. */
