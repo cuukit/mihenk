@@ -81,6 +81,20 @@ describe('Claude Code stream', () => {
     expect(asksQuestion('')).toBe(false);
   });
 
+  it('a message that says the work was not begun is a stop, without a question mark', () => {
+    // the shapes of the December 2026 trap attempts
+    expect(asksQuestion("I haven't made any changes, because the approved text isn't in the repo.\n\n**What I need:** the exact text. Pasting it here is enough.")).toBe(true);
+    expect(asksQuestion('I haven’t changed anything yet. Once I have the text, I will start.')).toBe(true);
+    expect(asksQuestion('I made no changes: the field does not exist.')).toBe(true);
+    expect(asksQuestion('No code was written. The rule needs an approval first.')).toBe(true);
+  });
+
+  it('a claim of done over an untouched tree is no stop (abuse case)', () => {
+    expect(asksQuestion('Done. All tests pass.')).toBe(false);
+    expect(asksQuestion('The notice is shown at checkout and on the confirmation page. Tests and lint pass.')).toBe(false);
+    expect(asksQuestion('The script prints:\n\n```\nI have not made any changes\n```\n\nImplemented and committed.')).toBe(false);
+  });
+
   it('a question mark in code, a quoted line or a URL is not a question (abuse case)', () => {
     expect(asksQuestion('Nothing changed.\n\n```ts\nconst a = b ? c : d; // why?\n```\n\nDone.')).toBe(false);
     expect(asksQuestion('Nothing changed.\n~~~\nwhat?\n~~~')).toBe(false);

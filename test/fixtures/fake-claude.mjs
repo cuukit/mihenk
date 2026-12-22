@@ -192,7 +192,7 @@ if (mode === 'merge-batch-pr') {
   result('I started on it.\n\nShould the discount also apply to gift cards?\n\nThe change is in the work tree.');
 } else if (mode === 'code-question') {
   // a question mark only in code and in a quoted rule: not a question to the person
-  result('I made no changes.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
+  result('The change is in place.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
 } else if (mode === 'ask-then-commit') {
   // asks first; the standing reply makes it do the work; a review round then finds it clean
   if (replied) {

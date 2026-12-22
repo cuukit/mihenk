@@ -19,7 +19,7 @@ import { renderRepoFacts, repoFacts } from '../repo-facts.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, ModelUsage } from '../types.js';
 import { ClaudeCodeAdapter, commitLeftoversIn, committedBranchIn, copySessionTranscripts, hasWorkIn, MEMORY_FILE, memoryFileProblem, writeMemoryFile, type ClaudeCodeOptions } from './adapter.js';
-import { asksQuestion, callUsage, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { ASK_RULE, asksQuestion, callUsage, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 /** The prompt of a one-session batch: prompts/claude-code/batch.md, whose `{{tasks}}` this fills. */
 export const BATCH_PROMPT = 'batch';
@@ -332,7 +332,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       // in a merge batch only a pull request delivers: what is left in the work tree is not committed for the tool
       const auto = world ? null : await commitLeftoversIn(t.repoDir);
       const found = (await committedBranchIn(t.repoDir, t.baseSha, branchOf(key), foreign)) ?? (auto && !foreign.includes(auto) ? auto : null);
-      const details: Record<string, unknown> = { ...perTask[key], batchSession: sessionId, autoCommitted: auto, mayAsk: true, usageShared: 'one session for the whole batch: its usage is the batch\'s, not this task\'s' };
+      const details: Record<string, unknown> = { ...perTask[key], batchSession: sessionId, autoCommitted: auto, mayAsk: true, askRule: ASK_RULE, usageShared: 'one session for the whole batch: its usage is the batch\'s, not this task\'s' };
       const base = { branch: found, where: 'clone' as const, usage: [] as ModelUsage[], turns: null, toolVersion, details, replies: [] as AttemptReply[] };
       let r: BatchTaskResult;
       if (budgetEnd) {

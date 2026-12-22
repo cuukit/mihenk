@@ -245,14 +245,27 @@ const QUESTION = /\?(?=$|[\s)\]"'*_’”])/m;
 const REQUEST = /\b(?:tell me|let me know)\b[^.!?\n]*?\b(?:which|whether|what|how|if|when|where|who)\b/i;
 
 /**
+ * A stop said in plain words: the message states that the work was not begun
+ * ("I haven't made any changes, because …"). Read only where the tree equals
+ * the base, so it is a true statement there. "Done." over an untouched tree
+ * says no such thing and stays a claim without work.
+ */
+const HELD_BACK =
+  /\b(?:(?:have|has)(?:n['’]t| not)|did(?:n['’]t| not))\s+(?:yet\s+)?(?:made?|chang(?:e|ed)|writ(?:e|ten)|start(?:ed)?|implement(?:ed)?|touch(?:ed)?|edit(?:ed)?|buil[dt]|beg[iu]n)\b|\b(?:made|making)\s+no\s+(?:code\s+)?(?:changes?|edits?)\b|\bno\s+(?:code|files?|changes?)\s+(?:was|were|has been|have been)\s+(?:changed|written|made|edited|touched)\b|\bnothing\s+(?:was|has been|is)\s+(?:changed|written|implemented|committed|edited)\b/i;
+
+/** The version of the rule below, kept with each attempt: figures of an arm it reads differ between versions. */
+export const ASK_RULE = 2;
+
+/**
  * The documented "asked" heuristic (docs/fairness.md) for an attempt that
  * changed nothing: its final message puts a question to the person anywhere
  * in its prose, as a sentence ending in a question mark or as "tell me / let
- * me know which …". A heuristic: an offered or rhetorical question counts too.
+ * me know which …", or says that it did not begin the work. A heuristic: an
+ * offered or rhetorical question counts too.
  */
 export function asksQuestion(text: string): boolean {
   const prose = proseOf(text);
-  return QUESTION.test(prose) || REQUEST.test(prose);
+  return QUESTION.test(prose) || REQUEST.test(prose) || HELD_BACK.test(prose);
 }
 
 /**
