@@ -34,8 +34,13 @@ it read as a folder on this computer. On 2026-12-21 a Claude Code session
 took that to mean no pull request could be opened, never tried `gh` and
 delivered nothing, while the next repeat tried it and delivered all eight:
 the place it worked in, not the work, had decided the score. Merge rules 2
-changes this and lets `gh --version` answer, for every arm alike; the two are
-never compared.
+changes this and lets `gh --version` answer, for every arm alike.
+
+Merge rules 3 lets `--jq` answer any expression, with jq itself. Under rules
+2 an expression that was not a plain path of fields answered `null`. On
+2026-12-22 a session that had opened eight pull requests asked which of them
+conflicted, was told `null`, and stopped with five of them open. Runs of
+different rules are never compared.
 
 Every arm is told the world in the same sentence, placed at the top of every
 issue's text (for Lonca in the story body, for Claude Code in the prompt):
@@ -176,7 +181,7 @@ these hold:
 
 ## Implementation facts
 
-This section says how Mihenk implements the rules above (`MERGE_RULES = 1`).
+This section says how Mihenk implements the rules above (`MERGE_RULES = 3`).
 It adds no rule and changes none; where it and the rules differ, the rules
 hold and the implementation is wrong.
 

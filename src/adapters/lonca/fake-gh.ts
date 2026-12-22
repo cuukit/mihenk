@@ -320,8 +320,21 @@ function prJson(state: Obj, pr: Obj, fields: string[]): Obj {
   return Object.fromEntries(fields.map((f) => [f, full[f] ?? null]));
 }
 
-/** `--jq` as far as Lonca and a tool use it: a path of fields (`.body`, `.mergeCommit.oid`, `.[0].state`). */
+/**
+ * `--jq`: a path of fields (`.body`, `.mergeCommit.oid`, `.[0].state`) is
+ * read here, any other expression by jq itself, as gh prints it (strings
+ * raw). Without a jq on the machine it fails and says so: an answer that is
+ * not the expression's would tell the tool something false about its work.
+ */
 function jq(value: unknown, expr: string): string {
+  if (!/^(?:\.|(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|\[\d+\])|\[\d+\])+)$/.test(expr.trim())) {
+    const r = spawnSync('jq', ['-r', '-c', expr], { input: JSON.stringify(value), encoding: 'utf8' });
+    if (r.error || r.status !== 0) {
+      process.stderr.write(`failed to parse jq expression: ${(r.error?.message ?? r.stderr).trim()}\n`);
+      process.exit(1);
+    }
+    return r.stdout;
+  }
   let v: unknown = value;
   for (const part of expr.trim().replace(/^\./, '').split(/\.|(?=\[)/).filter(Boolean)) {
     const index = /^\[(\d+)\]$/.exec(part);

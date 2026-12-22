@@ -31,7 +31,7 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
  * frozen and numbered like the batch's; a change is a new MERGE_RULES.
  */
 
-export const MERGE_RULES = 2;
+export const MERGE_RULES = 3;
 
 /** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
 export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
@@ -488,6 +488,8 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     for (const f of ['gh.json', 'gh-calls.jsonl', 'refused-pushes.log', 'evaluate-errors.log']) {
       if (exists(path.join(world.stateDir, f))) await cp(path.join(world.stateDir, f), path.join(dir, 'world', f));
     }
+    // the work itself, so a record can be graded again when a check of Mihenk's own turns out wrong
+    await gitTry(world.remoteDir, ['bundle', 'create', path.join(path.resolve(dir), 'world', 'remote.bundle'), '--all']);
   };
   // a paid run always leaves a record and its clones are always removed, whatever fails from here on
   try {

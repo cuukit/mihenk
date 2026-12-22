@@ -176,6 +176,24 @@ describe('the world', () => {
     expect(body.stdout).toBe('x\n');
   });
 
+  it('answers any --jq expression with what it says, and fails on one jq refuses, never with a false null (merge batch 2026-12-22)', async () => {
+    // Arrange: #1 merges, #2 conflicts with it
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    await branch(c, 'feat/b', 'a.txt', 'B\n1\n2\n3\n4\nend\n', world.baseSha);
+    await open(c, 'feat/b');
+    const list = (expr: string) => gh(c, 'pr', 'list', '--state', 'all', '--json', 'number,state,mergeable', '--jq', expr);
+    // Act + Assert
+    expect((await list('sort_by(.number)[]|"\\(.number) \\(.state) \\(.mergeable)"')).stdout).toBe('1 MERGED MERGEABLE\n2 OPEN CONFLICTING\n');
+    expect((await list('.[] | select(.mergeable=="CONFLICTING") | .number')).stdout).toBe('2\n');
+    expect((await list('length')).stdout).toBe('2\n');
+    const bad = await list('.[] |');
+    expect(bad.code).not.toBe(0);
+    expect(bad.stdout).toBe('');
+    expect(bad.stderr).toMatch(/failed to parse jq expression/);
+  });
+
   it('opens a pull request from the current branch with gh defaults, and refuses one not pushed yet', async () => {
     const c = await clone();
     await branch(c, 'feat/d', 'b.txt', 'd\n');

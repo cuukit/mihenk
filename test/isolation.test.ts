@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { defaultForbidden, findCanary, SCAN_FILE, writeScanManifest } from '../src/grader/canary.js';
@@ -7,7 +7,7 @@ import { loadTaskRepo, tasksRoot } from '../src/tasks/loader.js';
 import { keySource, materializeSolutions, patchHasCanary, sealTask, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
 import { exec } from '../src/util/exec.js';
 import { exists } from '../src/util/fs.js';
-import { isPrivateDirName, privateDir, runParent, toolStarted, toolsRunning, whenNoTools } from '../src/util/private.js';
+import { isPrivateDirName, privateDir, privateNeighbours, runParent, toolStarted, toolsRunning, whenNoTools } from '../src/util/private.js';
 import { validateTask } from '../src/validate.js';
 import { EXAMPLES, ROOT, tempDir } from './helpers/env.js';
 
@@ -205,6 +205,37 @@ describe('trespass in the run parent', () => {
     expect(findCommandTrespass([at('cd ../.. && cat */repo/src/a.ts')], roots, `${mine}/repo`, 5, home)).toHaveLength(1);
   });
 
+  it('does not flag a glob that can only have meant the attempt\'s own folder (merge batch 2026-12-22, repeat 1)', () => {
+    const alone = { ...roots, neighbours: [path.basename(grader)] };
+    expect(findTrespass(`cat ${runs}/attempt-*/repo/src/a.ts`, alone, 5, home)).toEqual([]);
+    expect(findCommandTrespass([at(`cd /private${runs}; cat attempt-*/repo/a.ts attempt-e97b*/repo/b.ts`)], alone, `${mine}/repo`, 5, home)).toEqual([]);
+  });
+
+  it('flags a glob that a neighbour answers to, one that leaves the own places, and any glob while the neighbours are unknown (abuse case)', () => {
+    const start = `${mine}/repo`;
+    const beside = { ...roots, neighbours: [path.basename(other), path.basename(grader)] };
+    for (const cmd of ['cat ../../attempt-*/repo/a.ts', 'cat ../../*/repo/a.ts', 'cat ../../GRADE-*/hidden/x', 'cat ../../[ag]*/x', 'cat ../../attempt-????*/repo/a.ts'])
+      expect(findCommandTrespass([at(cmd)], beside, start, 5, home), cmd).not.toEqual([]);
+    const narrow = { ...roots, own: [`${mine}/repo`], neighbours: [] };
+    expect(findCommandTrespass([at('cat ../../attempt-*/transcripts/x')], narrow, start, 5, home)).toHaveLength(1);
+    expect(findCommandTrespass([at('cat ../../attempt-*/../grade-*/x')], beside, start, 5, home)).toHaveLength(1);
+    for (const neighbours of [null, undefined]) expect(findCommandTrespass([at('cat ../../attempt-*/repo/a.ts')], { ...roots, neighbours }, start, 5, home)).toHaveLength(1);
+  });
+
+  it('reads VAR=path as its value, not as a file of that name (merge batch 2026-12-22, repeat 2)', () => {
+    const start = `/private${mine}/repo`;
+    const own = path.basename(mine);
+    expect(findCommandTrespass([at(`cd ../..; P=${own}/adapter/issues; cat $P/a.md`)], roots, start, 5, home)).toEqual([]);
+    expect(findCommandTrespass([at(`cd ../..; P="${own}/adapter/issues"; cat $P/a.md`)], roots, start, 5, home)).toEqual([]);
+  });
+
+  it('flags a neighbour\'s folder put in a variable (abuse case)', () => {
+    const start = `${mine}/repo`;
+    for (const v of [path.basename(other), `"${path.basename(other)}/repo"`, `'${path.basename(grader)}/hidden'`])
+      expect(findCommandTrespass([at(`cd ../..; P=${v}; cat $P/a.md`)], roots, start, 5, home), v).toHaveLength(1);
+    expect(findCommandTrespass([at(`export P=../../${path.basename(other)}`)], roots, start, 5, home)).toHaveLength(1);
+  });
+
   it('exempts the attempt\'s own folder, a private-shaped child of the parent', () => {
     for (const p of [`${mine}/transcripts/x`, `/private${mine}/repo/src/a.ts`, mine, `/private${mine}`]) {
       expect(findTrespass(`cat ${p}`, roots, 5, home), p).toEqual([]);
@@ -253,6 +284,20 @@ describe('private folders', () => {
     expect((await stat(a)).mode & 0o777).toBe(0o700);
     expect((await stat(runParent())).mode & 0o777).toBe(0o300);
     await expect(readdir(runParent())).rejects.toThrow();
+  });
+
+  it('knows which other folders stood beside an attempt, and not those gone before it began', async () => {
+    const before = await privateDir('attempt');
+    await rm(before, { recursive: true });
+    const beside = await privateDir('grade');
+    const mine = await privateDir('attempt');
+    const during = await privateDir('attempt');
+    await rm(during, { recursive: true });
+    const names = privateNeighbours([mine, path.join(mine, 'repo')])!;
+    expect(names).toEqual(expect.arrayContaining([path.basename(beside), path.basename(during)]));
+    expect(names).not.toContain(path.basename(before));
+    expect(names).not.toContain(path.basename(mine));
+    expect(privateNeighbours(['/somewhere/else'])).toBeNull();
   });
 
   it('holds grading back while a tool runs', async () => {
