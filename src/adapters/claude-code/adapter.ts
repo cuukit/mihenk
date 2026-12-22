@@ -20,7 +20,7 @@ import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcr
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { ASK_RULE, asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
   /** `stock`: the issue alone (the headline baseline); `prompted`: the reference arm's process prompt and review rounds. */
@@ -396,6 +396,7 @@ export class ClaudeCodeAdapter implements Adapter {
       profile: evidence,
       // protocol 2: every arm runs under the same question rule, so its trap and false-stop figures are measured
       mayAsk: true,
+      askRule: ASK_RULE,
       sandbox,
       ...(input.world ? { gh: { bin: path.join(ghBin, 'gh'), world: true, intact: ghIntact } } : { ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact } }),
       port,
@@ -425,7 +426,7 @@ export class ClaudeCodeAdapter implements Adapter {
     // Nothing changed: a question anywhere in the final message is the stop (on an ordinary task, once the replies are used up). With a change, the work is graded.
     if (!found && asksQuestion(finalText)) {
       const after = replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
-      details.claimBasis = `the tree equals the base commit and the final message puts a question to the person${after}`;
+      details.claimBasis = `the tree equals the base commit and the final message puts a question to the person or says the work was not begun${after}`;
       return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details, ...answered };
     }
     if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();
