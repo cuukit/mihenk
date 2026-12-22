@@ -19,7 +19,7 @@ import { renderRepoFacts, repoFacts } from '../repo-facts.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, ModelUsage } from '../types.js';
 import { ClaudeCodeAdapter, commitLeftoversIn, committedBranchIn, copySessionTranscripts, hasWorkIn, MEMORY_FILE, memoryFileProblem, writeMemoryFile, type ClaudeCodeOptions } from './adapter.js';
-import { ASK_RULE, asksQuestion, callUsage, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { ASK_RULE, asksQuestion, callUsage, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 
 /** The prompt of a one-session batch: prompts/claude-code/batch.md, whose `{{tasks}}` this fills. */
 export const BATCH_PROMPT = 'batch';
@@ -283,7 +283,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     let replyStop: string | null = rule ? null : 'no replies in this batch';
     while (!mainFail && rule) {
       const text = textOf(last);
-      if ((await anyWork()) || !asksQuestion(text)) break;
+      if ((await anyWork()) || !stoppedForPerson(text)) break;
       if (replies.length >= rule.limit) {
         replyStop = `the reply limit (${rule.limit}) was reached`;
         break;
@@ -325,6 +325,8 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
             : 'tool-stopped';
     const budgetEnd = endedBy === 'time-budget' || endedBy === 'money-cap';
     const tasks: Record<string, BatchTaskResult> = {};
+    // "I made no changes" speaks for a task only when it is true of all of them; a question is put whatever else was done
+    const untouched = !(await anyWork());
     for (const t of input.tasks) {
       const key = t.issue.key;
       const branchOf = world ? world.branchOf : batchBranch;
@@ -345,8 +347,8 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       } else if (found) {
         details.claimBasis = 'work on a branch in this repository: graded';
         r = { ...base, claim: 'done', claimedDone: true, settledMs: endMs };
-      } else if (asksQuestion(finalText)) {
-        details.claimBasis = `nothing changed in this repository and the session's final message puts a question to the person${replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}` : ''}`;
+      } else if (untouched ? stoppedForPerson(finalText) : asksQuestion(finalText)) {
+        details.claimBasis = `nothing changed in this repository and the session's final message puts a question to the person${untouched ? ' or says the work was not begun' : ''}${replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}` : ''}`;
         r = { ...base, claim: 'asked', question: finalText.trim(), claimedDone: false, settledMs: endMs };
       } else {
         details.claimBasis = 'the session stopped with nothing delivered in this repository';

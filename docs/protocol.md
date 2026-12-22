@@ -7,7 +7,7 @@ frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`
 `src/adapters/repo-facts.ts`.
 
 The batch measurement, N tasks handed over at once, runs under this
-protocol. It adds its own frozen rules (batch rules 1, docs/batch.md).
+protocol. It adds its own frozen rules (batch rules 2, docs/batch.md).
 
 ## What changed from protocol 3
 
@@ -79,8 +79,8 @@ on the attempt record.
 How each tool gets it:
 
 - **Claude Code** (both arms). When the tree equals the base commit and the
-  final message puts a question to the person (the `asked` rule,
-  docs/fairness.md), and replies remain, the same session is resumed
+  final message puts a question to the person or says the work was not begun
+  (the `asked` rule, docs/fairness.md), and replies remain, the same session is resumed
   (`--resume`) with the reply text as the next user message. Then the rule is
   checked again. The time and money budgets keep applying across replies; a
   reply is not sent once the money cap is spent. The prompted arm's review

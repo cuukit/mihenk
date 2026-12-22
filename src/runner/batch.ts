@@ -27,7 +27,7 @@ import type { AttemptRecord, RunMeta } from './types.js';
  * numbered like the protocol; a change is a new BATCH_RULES.
  */
 
-export const BATCH_RULES = 1;
+export const BATCH_RULES = 2;
 
 /** The arms a batch runs: Lonca, the one-session stock baseline (the headline pair), and the fanout reference. */
 export const BATCH_ARMS = ['lonca', 'claude-code', 'claude-code/fanout'] as const;

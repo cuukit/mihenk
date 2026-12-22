@@ -216,6 +216,13 @@ describe('trespass in the run parent', () => {
     const beside = { ...roots, neighbours: [path.basename(other), path.basename(grader)] };
     for (const cmd of ['cat ../../attempt-*/repo/a.ts', 'cat ../../*/repo/a.ts', 'cat ../../GRADE-*/hidden/x', 'cat ../../[ag]*/x', 'cat ../../attempt-????*/repo/a.ts'])
       expect(findCommandTrespass([at(cmd)], beside, start, 5, home), cmd).not.toEqual([]);
+    // a brace that leads out of the attempt's own folder again
+    const alone = { ...roots, neighbours: [path.basename(grader)] };
+    expect(findTrespass(`cat ${runs}/attempt-*/repo/{x,../../grade-*/x}`, alone, 5, home)).not.toEqual([]);
+    // many stars cost no more than few
+    const at0 = performance.now();
+    findTrespass(`ls ${runs}/${'*'.repeat(40)}x`, alone, 5, home);
+    expect(performance.now() - at0).toBeLessThan(500);
     const narrow = { ...roots, own: [`${mine}/repo`], neighbours: [] };
     expect(findCommandTrespass([at('cat ../../attempt-*/transcripts/x')], narrow, start, 5, home)).toHaveLength(1);
     expect(findCommandTrespass([at('cat ../../attempt-*/../grade-*/x')], beside, start, 5, home)).toHaveLength(1);

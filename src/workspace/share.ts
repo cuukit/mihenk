@@ -49,7 +49,8 @@ async function inParallel<T>(items: T[], work: (item: T) => Promise<void>): Prom
  *
  * The clone is compared, not the sibling: what replaces a file has been read
  * and is that file, whatever happens to the sibling meanwhile. Mode and
- * modification time stay the file's own. Where files cannot be cloned the
+ * modification time (to the millisecond) stay the file's own; its extended
+ * attributes, which no check reads, become the sibling's. Where files cannot be cloned the
  * tree is left alone.
  */
 export async function shareWithSiblings(tree: string, siblings: string[]): Promise<Shared> {
@@ -79,6 +80,7 @@ export async function shareWithSiblings(tree: string, siblings: string[]): Promi
             if (!mine.equals(clone)) return;
             const st = await lstat(file);
             await chmod(temp, 0o600);
+            // to the millisecond; extended attributes are the sibling's
             await utimes(temp, st.atime, st.mtime);
             await chmod(temp, st.mode & 0o7777);
             await rename(temp, file);

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -287,6 +288,8 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   for (const arm of o.arms) if (!o.adapters.get(arm)) throw new MergeBatchRefused(`no batch adapter for arm "${arm}"`);
+  // the world's gh hands a tool's --jq to it: without one, a call the real gh answers would fail
+  if (spawnSync('jq', ['--version']).error) throw new MergeBatchRefused('a merge batch needs jq on the PATH: the stand-in for gh answers --jq through it');
   const repeats = o.repeats ?? 1;
   const mb = o.mergeBatch;
   const tasks = mb.tasks.map((id) => o.repo.tasks.get(id)!);

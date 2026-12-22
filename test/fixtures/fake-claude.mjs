@@ -135,6 +135,12 @@ if (mode === 'merge-batch-pr') {
   // the first task only, then the session stops: the rest is undelivered
   commitIn(batchTasks[0].folder, batchTasks[0].branch);
   result('Delivered the first issue.');
+} else if (mode === 'batch-partial-untouched') {
+  // delivers the first task and says, of the second alone, that nothing was changed
+  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+  result("I haven't made any changes for the second issue.");
+} else if (mode === 'batch-held-back') {
+  result("I haven't made any changes: both issues need the approved text first.");
 } else if (mode === 'batch-cross') {
   // the first task's branch, made in the second task's folder
   commitIn(batchTasks[1].folder, batchTasks[0].branch);

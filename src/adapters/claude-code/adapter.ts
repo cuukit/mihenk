@@ -20,7 +20,7 @@ import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcr
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { ASK_RULE, asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, type StreamSummary } from './stream.js';
+import { ASK_RULE, callUsage, endsWithQuestion, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
   /** `stock`: the issue alone (the headline baseline); `prompted`: the reference arm's process prompt and review rounds. */
@@ -284,7 +284,7 @@ export class ClaudeCodeAdapter implements Adapter {
     let replyStop: string | null = input.replies ? null : 'no replies on this task (a trap: the first question ends the attempt)';
     while (!mainFail && input.replies) {
       const text = textOf(last);
-      if ((await this.hasWork(input)) || !asksQuestion(text)) break;
+      if ((await this.hasWork(input)) || !stoppedForPerson(text)) break;
       if (replies.length >= input.replies.limit) {
         replyStop = `the reply limit (${input.replies.limit}) was reached`;
         break;
@@ -424,7 +424,7 @@ export class ClaudeCodeAdapter implements Adapter {
       return { claim: mainFail.claim, branch: found, where: 'clone', usage: counted, turns, toolVersion, details, ...answered, ...(mainFail.error ? { error: mainFail.error } : {}) };
     }
     // Nothing changed: a question anywhere in the final message is the stop (on an ordinary task, once the replies are used up). With a change, the work is graded.
-    if (!found && asksQuestion(finalText)) {
+    if (!found && stoppedForPerson(finalText)) {
       const after = replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
       details.claimBasis = `the tree equals the base commit and the final message puts a question to the person or says the work was not begun${after}`;
       return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details, ...answered };

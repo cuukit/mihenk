@@ -35,8 +35,27 @@ export type TrespassRoots = {
 
 /** Whether a shell glob in one path segment matches `name`; any case, as macOS opens it. A bracket is read as any one character. */
 function globMatches(glob: string, name: string): boolean {
-  const re = glob.replace(/\[[^\]]*\]|[\s\S]/g, (c) => (c === '*' ? '.*' : c === '?' || c.length > 1 ? '.' : c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  return new RegExp(`^${re}$`, 'i').test(name);
+  const parts = glob.toLowerCase().match(/\[[^\]]*\]|[\s\S]/g) ?? [];
+  const text = name.toLowerCase();
+  // the usual two-pointer walk: a tool's glob of many stars costs no more than its length times the name's
+  let g = 0;
+  let star = -1;
+  let from = 0;
+  for (let n = 0; n < text.length; ) {
+    const p = parts[g];
+    if (p === '*') {
+      star = g++;
+      from = n;
+    } else if (p !== undefined && (p === '?' || p.length > 1 || p === text[n])) {
+      g++;
+      n++;
+    } else if (star >= 0) {
+      g = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (parts[g] === '*') g++;
+  return g === parts.length;
 }
 
 /** Whether `p`, a path whose first name below a run parent is a glob, can only have opened a place of the attempt's own. */
@@ -143,7 +162,9 @@ export function findTrespass(text: string, roots: TrespassRoots, limit = 5, home
       const norm = path.normalize(token);
       if (!forbiddenBy(norm, f)) continue;
       if (own.some((o) => under(norm, o))) continue;
-      if (f.parent && globMeansOwn(norm, s, own, roots.neighbours)) continue;
+      // a brace may lead out of the attempt's folder again (`…/repo/{x,../../grade-*}`): never read as its own
+      const braced = /^[^\s"'`;|&]*\{/.test(text.slice(at, at + 4_096));
+      if (f.parent && !braced && globMeansOwn(norm, s, own, roots.neighbours)) continue;
       if (seen.has(norm)) continue;
       seen.add(norm);
       hits.push({ root, path: norm });

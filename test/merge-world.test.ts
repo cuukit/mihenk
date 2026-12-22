@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -192,6 +193,24 @@ describe('the world', () => {
     expect(bad.code).not.toBe(0);
     expect(bad.stdout).toBe('');
     expect(bad.stderr).toMatch(/failed to parse jq expression/);
+  });
+
+  it('a call gh fails leaves the world unlocked, saved and logged (abuse case)', async () => {
+    // Arrange: the refused call is itself the first to see the push
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    // Act
+    const refused = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number', '--jq', '.[] | nope(');
+    const unknown = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number,commits');
+    const nothing = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number', '--jq', '.[] | .missing');
+    // Assert
+    expect(refused.code).toBe(1);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain('has no field "commits"');
+    expect(nothing.stdout).toBe('\n');
+    expect(existsSync(path.join(world.stateDir, 'gh.lock'))).toBe(false);
+    expect(readFileSync(path.join(world.stateDir, 'gh-calls.jsonl'), 'utf8')).toContain('nope(');
   });
 
   it('opens a pull request from the current branch with gh defaults, and refuses one not pushed yet', async () => {
