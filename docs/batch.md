@@ -8,8 +8,8 @@ and collects pull requests. The batch measurement measures that: **N tasks
 handed over once, at t0, and then Mihenk withdraws.**
 
 Batch rules are frozen and numbered like the protocol. This page is **batch
-rules 1** (`BATCH_RULES` in `src/runner/batch.ts`). Every batch record
-carries `batchRules: 1`. The per-task protocol stays at 3 (docs/protocol.md)
+rules 2** (`BATCH_RULES` in `src/runner/batch.ts`). Every batch record
+carries the number as `batchRules`. The per-task protocol stays at 3 (docs/protocol.md)
 and still applies inside a batch: the issue alone, the same repository
 facts, and the same standing reply.
 
@@ -126,13 +126,14 @@ tests. The batch record keeps its text in `details.rootMemory`.
 
 When the session stops with tasks undelivered, that is the result: Mihenk
 does not resume it. There is one exception, the standing reply. It is sent
-only when no clone has changed and the final message asks the person. The
+only when no clone has changed and the final message asks the person or says
+the work was not begun (docs/fairness.md). The
 session gets at most 3 replies, because it is one session (see "Deviations
 and readings").
 
 A task with work on a branch in its own clone is claimed done. A task with
-nothing is `asked` when the final message asks a question; otherwise it is
-`stuck`.
+nothing is `asked` when the final message asks a question, or, when no task
+has any work, says the work was not begun; otherwise it is `stuck`.
 
 **The fanout reference** carries this label everywhere it appears: *"Mihenk
 starts N stock sessions at once: a script, not a product"*. It hands the
@@ -213,6 +214,9 @@ These are the places where the rules needed a reading:
 
 ## History
 
+- **Batch rules 2** (22 December 2026). A session that changed nothing and
+  says so has stopped, with or without a question mark (docs/fairness.md).
+  Runs of rules 1 are not compared with it.
 - **Batch rules 1.** The workspace memory file ("Equal facts") was added
   before any batch run beyond two pilot probes. Those probes were one
   Lonca run and one one-session run, on fe-real-04 and fe-real-05 with

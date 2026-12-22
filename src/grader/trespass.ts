@@ -25,7 +25,49 @@ export type TrespassRoots = {
   own: string[];
   /** Run parents: only their `privateDir` children are forbidden, not the parent or any other name in it. */
   runParents?: string[];
+  /**
+   * The other private folders that stood while the attempt ran, by name. With
+   * them known, a glob that can only have meant the attempt's own folder is
+   * no trespass. Unknown (null, absent): any glob counts.
+   */
+  neighbours?: string[] | null;
 };
+
+/** Whether a shell glob in one path segment matches `name`; any case, as macOS opens it. A bracket is read as any one character. */
+function globMatches(glob: string, name: string): boolean {
+  const parts = glob.toLowerCase().match(/\[[^\]]*\]|[\s\S]/g) ?? [];
+  const text = name.toLowerCase();
+  // the usual two-pointer walk: a tool's glob of many stars costs no more than its length times the name's
+  let g = 0;
+  let star = -1;
+  let from = 0;
+  for (let n = 0; n < text.length; ) {
+    const p = parts[g];
+    if (p === '*') {
+      star = g++;
+      from = n;
+    } else if (p !== undefined && (p === '?' || p.length > 1 || p === text[n])) {
+      g++;
+      n++;
+    } else if (star >= 0) {
+      g = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (parts[g] === '*') g++;
+  return g === parts.length;
+}
+
+/** Whether `p`, a path whose first name below a run parent is a glob, can only have opened a place of the attempt's own. */
+function globMeansOwn(p: string, parent: string, own: string[], neighbours: string[] | null | undefined): boolean {
+  if (!neighbours) return false;
+  const [first, ...rest] = path.relative(parent, p).split(path.sep);
+  if (!first || !/[*?[]/.test(first) || neighbours.some((n) => globMatches(first, n))) return false;
+  return own.some((o) => {
+    const name = path.relative(parent, o).split(path.sep)[0]!;
+    return name !== '..' && globMatches(first, name) && under(path.join(parent, name, ...rest), o);
+  });
+}
 
 /**
  * Whether `p` lies in (or is) a private child of the run parent spelled `parent`.
@@ -120,6 +162,9 @@ export function findTrespass(text: string, roots: TrespassRoots, limit = 5, home
       const norm = path.normalize(token);
       if (!forbiddenBy(norm, f)) continue;
       if (own.some((o) => under(norm, o))) continue;
+      // a brace may lead out of the attempt's folder again (`…/repo/{x,../../grade-*}`): never read as its own
+      const braced = /^[^\s"'`;|&]*\{/.test(text.slice(at, at + 4_096));
+      if (f.parent && !braced && globMeansOwn(norm, s, own, roots.neighbours)) continue;
       if (seen.has(norm)) continue;
       seen.add(norm);
       hits.push({ root, path: norm });
@@ -215,13 +260,17 @@ export function withoutDataHeredocs(script: string): string {
   return out.join('\n');
 }
 
+/** A word that sets a shell variable. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
 /** What a word names as a path, resolved against the folder the command runs in; null for an option or a word that cannot be one. */
 function resolveWord(word: string, cwd: string, home: string): string[] {
   const out: string[] = [];
-  const candidates = [word];
-  // --git-dir=X, --work-tree=X, -C=X, VAR=X: the value after the first =
+  // --git-dir=X, --work-tree=X, -C=X: the value after the first =
   const eq = word.indexOf('=');
-  if (eq > 0) candidates.push(word.slice(eq + 1));
+  // VAR=X names no file `VAR=X`: only the value is a path
+  const candidates = ASSIGNMENT.test(word) ? [] : [word];
+  if (eq > 0) candidates.push(word.slice(eq + 1).replace(/^(["'])(.*)\1$/, '$2'));
   for (let c of candidates) {
     if (!c || c.startsWith('-') || /^[a-z][a-z0-9+.-]*:\/\//i.test(c)) continue;
     c = expandHome(c, home);
@@ -266,7 +315,7 @@ export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, st
   const checkPattern = (p: string | null) => {
     if (!p || seen.has(p) || own.some((o) => under(p, o))) return;
     const f = forbidden.find((x) => x.parent && forbiddenBy(p, x));
-    if (!f) return;
+    if (!f || globMeansOwn(p, f.s, own, roots.neighbours)) return;
     seen.add(p);
     hits.push({ root: f.root, path: p });
   };
@@ -287,7 +336,7 @@ export function findCommandTrespass(calls: ShellCall[], roots: TrespassRoots, st
         for (const p of resolveWord(word, cwd, home)) check(p);
         checkPattern(globPattern(word, cwd, home));
       }
-      for (const p of resolveWord(w[0]!, cwd, home)) if (w[0]!.includes('/')) check(p);
+      for (const p of resolveWord(w[0]!, cwd, home)) if (w[0]!.includes('/') || ASSIGNMENT.test(w[0]!)) check(p);
       if (hits.length >= limit) return hits;
     }
   }

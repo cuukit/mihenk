@@ -143,6 +143,9 @@ function withState<T>(dir: string, work: (state: Obj) => T): T {
 
 class WorldStateError extends Error {}
 
+/** A call that fails for the tool, as gh's own errors do: the world was read in full and is kept. */
+class CallError extends Error {}
+
 /** Flags of gh that take a value: what follows them is never a positional argument. */
 const VALUE_FLAGS = new Set([
   '--json', '--jq', '-q', '--template', '-R', '--repo', '--base', '-B', '--head', '-H', '--title', '-t', '--body', '-b', '--body-file', '-F',
@@ -317,19 +320,33 @@ function prJson(state: Obj, pr: Obj, fields: string[]): Obj {
     deletions: 0,
     body: pr.body,
   };
+  // a field left out of this stand-in is said to be, never answered with a null that reads as "none"
+  const unknown = fields.filter((f) => !(f in full));
+  if (unknown.length) throw new CallError(`mihenk gh: this stand-in has no field ${unknown.map((f) => `"${f}"`).join(', ')} of a pull request; it has ${Object.keys(full).sort().join(', ')}`);
   return Object.fromEntries(fields.map((f) => [f, full[f] ?? null]));
 }
 
-/** `--jq` as far as Lonca and a tool use it: a path of fields (`.body`, `.mergeCommit.oid`, `.[0].state`). */
+/**
+ * `--jq`: a path of fields (`.body`, `.mergeCommit.oid`, `.[0].state`) is
+ * read here, any other expression by jq itself, each result printed as gh
+ * prints it: a string raw, a null as an empty line. Without a jq on the machine it fails and says so: an answer that is
+ * not the expression's would tell the tool something false about its work.
+ */
 function jq(value: unknown, expr: string): string {
+  if (!/^(?:\.|(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|\[\d+\])|\[\d+\])+)$/.test(expr.trim())) {
+    const r = spawnSync('jq', ['-c', `(${expr}\n)`], { input: JSON.stringify(value), encoding: 'utf8' });
+    if (r.error || r.status !== 0) throw new CallError(`failed to parse jq expression: ${(r.error?.message ?? r.stderr).trim()}`);
+    return r.stdout.split('\n').filter(Boolean).map((line) => printed(JSON.parse(line))).join('');
+  }
   let v: unknown = value;
   for (const part of expr.trim().replace(/^\./, '').split(/\.|(?=\[)/).filter(Boolean)) {
     const index = /^\[(\d+)\]$/.exec(part);
     v = v === null || v === undefined ? null : index ? (v as unknown[])[Number(index[1])] : (v as Obj)[part];
   }
-  if (v === null || v === undefined) return 'null\n';
-  return typeof v === 'string' ? `${v}\n` : `${JSON.stringify(v)}\n`;
+  return printed(v);
 }
+
+const printed = (v: unknown): string => (v === null || v === undefined ? '\n' : typeof v === 'string' ? `${v}\n` : `${JSON.stringify(v)}\n`);
 
 /** A command's JSON answer, through `--jq` when given. */
 function jsonOut(value: unknown): string {
@@ -522,7 +539,9 @@ function answer(state: Obj): Outcome {
     const fields = (json ?? 'number').split(',');
     return { log: { argv, cwd, found: prs.length }, stdout: jsonOut(listed.slice(0, limit).map((p: Obj) => prJson(state, p, fields))) };
   }
+  if (world && ['--version', 'version'].includes(group ?? '')) return { log: { argv, cwd }, stdout: 'gh version 2.83.0 (2025-11-04)\nhttps://github.com/cli/cli/releases/tag/v2.83.0\n' };
   if (group === 'repo' && verb === 'view') {
+    if (world && flag('--json') === undefined) return { log: { argv, cwd }, stdout: `name:\t${state.repo}\ndescription:\t\n` };
     const [owner, name] = String(state.repo).split('/');
     const fields = (flag('--json') ?? 'name').split(',');
     const full: Obj = { owner: { login: owner }, name, url: `https://github.com/${state.repo}`, defaultBranchRef: { name: 'main' }, nameWithOwner: state.repo };
@@ -568,7 +587,14 @@ function main(): void {
     // the remote's hook and the runner: no tool's call, so nothing in gh-calls.jsonl
     withState(dir, evaluate);
   } else {
-    const outcome = withState(dir, answer);
+    const outcome = withState(dir, (state) => {
+      try {
+        return answer(state);
+      } catch (e) {
+        if (!(e instanceof CallError)) throw e;
+        return { log: { argv, cwd: process.cwd(), failed: true }, stderr: e.message, code: 1 };
+      }
+    });
     appendFileSync(join(dir, 'gh-calls.jsonl'), `${JSON.stringify({ at: now(), ...outcome.log, code: outcome.code ?? 0 })}\n`);
     if (outcome.stdout) process.stdout.write(outcome.stdout);
     if (outcome.code) {

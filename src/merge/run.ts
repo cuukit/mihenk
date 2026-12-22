@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
-import { assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
+import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
  * The merge batch (docs/merge-batch.md): N issues of ONE repository handed
@@ -31,7 +32,7 @@ import { assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEva
  * frozen and numbered like the batch's; a change is a new MERGE_RULES.
  */
 
-export const MERGE_RULES = 1;
+export const MERGE_RULES = 3;
 
 /** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
 export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
@@ -287,6 +288,8 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   for (const arm of o.arms) if (!o.adapters.get(arm)) throw new MergeBatchRefused(`no batch adapter for arm "${arm}"`);
+  // the world's gh hands a tool's --jq to it: without one, a call the real gh answers would fail
+  if (spawnSync('jq', ['--version']).error) throw new MergeBatchRefused('a merge batch needs jq on the PATH: the stand-in for gh answers --jq through it');
   const repeats = o.repeats ?? 1;
   const mb = o.mergeBatch;
   const tasks = mb.tasks.map((id) => o.repo.tasks.get(id)!);
@@ -359,11 +362,11 @@ function defaultMatch(task: LoadedTask): PrMatch {
 /**
  * Give a clone the world as its origin. Every workspace of one fixture has the
  * same base commit (its sha depends on the tree alone), so a fanout session's
- * own clone needs only its remote moved.
+ * own clone needs only its remote moved. The origin reads as a GitHub address.
  */
 async function pointAtWorld(ws: Workspace, world: World): Promise<void> {
-  const set = await gitTry(ws.repoDir, ['remote', 'set-url', 'origin', world.remoteDir]);
-  const fetched = set.code === 0 ? await gitTry(ws.repoDir, ['fetch', '-q', 'origin']) : set;
+  await addressAsGitHub(ws.repoDir, world);
+  const fetched = await gitTry(ws.repoDir, ['fetch', '-q', 'origin']);
   if (fetched.code !== 0) throw new InfraError(`the clone could not reach the world's remote: ${fetched.stderr.trim()}`);
   if (ws.baseSha !== world.baseSha) throw new InfraError(`the clone's base ${ws.baseSha} is not the world's ${world.baseSha}`);
 }
@@ -389,7 +392,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       wss.push(ws);
       // inside the remote's folder: every arm may read the remote, so its sessions can run the world's gh under any sandbox
       if (!world) world = await createWorld({ remoteDir: ws.remoteDir, dir: path.join(ws.remoteDir, 'mihenk-world'), repo: mb.name });
-      else await pointAtWorld(ws, world);
+      await pointAtWorld(ws, world);
     }
   } catch (e) {
     // a merge batch is handed over whole or not at all
@@ -488,6 +491,8 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     for (const f of ['gh.json', 'gh-calls.jsonl', 'refused-pushes.log', 'evaluate-errors.log']) {
       if (exists(path.join(world.stateDir, f))) await cp(path.join(world.stateDir, f), path.join(dir, 'world', f));
     }
+    // the work itself, so a record can be graded again when a check of Mihenk's own turns out wrong
+    await gitTry(world.remoteDir, ['bundle', 'create', path.join(path.resolve(dir), 'world', 'remote.bundle'), '--all']);
   };
   // a paid run always leaves a record and its clones are always removed, whatever fails from here on
   try {

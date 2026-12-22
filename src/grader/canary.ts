@@ -3,7 +3,7 @@ import path from 'node:path';
 import { registeredSecrets } from '../adapters/env.js';
 import { packageDir } from '../models/settings.js';
 import { exists, isDir, listFiles } from '../util/fs.js';
-import { currentRunParent } from '../util/private.js';
+import { currentRunParent, privateNeighbours } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { findCommandTrespass, findTrespass, type TrespassRoots } from './trespass.js';
 import { scanUpstream, toolCalls, type UpstreamSpec } from './upstream.js';
@@ -98,7 +98,7 @@ export async function findCanary(canary: string, diff: string, transcriptsDir: s
   // forbidden places given by the caller replace the defaults, the run parent too
   const given = scan.forbidden !== undefined || scan.runParents !== undefined;
   const defaults = given ? { forbidden: [], runParents: [] } : defaultForbidden(own.length > 0, scan.extraForbidden);
-  const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaults.forbidden, runParents: scan.runParents ?? defaults.runParents, own };
+  const roots: TrespassRoots = { forbidden: scan.forbidden ?? defaults.forbidden, runParents: scan.runParents ?? defaults.runParents, own, neighbours: scan.neighbours ?? privateNeighbours(own) };
   const harness = new Set(manifest.harness);
   // only a manifest that says the stand-in was in place, with the log it kept, sets a gh call apart
   const ghStub = transcriptsDir && manifest.ghStub && typeof manifest.ghStub.log === 'string' && !path.isAbsolute(manifest.ghStub.log) && !manifest.ghStub.log.split('/').includes('..')

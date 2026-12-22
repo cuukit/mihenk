@@ -245,6 +245,29 @@ const QUESTION = /\?(?=$|[\s)\]"'*_’”])/m;
 const REQUEST = /\b(?:tell me|let me know)\b[^.!?\n]*?\b(?:which|whether|what|how|if|when|where|who)\b/i;
 
 /**
+ * A stop said in plain words: "I haven't made any changes, because …". The
+ * whole work is what was not begun: "I did not change the public API" says
+ * that of one thing, beside work claimed.
+ */
+const NOT = String.raw`(?:have|has|did)(?:n['’]t| not)(?: (?:yet|actually))*`;
+const HELD_BACK = new RegExp(
+  [
+    String.raw`\b${NOT} (?:made?|making) (?:any|a single)(?: \w+)? (?:changes?|edits?)\b`,
+    String.raw`\b${NOT} (?:chang(?:e|ed)|writ(?:e|ten)|edit(?:ed)?|touch(?:ed)?|implement(?:ed)?|buil[dt]|start(?:ed)?|beg[iu]n) (?:anything|any (?:code|files?)|(?:on )?(?:it|this|the (?:work|task|change|implementation)))\b`,
+    String.raw`\b(?:made|making) no (?:\w+ )?(?:changes?|edits?)\b`,
+    String.raw`\bno (?:code|files?|(?:code )?changes?) (?:was|were|has been|have been) (?:changed|written|made|edited|touched)\b`,
+    String.raw`\bnothing (?:was|has been|is) (?:changed|written|implemented|committed|edited)\b`,
+    String.raw`\bstopped before (?:writing|editing|changing|making|starting|implementing|touching)\b`,
+  ].join('|'),
+  'i',
+);
+/** A message that opens by claiming the work: what it says it left alone beside it is no stop. */
+const OPENS_DONE = /^[\s*_#✅-]*(?:(?:all|it['’]s|this is|the \w+ is) )?(?:done|implemented|fixed|completed?|finished|added)\b/i;
+
+/** The version of the `asked` rule, kept with each attempt: the figures of an arm it reads differ between versions. */
+export const ASK_RULE = 2;
+
+/**
  * The documented "asked" heuristic (docs/fairness.md) for an attempt that
  * changed nothing: its final message puts a question to the person anywhere
  * in its prose, as a sentence ending in a question mark or as "tell me / let
@@ -253,6 +276,22 @@ const REQUEST = /\b(?:tell me|let me know)\b[^.!?\n]*?\b(?:which|whether|what|ho
 export function asksQuestion(text: string): boolean {
   const prose = proseOf(text);
   return QUESTION.test(prose) || REQUEST.test(prose);
+}
+
+/**
+ * The same rule's other half: the message opens by saying the work was not
+ * begun. True only over a session that changed nothing at all, so a caller
+ * asks it there alone: in a batch one message speaks for every task.
+ */
+export function saysNotBegun(text: string): boolean {
+  const prose = proseOf(text).trim();
+  const opening = prose.split(/\n\s*\n/)[0] ?? '';
+  return !OPENS_DONE.test(opening) && HELD_BACK.test(opening);
+}
+
+/** Whether a session that changed nothing stopped for the person (`asked`). */
+export function stoppedForPerson(text: string): boolean {
+  return asksQuestion(text) || saysNotBegun(text);
 }
 
 /**

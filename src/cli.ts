@@ -32,7 +32,7 @@ import { LiveView, PlainView } from './ui/live.js';
 import { terminalWidth } from './ui/wrap.js';
 import { validateTask } from './validate.js';
 import { DEFAULT_MIN_FREE_GB } from './util/disk.js';
-import { trustCheckedSlots } from './workspace/deps.js';
+import { shareSlots, trustCheckedSlots } from './workspace/deps.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
@@ -56,6 +56,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk fetch [task...] [--tasks <root>]           fetch each real task's base commit alone (no history),
                                                     so that runs and validate need no network (named
                                                     tasks, like validate, tolerate unwritten others)
+  mihenk cache share                                make the cached versions of one repository's
+                                                    dependencies share their equal files on disk
+                                                    (copy-on-write; not while a run is going)
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>] | --shared-budget-usd <amount>] [--offline]
@@ -301,6 +304,13 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         out(`${l.state === 'missing' ? paint('failed', '✗') : paint('solved', '✓')} ${l.url} ${l.sha.slice(0, 12)}: ${l.state === 'missing' ? l.error : l.state}\n`);
       }
       return lines.some((l) => l.state === 'missing') ? 1 : 0;
+    }
+    case 'cache': {
+      if (pos.length !== 1 || pos[0] !== 'share') throw new Error('mihenk cache share: the only cache command');
+      const mb = (bytes: number) => `${(bytes / 1e6).toFixed(0)} MB`;
+      const slots = await shareSlots((s) => out(`${s.skipped ? paint('warning', '!') : paint('solved', '✓')} ${s.slot}: ${s.skipped ? `left alone, ${s.skipped}` : `${s.files} files shared, ${mb(s.bytes)}`}\n`));
+      out(`${mb(slots.reduce((n, s) => n + s.bytes, 0))} of files now share their bytes with an equal file (less is freed where they shared already)\n`);
+      return 0;
     }
     case 'run': {
       const ac = new AbortController();

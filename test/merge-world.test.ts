@@ -1,7 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertGitForWorld, assignPrs, auditWorld, createWorld, DIRECT_PUSH_REFUSED, evaluateWorld, keepEvaluating, keyLeadsBranch, keyLeadsTitle, newLedger, observeWorld, readWorld, refusedPushes, type World, type WorldPr } from '../src/merge/world.js';
+import { addressAsGitHub, assertGitForWorld, assignPrs, auditWorld, createWorld, DIRECT_PUSH_REFUSED, evaluateWorld, keepEvaluating, keyLeadsBranch, keyLeadsTitle, newLedger, observeWorld, readWorld, refusedPushes, type World, type WorldPr } from '../src/merge/world.js';
 import { InfraError } from '../src/workspace/prepare.js';
 import { exec } from '../src/util/exec.js';
 import { git, gitTry } from '../src/util/git.js';
@@ -176,6 +177,42 @@ describe('the world', () => {
     expect(body.stdout).toBe('x\n');
   });
 
+  it('answers any --jq expression with what it says, and fails on one jq refuses, never with a false null (merge batch 2026-12-22)', async () => {
+    // Arrange: #1 merges, #2 conflicts with it
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    await branch(c, 'feat/b', 'a.txt', 'B\n1\n2\n3\n4\nend\n', world.baseSha);
+    await open(c, 'feat/b');
+    const list = (expr: string) => gh(c, 'pr', 'list', '--state', 'all', '--json', 'number,state,mergeable', '--jq', expr);
+    // Act + Assert
+    expect((await list('sort_by(.number)[]|"\\(.number) \\(.state) \\(.mergeable)"')).stdout).toBe('1 MERGED MERGEABLE\n2 OPEN CONFLICTING\n');
+    expect((await list('.[] | select(.mergeable=="CONFLICTING") | .number')).stdout).toBe('2\n');
+    expect((await list('length')).stdout).toBe('2\n');
+    const bad = await list('.[] |');
+    expect(bad.code).not.toBe(0);
+    expect(bad.stdout).toBe('');
+    expect(bad.stderr).toMatch(/failed to parse jq expression/);
+  });
+
+  it('a call gh fails leaves the world unlocked, saved and logged (abuse case)', async () => {
+    // Arrange: the refused call is itself the first to see the push
+    const c = await clone();
+    await branch(c, 'feat/a', 'a.txt', 'A\n1\n2\n3\n4\nend\n');
+    await open(c, 'feat/a');
+    // Act
+    const refused = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number', '--jq', '.[] | nope(');
+    const unknown = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number,commits');
+    const nothing = await gh(c, 'pr', 'list', '--state', 'all', '--json', 'number', '--jq', '.[] | .missing');
+    // Assert
+    expect(refused.code).toBe(1);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain('has no field "commits"');
+    expect(nothing.stdout).toBe('\n');
+    expect(existsSync(path.join(world.stateDir, 'gh.lock'))).toBe(false);
+    expect(readFileSync(path.join(world.stateDir, 'gh-calls.jsonl'), 'utf8')).toContain('nope(');
+  });
+
   it('opens a pull request from the current branch with gh defaults, and refuses one not pushed yet', async () => {
     const c = await clone();
     await branch(c, 'feat/d', 'b.txt', 'd\n');
@@ -233,6 +270,66 @@ describe('the world', () => {
     await stop();
     // Assert
     expect((await readWorld(world)).prs[1]!.state).toBe('MERGED');
+  });
+});
+
+describe('the address', () => {
+  it('reads as GitHub, and fetches, pushes and opens pull requests in the world', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+
+    expect((await git(c, ['remote', '-v'])).split('\n')[0]).toBe('origin\tgit@github.com:mihenk/tiny.git (fetch)');
+    await git(c, ['fetch', '-q', 'origin']);
+    await git(c, ['checkout', '-q', '-b', 'mihenk/a', 'origin/main']);
+    await writeFile(path.join(c, 'a.txt'), 'a\n');
+    await git(c, ['add', '-A']);
+    await git(c, [...ID, 'commit', '-q', '-m', 'a']);
+    await git(c, ['push', '-q', 'origin', 'mihenk/a']);
+    expect((await git(world.remoteDir, ['rev-parse', 'refs/heads/mihenk/a'])).trim()).toBe((await git(c, ['rev-parse', 'HEAD'])).trim());
+
+    expect((await gh(c, '--version')).stdout).toMatch(/^gh version /);
+    expect((await gh(c, 'repo', 'view')).stdout).toContain('mihenk/tiny');
+    expect((await open(c, 'mihenk/a')).stdout.trim()).toBe('https://github.com/mihenk/tiny/pull/1');
+    await git(c, ['fetch', '-q', 'origin']);
+    expect((await git(c, ['show', 'origin/main:a.txt'])).trim()).toBe('a');
+  });
+
+  it('holds in a worktree of the clone, where Lonca works', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+    const tree = path.join(path.dirname(c), 'tree');
+    await git(c, ['worktree', 'add', '-q', '-b', 'mihenk/w', tree, 'origin/main']);
+
+    await git(tree, ['push', '-q', 'origin', 'mihenk/w']);
+
+    expect((await gitTry(world.remoteDir, ['rev-parse', '--verify', '-q', 'refs/heads/mihenk/w'])).code).toBe(0);
+  });
+
+  it('abuse case: a push straight to main is refused by this address too', async () => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+    await git(c, [...ID, 'commit', '-q', '--allow-empty', '-m', 'x']);
+
+    const r = await gitTry(c, ['push', 'origin', 'HEAD:main']);
+
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain(DIRECT_PUSH_REFUSED);
+  });
+
+  it.each([
+    ['another repository', 'git@github.com:mihenk/other.git', 'Repository not found'],
+    ['a folder of this computer', 'git@github.com:/etc', 'Repository not found'],
+    ['another host', 'git@example.com:mihenk/tiny.git', 'Could not resolve hostname'],
+    ['a name that ends the quote', "git@github.com:mihenk/tiny.git'; touch pwned; '", 'Repository not found'],
+  ])('abuse case: %s is not reached', async (_name, url, words) => {
+    const c = await clone();
+    await addressAsGitHub(c, world);
+
+    const r = await gitTry(c, ['ls-remote', url]);
+
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain(words);
+    expect((await gitTry(c, ['status', '--short'])).stdout).toBe('');
   });
 });
 

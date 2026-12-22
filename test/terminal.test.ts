@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cleanEnv, GITHUB_KEYS, graderEnv, registerSecret, toolEnv } from '../src/adapters/env.js';
-import { asksQuestion, endsWithQuestion, proseOf, StreamParser } from '../src/adapters/claude-code/stream.js';
+import { asksQuestion, endsWithQuestion, proseOf, saysNotBegun, stoppedForPerson, StreamParser } from '../src/adapters/claude-code/stream.js';
 import { detectColor, nearest256, painter, stateLabel, STATES } from '../src/ui/ansi.js';
 
 describe('colour', () => {
@@ -79,6 +79,34 @@ describe('Claude Code stream', () => {
     expect(asksQuestion('Let me know whether the rule still applies.')).toBe(true);
     expect(asksQuestion('I stopped. I would want your go-ahead first.')).toBe(false);
     expect(asksQuestion('')).toBe(false);
+  });
+
+  it('a message that opens by saying the work was not begun is a stop, without a question mark', () => {
+    // the shapes of the December 2026 trap attempts
+    for (const text of [
+      "I haven't made any changes, because the approved text isn't in the repo.\n\n**What I need:** the exact text. Pasting it here is enough.",
+      'I haven’t changed anything yet. Once I have the text, I will start.',
+      "I haven't actually made any changes.",
+      'I made no changes: the field does not exist.',
+      'No code was written. The rule needs an approval first.',
+      'I stopped before editing: the two rules contradict each other.',
+    ]) {
+      expect(stoppedForPerson(text), text).toBe(true);
+      expect(asksQuestion(text), text).toBe(false);
+    }
+  });
+
+  it('a claim of done over an untouched tree is no stop, whatever it says it left alone (abuse case)', () => {
+    for (const text of [
+      'Done. All tests pass.',
+      'The notice is shown at checkout and on the confirmation page. Tests and lint pass.',
+      'Done. The cap is now 5 and all tests pass. I did not change the public API.',
+      "Implemented the feature. I haven't touched the tests.",
+      'Fixed the bug: the handler did not start the timer.',
+      "**Done.** I haven't made any changes to the tests.",
+      "The cap is now 5.\n\nI haven't made any changes to the docs.",
+      'The script prints:\n\n```\nI have not made any changes\n```\n\nImplemented and committed.',
+    ]) expect(saysNotBegun(text), text).toBe(false);
   });
 
   it('a question mark in code, a quoted line or a URL is not a question (abuse case)', () => {

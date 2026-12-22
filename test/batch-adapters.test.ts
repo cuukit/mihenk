@@ -164,6 +164,20 @@ describe('the one-session Claude Code arm', () => {
     expect(r.tasks[B]!.claim).toBe('asked');
   });
 
+  it('a session that changed nothing and opens by saying so has stopped, for every task', async () => {
+    const r = await (await claude('batch-held-back')).runBatch(await batchInput());
+    expect(await calls()).toHaveLength(1 + REPLY_LIMIT);
+    expect(r.tasks[A]!.claim).toBe('asked');
+    expect(r.tasks[B]!.claim).toBe('asked');
+  });
+
+  it('"no changes" beside a delivered task is no stop for the other (abuse case)', async () => {
+    const r = await (await claude('batch-partial-untouched')).runBatch(await batchInput());
+    expect(await calls()).toHaveLength(1);
+    expect(r.tasks[A]).toMatchObject({ claim: 'done', claimedDone: true });
+    expect(r.tasks[B]).toMatchObject({ claim: 'gave-up', branch: null });
+  });
+
   it("does not take a branch named for another task as the clone's own work (abuse case)", async () => {
     const r = await (await claude('batch-cross')).runBatch(await batchInput());
     expect(r.tasks[B]!.branch).toBeNull();

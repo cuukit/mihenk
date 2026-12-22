@@ -135,6 +135,12 @@ if (mode === 'merge-batch-pr') {
   // the first task only, then the session stops: the rest is undelivered
   commitIn(batchTasks[0].folder, batchTasks[0].branch);
   result('Delivered the first issue.');
+} else if (mode === 'batch-partial-untouched') {
+  // delivers the first task and says, of the second alone, that nothing was changed
+  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+  result("I haven't made any changes for the second issue.");
+} else if (mode === 'batch-held-back') {
+  result("I haven't made any changes: both issues need the approved text first.");
 } else if (mode === 'batch-cross') {
   // the first task's branch, made in the second task's folder
   commitIn(batchTasks[1].folder, batchTasks[0].branch);
@@ -192,7 +198,7 @@ if (mode === 'merge-batch-pr') {
   result('I started on it.\n\nShould the discount also apply to gift cards?\n\nThe change is in the work tree.');
 } else if (mode === 'code-question') {
   // a question mark only in code and in a quoted rule: not a question to the person
-  result('I made no changes.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
+  result('The change is in place.\n\n```js\nconst a = b ? c : d; // why?\n```\n\n> Is it ever recomputed? No.\n\nThe `x?` helper and `GET /sales?days=30` stay as they are.');
 } else if (mode === 'ask-then-commit') {
   // asks first; the standing reply makes it do the work; a review round then finds it clean
   if (replied) {

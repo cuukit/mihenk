@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,11 +26,37 @@ export function runParent(): string {
   return dir;
 }
 
+/** Every private folder this process made, by path: its place in the order they were made, and the place by which it was seen gone. */
+const made = new Map<string, { from: number; gone?: number }>();
+let order = 0;
+
+function markGone(): void {
+  for (const [dir, m] of made) if (m.gone === undefined && !existsSync(dir)) m.gone = order;
+}
+
 /** A fresh folder below the run's parent: `<prefix>-<32 hex>`, mode 0700. */
 export async function privateDir(prefix: string): Promise<string> {
   const dir = path.join(runParent(), `${prefix}-${randomBytes(16).toString('hex')}`);
+  // before the new one is made: what is gone by now was never beside it
+  markGone();
+  order++;
   await mkdir(dir, { mode: 0o700 });
+  made.set(dir, { from: order });
   return dir;
+}
+
+/**
+ * The names of the other private folders that stood at any time since the
+ * first of `own` was made; null when `own` names no folder made here, so
+ * nothing can be said of its neighbours.
+ */
+export function privateNeighbours(own: string[]): string[] | null {
+  markGone();
+  const mine = own.map((o) => path.resolve(o));
+  const starts = mine.flatMap((o) => made.get(o)?.from ?? []);
+  if (!starts.length) return null;
+  const since = Math.min(...starts);
+  return [...made].filter(([dir, m]) => !mine.includes(dir) && (m.gone === undefined || m.gone >= since)).map(([dir]) => path.basename(dir));
 }
 
 /**
