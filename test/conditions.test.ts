@@ -5,7 +5,7 @@ import { renderRun } from '../src/report/terminal.js';
 import { painter } from '../src/ui/ansi.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
 import { loadPrices } from '../src/models/prices.js';
-import { MODEL_ORDER, ROLES, type ModelChoice, type RoleChoices } from '../src/models/settings.js';
+import { MODEL_ORDER, ROLES, loadModelSetting, rolesAboveCeiling, type ModelChoice, type RoleChoices } from '../src/models/settings.js';
 
 function pair() {
   const arms = ['candidate','claude-code'];
@@ -63,4 +63,7 @@ it('orders the models as their list prices do', async () => {
   const input = MODEL_ORDER.map(m => prices[m]!.input!);
   expect(input).toEqual([...input].sort((a, b) => a - b));
   expect(Object.keys(prices).sort()).toEqual([...MODEL_ORDER].sort());
+});
+it('ships no setting with a role above its ceiling', async () => {
+  for (const name of ['low', 'mid', 'high', 'mixed']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
 });

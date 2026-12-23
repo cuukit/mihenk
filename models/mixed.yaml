@@ -1,0 +1,17 @@
+# One ceiling, spent where it matters: a baseline runs everything on Claude
+# Sonnet at high effort, and Lonca writes the code at that same setting. Its
+# planner and leads take less effort, and the steps that check take the
+# smallest model. No role is above `default` (docs/fairness.md, "The ceiling
+# on models and effort").
+id: mixed
+description: Claude Sonnet 5.5 at high effort as the ceiling; an orchestrating tool plans and leads at medium effort and checks on Claude Haiku 5.5
+default: { model: claude-sonnet-5-5, effort: high }
+roles:
+  planner: { model: claude-sonnet-5-5, effort: medium }
+  implementer: { model: claude-sonnet-5-5, effort: high }
+  trial: { model: claude-haiku-5-5, effort: high }
+  test_scenario: { model: claude-haiku-5-5, effort: medium }
+  test_runner: { model: claude-haiku-5-5, effort: medium }
+  final_check: { model: claude-haiku-5-5, effort: medium }
+  reviewer: { model: claude-haiku-5-5, effort: medium }
+  lead: { model: claude-sonnet-5-5, effort: medium }
