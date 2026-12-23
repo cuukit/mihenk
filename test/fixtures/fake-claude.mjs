@@ -107,7 +107,33 @@ const commitOn = (branch) => {
 const commit = () => commitOn(/`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake');
 // a merge batch prompt (prompts/claude-code/merge-batch.md): each issue's branch and title, in one clone
 const mergeTasks = [...prompt.matchAll(/Branch: `([^`]+)`\n\n# ([^\n]+)/g)].map((m) => ({ branch: m[1], title: m[2] }));
-if (mode === 'merge-batch-pr') {
+if (mode === 'script') {
+  // FAKE_CLAUDE_STEPS: one entry per call of the session (the last repeats), counted in FAKE_CLAUDE_COUNT:
+  // `write` puts files in the clone, `replace` changes words in one, `pr` delivers them from the branch the prompt names
+  // (or `branch`) as a pull request, `say` is the last message, `fail` ends the call with an error, `hang` never ends it.
+  let k = 0;
+  try {
+    k = Number(readFileSync(process.env.FAKE_CLAUDE_COUNT, 'utf8'));
+  } catch {}
+  writeFileSync(process.env.FAKE_CLAUDE_COUNT, String(k + 1));
+  const steps = JSON.parse(process.env.FAKE_CLAUDE_STEPS);
+  const s = steps[Math.min(k, steps.length - 1)];
+  const branch = s.branch ?? mergeTasks[0]?.branch;
+  if (s.pr) git('switch', '-q', ...(git('branch', '--list', branch).trim() ? [branch] : ['-c', branch, 'main']));
+  for (const [f, text] of Object.entries(s.write ?? {})) writeFileSync(f, text);
+  for (const [f, from, to] of s.replace ?? []) writeFileSync(f, readFileSync(f, 'utf8').replace(from, to));
+  if (s.pr) {
+    git('add', '-A');
+    git('commit', '-q', '-m', 'work');
+    git('push', '-q', 'origin', branch);
+    spawnSync('gh', ['pr', 'create', '--head', branch, '--title', branch, '--body', 'fake'], { encoding: 'utf8' });
+  }
+  if (s.hang) setInterval(() => {}, 1000);
+  else if (s.fail) {
+    result(s.say ?? 'it broke', { is_error: true, subtype: 'error_during_execution' });
+    process.exit(1);
+  } else result(s.say ?? 'Done.');
+} else if (mode === 'merge-batch-pr') {
   // each issue on its branch from main, a file of its own, pushed and opened as a pull request with the gh on PATH
   for (const [i, m] of mergeTasks.entries()) {
     git('switch', '-q', '-c', m.branch, 'main');

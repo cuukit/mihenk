@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../../src/adapters/types.js';
+import type { PersonReport } from '../../src/person/person.js';
 import { git, gitTry } from '../../src/util/git.js';
 
 /** What the fake tool does on one attempt. */
@@ -24,6 +25,11 @@ export type FakeScript = {
   delayMs?: number;
   during?: () => void;
   usage?: ModelUsage[];
+  /** The simulated person's report, as the vibe coding arm gives one; `looksMs`: they hold the tool up this long, its clock stopped. */
+  person?: PersonReport;
+  looksMs?: number;
+  /** Mihenk's own failure, as an arm reports it. */
+  infra?: string;
   details?: Record<string, unknown>;
 };
 
@@ -69,6 +75,11 @@ export class FakeAdapter implements Adapter {
         await new Promise((res) => setTimeout(res, 50));
       }
     }
+    if (s.looksMs) {
+      const go = input.pauseClock?.();
+      await new Promise((res) => setTimeout(res, s.looksMs));
+      go?.();
+    }
     // an adapter's error may carry what it recorded (LoncaHarnessError.details)
     if (s.throws) throw Object.assign(new Error(s.throws), s.details ? { details: s.details } : {});
     let branch: string | null = null;
@@ -92,6 +103,8 @@ export class FakeAdapter implements Adapter {
       ...(s.error ? { error: s.error } : {}),
       ...(s.question ? { question: s.question } : {}),
       ...(s.replies ? { replies: s.replies } : {}),
+      ...(s.person ? { person: s.person } : {}),
+      ...(s.infra ? { infra: s.infra } : {}),
     };
   }
 }

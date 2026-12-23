@@ -11,11 +11,13 @@ import { upstreamSpecFor } from '../grader/upstream.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
 import { PROTOCOL, repliesFor } from '../runner/protocol.js';
-import { provenance, taskMeta } from '../runner/run.js';
+import { provenance, refusals, taskMeta } from '../runner/run.js';
 import { writeRunMeta } from '../runner/store.js';
 import type { RunMeta } from '../runner/types.js';
 import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import type { RunView } from '../ui/live.js';
+import type { PersonReport } from '../person/person.js';
+import { ToolClock } from '../util/clock.js';
 import { exists, isDir, readJson, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
@@ -140,7 +142,10 @@ export type MergeBatchRecord = {
   leftOpen: number;
   undelivered: number;
   wallMs: number;
-  personActions: { replies: number; personOnlyOpen: number };
+  /** What the batch asked of a person: messages sent after the hand-over, questions left that only a person may answer, and (from the vibe coding arm on) times they had to look at the app. */
+  personActions: { replies: number; personOnlyOpen: number; looks?: number };
+  /** The vibe coding arm's simulated person: their own model and cost, in no figure of the tool's (docs/vibe-coding.md). */
+  person?: PersonReport & { costUsd: number | null };
   cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
   /** Pull requests that read as conflicting at least once, and how many of those ended merged. */
   conflictsMet: { prs: number; merged: number };
@@ -226,6 +231,7 @@ export function summariseMerge(o: {
   endedMs: number;
   sharedUsd: number | null;
   sharedReplies: number;
+  looks?: number;
   mainGreen: boolean | null;
 }): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'wallMs' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
   const pt = o.perTask;
@@ -248,7 +254,7 @@ export function summariseMerge(o: {
     leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
     undelivered: pt.filter((t) => !t.pr).length,
     wallMs,
-    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length },
+    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length, looks: o.looks ?? 0 },
     cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
     conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
     mergeOrder,
@@ -289,6 +295,8 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   for (const arm of o.arms) if (!o.adapters.get(arm)) throw new MergeBatchRefused(`no batch adapter for arm "${arm}"`);
+  const refused = refusals(o.mergeBatch.tasks.map((id) => o.repo.tasks.get(id)!), o.arms.map((a) => o.adapters.get(a)!));
+  if (refused.length) throw new MergeBatchRefused(`refused: ${refused.join('; ')}`);
   // the world's gh hands a tool's --jq to it: without one, a call the real gh answers would fail
   if (spawnSync('jq', ['--version']).error) throw new MergeBatchRefused('a merge batch needs jq on the PATH: the stand-in for gh answers --jq through it');
   const repeats = o.repeats ?? 1;
@@ -453,6 +461,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   let hardStopped = false;
   let threw: { message: string; details?: Record<string, unknown> } | null = null;
   let calledAt = Date.now();
+  let clock: ToolClock | null = null;
   // the runner's own account of the world, in the run's folder no arm is given
   const ledger = newLedger(path.join(dir, 'world-ledger.jsonl'));
   let worldError: string | null = null;
@@ -460,21 +469,22 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     const w = world;
     const onRunAbort = () => ac.abort();
     ctx.signal.addEventListener('abort', onRunAbort, { once: true });
-    const hard = setTimeout(() => {
+    const held = new ToolClock(budget.minutes * 60_000 + HARD_STOP_GRACE_MS, () => {
       hardStopped = true;
       ac.abort();
-    }, budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
+    });
+    clock = held;
     await observeWorld(w, ledger);
     // the rule is applied for the moves no hook and no call followed, while the arm works, and each look is kept
     const stopEvaluating = keepEvaluating(w, ctx.reevaluateMs, () => observeWorld(w, ledger));
     calledAt = Date.now();
     try {
-      result = await adapter.runBatch(input);
+      result = await adapter.runBatch({ ...input, pauseClock: () => held.pause() });
     } catch (e) {
       const d = (e as { details?: unknown }).details;
       threw = { message: (e as Error).message, ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}) };
     } finally {
-      clearTimeout(hard);
+      held.stop();
       ctx.signal.removeEventListener('abort', onRunAbort);
       await stopEvaluating();
     }
@@ -679,7 +689,8 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
           }
         : null,
       prs: x.prs.map((p) => p.number),
-      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0) : null,
+      // in the tool's time, as every other figure: what a person held it up before the merge is not in it
+      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0)) : null,
       settledMs: r?.settledMs ?? null,
       grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError ? { graderError: g.graderError } : {}) } : null,
       ...(res?.question ? { question: res.question } : {}),
@@ -698,7 +709,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
-  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
+  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, mainGreen });
   const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : null);
   const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
   const rec: MergeBatchRecord = {
@@ -725,6 +736,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     unassignedPrs: assignment.unassigned,
     mainSha,
     toolVersion: result?.toolVersion ?? null,
+    ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
     ...(result ? { details: { ...result.details, ...(result.sharedReplies?.length ? { sharedReplies: result.sharedReplies } : {}) } } : threw?.details ? { details: threw.details } : {}),
   };
   await writeJsonAtomic(path.join(dir, 'merge-batch.json'), rec);

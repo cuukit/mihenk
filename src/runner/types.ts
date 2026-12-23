@@ -1,4 +1,5 @@
 import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
+import type { PersonReport } from '../person/person.js';
 import type { DependencyChange } from '../grader/manifests.js';
 import type { Evidence } from '../grader/evidence.js';
 import type { Outcome } from '../grader/outcome.js';
@@ -210,8 +211,10 @@ export type AttemptRecord = {
   claim: Claim | null;
   error?: string;
   question?: string;
-  /** The standing replies the tool was given (docs/protocol.md); absent: none, or a run made before protocol 2. */
+  /** What the tool was told after the hand-over (docs/protocol.md): the standing replies, or the simulated person's messages; absent: none, or a run made before protocol 2. */
   replies?: AttemptReply[];
+  /** The vibe coding arm's simulated person: what they did, their model and their own cost, which is in no figure of the tool's (docs/vibe-coding.md). */
+  person?: PersonReport & { costUsd: number | null };
   branch: string | null;
   where: 'remote' | 'clone' | null;
   usage: ModelUsage[];

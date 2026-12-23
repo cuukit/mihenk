@@ -1,3 +1,4 @@
+import type { PersonReport } from '../person/person.js';
 import type { PrMatch, TaskMatch, WorldPr } from '../merge/world.js';
 import type { ModelSetting } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
@@ -63,6 +64,12 @@ export type AttemptInput = {
    * merge batch words it, in place of the arm's own.
    */
   world?: { ghBin: string; prompt: string };
+  /**
+   * Stops the tool's clock (its time figure and its hard stop) while a person
+   * holds the tool up, and returns what starts it again (docs/vibe-coding.md).
+   * Only for time the tool cannot work in.
+   */
+  pauseClock?(): () => void;
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -73,8 +80,12 @@ export type AttemptResult = {
   usage: ModelUsage[];
   turns: number | null;
   question?: string;         // when claim is 'asked': the full text, for a person to judge
-  /** Every standing reply given, in order: the question it answered and what was sent (counted as human effort, docs/protocol.md). */
+  /** Every message sent after the hand-over, in order, with what it answered: the standing replies, or what the simulated person wrote (counted as human effort, docs/protocol.md). */
   replies?: AttemptReply[];
+  /** The simulated person of an arm that has one, their usage apart: never in `usage`, never the tool's cost. */
+  person?: PersonReport;
+  /** The stop was Mihenk's own harness's, not the tool's: the attempt is `infra`. */
+  infra?: string;
   toolVersion: string;       // e.g. `claude --version`
   details?: Record<string, unknown>;   // tool-specific figures (rounds, stage costs…)
   error?: string;
@@ -90,6 +101,8 @@ export interface Adapter {
    */
   budgetMatching?: { unmatched: string };
   versions(): Promise<Record<string, string>>;
+  /** Why this arm does not exist on a fixture, or null: a run that names both is refused before anything is spent. */
+  refuses?(fixture: Fixture): string | null;
   /**
    * The harness's one self-check, run on the prepared workspace before the
    * tool is given the task: whether the tool can start at all here (the
@@ -111,7 +124,7 @@ export interface Adapter {
  */
 
 /** One task of a batch: what an attempt gets, without the signal and the progress callback, which are the batch's. */
-export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation'>;
+export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation' | 'pauseClock'>;
 
 export type BatchInput = {
   /** The merge batch's name (taskset.yaml `merge_batches:`). */
@@ -127,6 +140,8 @@ export type BatchInput = {
   isolation?: Isolation;
   /** Every task is an issue of one repository, delivered by pull request to the world. */
   world: MergeWorld;
+  /** As in an attempt: stops the batch's clock while a person holds the tool up. */
+  pauseClock?(): () => void;
   signal: AbortSignal;
   onProgress(task: string | null, event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -160,8 +175,6 @@ export type BatchTaskResult = AttemptResult & {
   claimedDone: boolean;
   /** The task ended on a question the tool keeps for the person (Lonca's `operatorMayAnswer: false`). */
   personOnly?: boolean;
-  /** The stop was Mihenk's own harness's, not the tool's (a gap in Lonca's stand-in gh): the task is `infra`. */
-  infra?: string;
   /** How this task's pull requests are known, when the arm names them its own way (Lonca's story key). */
   prMatch?: PrMatch;
 };
@@ -181,6 +194,8 @@ export type BatchResult = {
   toolVersion: string;
   /** Standing replies given to the batch as a whole (a one-session arm), beside the per-task ones. */
   sharedReplies?: AttemptReply[];
+  /** The simulated person of an arm that has one, for the whole batch; their messages about one issue are also that task's `replies`. */
+  person?: PersonReport;
   details: Record<string, unknown>;
 };
 
@@ -190,6 +205,8 @@ export interface BatchAdapter {
   /** Present on a reference arm: the label every report shows with it; such an arm is never a headline. */
   reference?: string;
   versions(): Promise<Record<string, string>>;
+  /** As for a per-task arm: why this arm does not exist on a fixture, or null. */
+  refuses?(fixture: Fixture): string | null;
   /** Whether the tool can start at all here, for every task of the batch; a message is a setup error (`infra`) before the hand-over. */
   preflight?(input: BatchInput): Promise<string | null>;
   claudeProfileKind?(): 'dedicated' | 'personal';
