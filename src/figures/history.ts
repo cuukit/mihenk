@@ -1,3 +1,4 @@
+import { retiredBatch } from '../runner/store.js';
 import type { AttemptRecord, RunMeta } from '../runner/types.js';
 import { armFigures, assertComparable, ComparisonRefused } from './index.js';
 import type { BootstrapOptions } from './score.js';
@@ -27,6 +28,7 @@ export type HistoryFigures = {
 
 /** Why `other` cannot sit on the same axis as `current`, or null when it can. */
 export function incomparability(current: RunMeta, other: RunMeta): string | null {
+  if (other.batch) return retiredBatch(other);
   if (other.status !== 'finished') return `the run is ${other.status}`;
   try {
     assertComparable(current, other);

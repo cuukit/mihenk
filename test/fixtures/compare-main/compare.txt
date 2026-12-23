@@ -6,7 +6,5 @@ B − A  +15.2 [-7.6, +37.9]  paired on 22 tasks, 95% interval, two-level bootst
 gates  false done 21 → 11  broke existing 0 → 0  stuck 0 → 0  on the dev set, synthetic tasks
 repeatable and verifiable work  side by side, no verdict
   reliably solved  A 11 of 22 tasks (50%) [32%, 68%] · 3 repeats  |  B 11 of 22 tasks (50%) [32%, 68%] · 3 repeats
-  done precision  A 45 of 66 done claims solved (68%)  |  B 55 of 66 done claims solved (83%)
   evidence  A solved: 0 of 45 attempts (0%) · all scoring: 0 of 66 attempts (0%), 66 of them never graded  |  B solved: 0 of 55 attempts (0%) · all scoring: 0 of 66 attempts (0%), 66 of them never graded
-  existing tests touched  A none measured · 66 not measured  |  B none measured · 66 not measured
 no flips

@@ -43,8 +43,8 @@ export function makeAdapters(arms: string[], prices: PriceTable): Map<string, Ad
 }
 
 /**
- * The arms of a batch (docs/batch.md): Lonca on one app instance, stock
- * Claude Code in one session (the headline baseline), and the fanout
+ * The arms of a merge batch (docs/merge-batch.md): Lonca on one app instance,
+ * stock Claude Code in one session (the headline baseline), and the fanout
  * reference, N per-task stock sessions Mihenk starts at once.
  */
 export const BATCH_ADAPTERS: Record<string, (ctx: { prices: PriceTable }) => BatchAdapter> = {
@@ -56,11 +56,8 @@ export const BATCH_ADAPTERS: Record<string, (ctx: { prices: PriceTable }) => Bat
     ),
 };
 
-/** A merge batch runs the batch's arms, each given the world (docs/merge-batch.md). */
-export const MERGE_BATCH_ARMS = Object.keys(BATCH_ADAPTERS);
-
 export function batchArmProblem(arm: string): string | null {
-  if (!BATCH_ADAPTERS[arm]) return `"${arm}" does not run a batch. Batch arms: ${Object.keys(BATCH_ADAPTERS).join(', ')}`;
+  if (!BATCH_ADAPTERS[arm]) return `"${arm}" does not run a merge batch. Merge batch arms: ${Object.keys(BATCH_ADAPTERS).join(', ')}`;
   return null;
 }
 

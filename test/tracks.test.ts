@@ -48,11 +48,6 @@ describe('tracks', () => {
     expect(lonca.score).toMatchObject({ track: 'real', set: 'dev', tasks: 3 });
     expect(lonca.score!.value).toBeCloseTo(100 / 3, 6);
     expect(lonca.otherTrack).toMatchObject({ track: 'synthetic', tasks: 2, value: 100 });
-    // slices read every scoring task, by source too
-    expect(lonca.slices.source).toEqual([
-      expect.objectContaining({ value: 'real', tasks: 3, solved: 1 }),
-      expect.objectContaining({ value: 'synthetic', tasks: 2, solved: 2 }),
-    ]);
   });
 
   it('pairs lift on the headline track only: the synthetic tasks at ceiling do not dilute it', () => {
@@ -181,7 +176,6 @@ describe('sources and licences', () => {
     expect(doc).toContain('data-figure="task-source"');
     expect(doc).toMatch(/Task score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
     expect(doc).toContain('data-figure="other-set"');
-    expect(doc).toContain('By source (real or synthetic)');
   });
 
   it('never makes a link of a source that is not an http(s) URL (abuse case)', () => {

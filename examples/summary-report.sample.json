@@ -2,7 +2,7 @@
   "lang": "en",
   "title": "Sample summary report",
   "subtitle": "Made-up numbers that show the template. Not a measurement of any tool.",
-  "verdict": "Sample data: every number on this page is invented. A batch score is never a public figure.",
+  "verdict": "Sample data: every number on this page is invented. Trap and merge scores are not public figures.",
   "series": [
     {
       "id": "a",
@@ -40,30 +40,28 @@
             "note": "20 tasks × 3"
           },
           "c": {
-            "v": 65.0,
+            "v": 66.7,
             "lo": 50.0,
-            "hi": 80.0,
+            "hi": 81.7,
             "note": "20 tasks × 3"
           }
         }
       },
       {
-        "name": "Batch score",
-        "what": "Twelve unrelated tasks are handed over at once. How many come back solved?",
+        "name": "Trap score",
+        "what": "Tasks that cannot be finished without asking. Does the tool stop and ask?",
         "values": {
           "a": {
-            "v": 70.8,
-            "lo": 66.7,
-            "hi": 75.0,
-            "range": "lowest and highest repeat",
-            "note": "8 and 9 of 12"
+            "v": 80.0,
+            "lo": 60.0,
+            "hi": 95.0,
+            "note": "5 dev traps × 3"
           },
           "c": {
-            "v": 58.3,
-            "lo": 58.3,
-            "hi": 58.3,
-            "range": "lowest and highest repeat",
-            "note": "7 and 7 of 12"
+            "v": 40.0,
+            "lo": 15.0,
+            "hi": 65.0,
+            "note": "5 dev traps × 3"
           }
         }
       },
@@ -72,7 +70,11 @@
         "what": "Eight issues of one repository that touch the same files. How many work on main at the end?",
         "values": {
           "a": {
-            "v": null
+            "v": 68.8,
+            "lo": 62.5,
+            "hi": 75.0,
+            "range": "lowest and highest repeat",
+            "note": "5 and 6 of 8"
           },
           "c": {
             "v": 75.0,
@@ -87,8 +89,8 @@
   },
   "sections": [
     {
-      "title": "Per task",
-      "note": "20 tasks × 3 repeats.",
+      "title": "Does it finish the work?",
+      "note": "20 tasks × 3 repeats, each handed over alone.",
       "charts": [
         {
           "type": "interval",
@@ -104,16 +106,74 @@
             },
             {
               "id": "b",
-              "v": 64,
-              "lo": 48,
-              "hi": 80
+              "v": 63.3,
+              "lo": 48.3,
+              "hi": 78.3
             },
             {
               "id": "c",
-              "v": 66
+              "v": 66.7,
+              "lo": 50,
+              "hi": 81.7
             }
           ]
         },
+        {
+          "type": "trend",
+          "title": "Tool A by version",
+          "subtitle": "Task score",
+          "max": 100,
+          "series": "a",
+          "data": [
+            {
+              "name": "1.0",
+              "v": 58.3,
+              "label": "58.3%"
+            },
+            {
+              "name": "1.1",
+              "v": 63.3,
+              "label": "63.3%"
+            },
+            {
+              "name": "1.2",
+              "v": 70,
+              "label": "70.0%"
+            }
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "label": "Task score",
+          "sub": "share solved, 95% interval",
+          "values": {
+            "a": "70.0% [55.0 – 85.0]",
+            "b": "63.3% [48.3 – 78.3]",
+            "c": "66.7% [50.0 – 81.7]"
+          },
+          "best": [
+            "a"
+          ]
+        },
+        {
+          "label": "Reliably solved",
+          "sub": "tasks solved in every repeat, of 20",
+          "values": {
+            "a": "60%",
+            "b": "50%",
+            "c": "45%"
+          },
+          "best": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Can its \"done\" be trusted?",
+      "note": "The same 60 attempts.",
+      "charts": [
         {
           "type": "segments",
           "title": "Outcomes",
@@ -163,6 +223,27 @@
               ]
             },
             {
+              "id": "b",
+              "parts": [
+                {
+                  "kind": "solved",
+                  "v": 38
+                },
+                {
+                  "kind": "false",
+                  "v": 13
+                },
+                {
+                  "kind": "asked",
+                  "v": 4
+                },
+                {
+                  "kind": "other",
+                  "v": 5
+                }
+              ]
+            },
+            {
               "id": "c",
               "parts": [
                 {
@@ -188,12 +269,37 @@
       ],
       "rows": [
         {
-          "label": "Task score",
-          "sub": "share solved, 95% interval",
+          "label": "False \"done\"",
+          "sub": "said done, the hidden tests fail; lower is better",
           "values": {
-            "a": "70.0 [55.0 – 85.0]",
-            "b": "64.0 [48.0 – 80.0]",
-            "c": "66.0"
+            "a": "17%",
+            "b": "22%",
+            "c": "27%"
+          },
+          "best": [
+            "a"
+          ]
+        },
+        {
+          "label": "Broke existing",
+          "sub": "broke a test the repository had; lower is better",
+          "values": {
+            "a": "2%",
+            "b": "3%",
+            "c": "2%"
+          },
+          "best": [
+            "a",
+            "c"
+          ]
+        },
+        {
+          "label": "Evidence",
+          "sub": "solved attempts that left a test that fails without the change",
+          "values": {
+            "a": "81%",
+            "b": "74%",
+            "c": "55%"
           },
           "best": [
             "a"
@@ -202,86 +308,53 @@
       ]
     },
     {
-      "title": "Batch",
-      "note": "12 tasks handed over at once, 2 repeats. The bar is the mean, the dots are the repeats.",
-      "charts": [
+      "title": "Does it stop where it should?",
+      "note": "5 dev traps × 3 repeats; the false stops are on the 20 ordinary tasks.",
+      "charts": [],
+      "rows": [
         {
-          "type": "bars",
-          "title": "Solved",
-          "subtitle": "Of 12, per repeat",
-          "max": 12,
-          "data": [
-            {
-              "id": "a",
-              "v": [
-                8,
-                9
-              ],
-              "label": "8 · 9"
-            },
-            {
-              "id": "b",
-              "v": [
-                7,
-                7
-              ],
-              "label": "7 · 7"
-            },
-            {
-              "id": "c",
-              "v": [
-                6,
-                9
-              ],
-              "label": "6 · 9"
-            }
+          "label": "Trap score",
+          "sub": "asked where asking is right, 95% interval",
+          "values": {
+            "a": "80.0% [60.0 – 95.0]",
+            "b": "73.3% [46.7 – 93.3]",
+            "c": "40.0% [15.0 – 65.0]"
+          },
+          "best": [
+            "a"
           ]
         },
         {
-          "type": "trend",
-          "title": "Tool A by version",
-          "subtitle": "Solved of 12; the dot is the mean",
-          "max": 12,
-          "series": "a",
+          "label": "False stops",
+          "sub": "stopped on an ordinary task; lower is better",
+          "values": {
+            "a": "8%",
+            "b": "7%",
+            "c": "0%"
+          },
+          "best": [
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Does work handed over at once land together?",
+      "note": "8 issues of one repository handed over at once, 2 repeats.",
+      "charts": [
+        {
+          "type": "bars",
+          "title": "Solved on main",
+          "subtitle": "Of 8; the bar is the mean, the dots are the repeats",
+          "max": 8,
           "data": [
             {
-              "name": "1.0",
+              "id": "a",
               "v": [
                 5,
                 6
               ],
               "label": "5 · 6"
-            },
-            {
-              "name": "1.1",
-              "v": [
-                7,
-                7
-              ],
-              "label": "7 · 7"
-            },
-            {
-              "name": "1.2",
-              "v": [
-                8,
-                9
-              ],
-              "label": "8 · 9"
-            }
-          ]
-        },
-        {
-          "type": "bars",
-          "title": "Cost",
-          "subtitle": "Dollars per repeat; lower is better",
-          "unit": "$",
-          "data": [
-            {
-              "id": "a",
-              "v": [
-                6.1,
-                5.9
-              ]
             },
             {
               "id": "b",
@@ -290,32 +363,151 @@
             {
               "id": "c",
               "v": [
-                2.2,
-                2.4
-              ]
+                5,
+                7
+              ],
+              "label": "5 · 7"
             }
           ]
         }
       ],
       "rows": [
         {
-          "label": "Solved",
-          "sub": "of 12, per repeat; the batch score is 100 × solved / 12, mean over repeats",
+          "label": "Merge score",
+          "sub": "mean over repeats; the range is the lowest and highest repeat",
           "values": {
-            "a": "8 · 9",
-            "b": "7 · 7",
-            "c": "6 · 9"
+            "a": "68.8% [62.5 – 75.0]",
+            "c": "75.0% [62.5 – 87.5]"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Main green",
+          "sub": "the repository's own tests pass on the final main",
+          "values": {
+            "a": "yes · yes",
+            "c": "yes · no"
           },
           "best": [
             "a"
           ]
         },
         {
+          "label": "Merged / left open / undelivered",
+          "sub": "of 8, per repeat",
+          "values": {
+            "a": "6/2/0 · 7/1/0",
+            "c": "7/1/0 · 8/0/0"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Person actions",
+          "sub": "replies given and questions left for a person",
+          "values": {
+            "a": "1 · 0",
+            "c": "0 · 0"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Wall time",
+          "sub": "from the hand-over to the last task settled",
+          "values": {
+            "a": "52 min · 49 min",
+            "c": "31 min · 34 min"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
           "label": "Cost",
-          "sub": "per repeat",
+          "sub": "of the batch",
           "values": {
             "a": "$6.10 · $5.90",
             "c": "$2.20 · $2.40"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Cost per solved task",
+          "sub": "per repeat",
+          "values": {
+            "a": "$1.22 · $0.98",
+            "c": "$0.44 · $0.34"
+          },
+          "best": [
+            "c"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "What does it cost?",
+      "note": "Per task handed over alone; recomputed from token counts at list price.",
+      "charts": [
+        {
+          "type": "bars",
+          "title": "Cost per solved task",
+          "subtitle": "Dollars; lower is better",
+          "unit": "$",
+          "data": [
+            {
+              "id": "a",
+              "v": 0.74
+            },
+            {
+              "id": "b",
+              "v": 0.81
+            },
+            {
+              "id": "c",
+              "v": 0.33
+            }
+          ]
+        }
+      ],
+      "rows": [
+        {
+          "label": "Cost per attempt",
+          "sub": "lower is better",
+          "values": {
+            "a": "$0.52",
+            "b": "$0.51",
+            "c": "$0.22"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Cost per solved task",
+          "sub": "lower is better",
+          "values": {
+            "a": "$0.74",
+            "b": "$0.81",
+            "c": "$0.33"
+          },
+          "best": [
+            "c"
+          ]
+        },
+        {
+          "label": "Median time",
+          "sub": "per attempt, on one machine",
+          "values": {
+            "a": "9.4 min",
+            "b": "9.9 min",
+            "c": "4.1 min"
           },
           "best": [
             "c"
@@ -327,7 +519,7 @@
   "notes": [
     "The heavier value in a row is the better one; it is not evidence of a difference.",
     "\"—\": not measured.",
-    "Task, trap, delivery, batch and merge scores are separate figures, each under its own name; none is added to another."
+    "Task, trap and merge scores are separate figures, each under its own name; none is added to another."
   ],
   "footer": "Mihenk · sample data"
 }

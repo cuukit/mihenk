@@ -1,7 +1,0 @@
-version: "0.1-example-checklist"
-canary: "MIHENK-CANARY-EXAMPLE-3f1c9a52"
-# A checklist task (docs/checklist.md) on the examples' fixture, kept in a
-# task repository of its own so the examples' runs stay as the README shows
-# them. fixtures/tiny-shop links to ../../fixtures/tiny-shop.
-tasks:
-  - ex-checklist-receipt

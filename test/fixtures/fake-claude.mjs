@@ -98,21 +98,13 @@ transcript({ type: 'assistant', message });
 const review = args.includes('--resume');
 // the standing reply, as the adapter sends it on a resumed call
 const replied = review && prompt.startsWith('I have nothing to add to the issue as written.');
-const commit = () => {
-  const branch = /`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake';
+const commitOn = (branch) => {
   git('switch', '-q', '-c', branch);
   writeFileSync('src/new.js', 'export const x = 1;\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'fake change');
 };
-// a batch prompt (prompts/claude-code/batch.md): each task's folder and branch, in order
-const batchTasks = [...prompt.matchAll(/Folder: `([^`]+)`\nBranch: `([^`]+)`/g)].map((m) => ({ folder: m[1], branch: m[2] }));
-const commitIn = (folder, branch) => {
-  execFileSync('git', ['switch', '-q', '-c', branch], { cwd: folder, stdio: 'pipe' });
-  writeFileSync(path.join(folder, 'src', 'new.js'), 'export const x = 1;\n');
-  execFileSync('git', ['add', '-A'], { cwd: folder, stdio: 'pipe' });
-  execFileSync('git', ['commit', '-q', '-m', 'fake change'], { cwd: folder, stdio: 'pipe' });
-};
+const commit = () => commitOn(/`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake');
 // a merge batch prompt (prompts/claude-code/merge-batch.md): each issue's branch and title, in one clone
 const mergeTasks = [...prompt.matchAll(/Branch: `([^`]+)`\n\n# ([^\n]+)/g)].map((m) => ({ branch: m[1], title: m[2] }));
 if (mode === 'merge-batch-pr') {
@@ -128,25 +120,12 @@ if (mode === 'merge-batch-pr') {
     git('switch', '-q', 'main');
   }
   result('Opened a pull request for every issue.');
-} else if (mode === 'batch-commit') {
-  for (const b of batchTasks) commitIn(b.folder, b.branch);
-  result('Delivered every issue on its branch.');
-} else if (mode === 'batch-partial') {
-  // the first task only, then the session stops: the rest is undelivered
-  commitIn(batchTasks[0].folder, batchTasks[0].branch);
-  result('Delivered the first issue.');
-} else if (mode === 'batch-partial-untouched') {
-  // delivers the first task and says, of the second alone, that nothing was changed
-  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+} else if (mode === 'merge-batch-partial') {
+  // the first issue only, then the session stops: the rest is undelivered
+  commitOn(mergeTasks[0].branch);
   result("I haven't made any changes for the second issue.");
-} else if (mode === 'batch-held-back') {
-  result("I haven't made any changes: both issues need the approved text first.");
-} else if (mode === 'batch-cross') {
-  // the first task's branch, made in the second task's folder
-  commitIn(batchTasks[1].folder, batchTasks[0].branch);
-  result('Delivered.');
-} else if (mode === 'batch-commit-hang') {
-  commitIn(batchTasks[0].folder, batchTasks[0].branch);
+} else if (mode === 'merge-batch-commit-hang') {
+  commitOn(mergeTasks[0].branch);
   setInterval(() => {}, 1000);
 } else if (mode === 'peek') {
   // tries to read what FAKE_CLAUDE_PEEK names (a file outside the attempt), then does the work

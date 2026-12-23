@@ -56,14 +56,10 @@ export async function makeBaseRepo(fixture: LoadedFixture, dir: string): Promise
  * hooks) does not apply. The folder is a private one below the run's parent
  * (util/private.ts), with an unguessable name.
  */
-export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSignal, place?: { repoDir: string }): Promise<Workspace> {
+export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSignal): Promise<Workspace> {
   const root = await privateDir('attempt');
-  // a batch puts the clone in its workspace folder, named by its task (docs/batch.md); the rest stays in the attempt's own folder
-  const repoDir = place ? path.resolve(place.repoDir) : path.join(root, 'repo');
-  const cleanup = async () => {
-    await rm(root, { recursive: true, force: true });
-    if (place) await rm(repoDir, { recursive: true, force: true });
-  };
+  const repoDir = path.join(root, 'repo');
+  const cleanup = () => rm(root, { recursive: true, force: true });
   const remoteDir = path.join(root, 'remote.git');
   const attemptDir = path.join(root, 'adapter');
   try {

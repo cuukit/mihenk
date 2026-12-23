@@ -293,6 +293,12 @@ describe('loading a task repository', () => {
     });
   });
 
+  it('still loads a taskset that names independent batches, a measurement since retired', async () => {
+    const ts = path.join(root, 'taskset.yaml');
+    await writeFile(ts, `${await readFile(ts, 'utf8')}batches:\n  pair: [ex-bulk-discount]\n`);
+    expect((await loadTaskRepo(root)).taskIds).toContain('ex-bulk-discount');
+  });
+
   describe('merge_batches refusals (abuse cases)', () => {
     const MB = `merge_batches:
   tiny-merge:

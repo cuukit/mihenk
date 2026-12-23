@@ -1,11 +1,11 @@
-import { chmod, cp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { main, parseConcurrency, parseMargin, parseRepeats, UsageError } from '../src/cli.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import { decryptTo, patchHasCanary, SEALED_FILE, SEALED_HASH_FILE, SEALED_SOLUTIONS_FILE } from '../src/tasks/seal.js';
 import { exists } from '../src/util/fs.js';
-import { EXAMPLES, tempDir } from './helpers/env.js';
+import { EXAMPLES, fakeMeta, fakeRecord, tempDir } from './helpers/env.js';
 
 async function call(argv: string[]): Promise<{ code: number; out: string }> {
   let out = '';
@@ -69,6 +69,46 @@ describe('argument validation (m5, abuse cases)', () => {
 
   it('refuses --match-budget on a resume: a run keeps the caps it started with (abuse case)', async () => {
     await expect(call(['run', '--resume', 'some-run', '--match-budget', 'other-run'])).rejects.toThrow(/--match-budget goes with a new run/);
+  });
+});
+
+describe('a run of the retired independent batch', () => {
+  let t: Awaited<ReturnType<typeof tempDir>>;
+  const sentence = 'run old-batch is an independent batch run: that measurement was retired, and Mihenk at commit 8376f55 still reads it';
+  beforeAll(async () => {
+    t = await tempDir('retired-batch');
+    const put = async (meta: ReturnType<typeof fakeMeta>, records: ReturnType<typeof fakeRecord>[] = []) => {
+      await mkdir(path.join(t.dir, meta.id), { recursive: true });
+      await writeFile(path.join(t.dir, meta.id, 'run.json'), JSON.stringify(meta));
+      for (const r of records) {
+        const dir = path.join(t.dir, meta.id, 'attempts', r.task, r.arm, String(r.n));
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(dir, 'attempt.json'), JSON.stringify(r));
+      }
+    };
+    // as `mihenk batch` wrote it: the marker in run.json, its records under batches/ alone
+    await put(fakeMeta({ id: 'old-batch', batch: { batchRules: 2, name: 'pair', tasks: ['task-a'], budget: { minutes: 30 } } }));
+    await put(fakeMeta({ id: 'per-task' }), [fakeRecord({ task: 'task-a', n: 1, outcome: 'solved' })]);
+  });
+  afterAll(() => t.cleanup());
+
+  it.each([
+    ['report', 'old-batch'],
+    ['report', 'old-batch', '--json'],
+    ['report', 'old-batch', '--html', '--history', '.'],
+    ['compare', 'per-task', 'old-batch', '--arm-a', 'x', '--arm-b', 'x'],
+    ['run', '--resume', 'old-batch'],
+  ])('is refused in one sentence that names the commit that reads it: %s %s %s', async (...argv) => {
+    await expect(call([...argv, '--runs', t.dir])).rejects.toThrow(new Error(sentence));
+  });
+
+  it('is left off another run\'s history, with that sentence as the reason', async () => {
+    const r = await call(['report', 'per-task', '--json', '--history', t.dir, '--runs', t.dir]);
+    expect(JSON.parse(r.out).history.notComparable).toEqual([expect.objectContaining({ run: 'old-batch', reason: sentence })]);
+  });
+
+  it('is not made any more: `mihenk batch` is no command', async () => {
+    await expect(call(['batch', '--arm', 'lonca'])).rejects.toThrow(/unknown command "batch"/);
   });
 });
 

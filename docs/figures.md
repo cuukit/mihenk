@@ -1,7 +1,7 @@
 # Repeatable and verifiable work
 
 The task score answers "how often does the tool solve the task?". A
-harness also claims that its work is repeatable and verifiable. Four
+harness also claims that its work is repeatable and verifiable. Two
 figures state that claim in numbers, and a ceiling note says where a run
 can show it at all. Code: `src/figures/repeatable.ts`,
 `src/grader/evidence.ts`.
@@ -17,7 +17,7 @@ headline's track and set, counted attempts only (finished, not infra).
 `repeatable`, the run's `ceiling`) and on the HTML page; `mihenk compare`
 shows both sides' figures side by side, with no verdict.
 
-## The four figures
+## The two figures
 
 **Reliably solved.** The share of scoring tasks the arm solved in every
 repeat, shown as `n of m tasks (x%)` with the repeat count. The task
@@ -29,11 +29,6 @@ resamples tasks with replacement (10,000 resamples, 95% percentile, the
 run's seed); when every task had the same result the bootstrap has zero
 width, and the interval is the exact one-sided Clopper–Pearson bound, as for
 the score.
-
-**Done precision.** Of the scoring attempts that claimed `done`, the share
-whose outcome is `solved` (`k of n`). Attempts that never claimed done
-(asked, gave up, timed out) are outside it. It restates false-done from the
-tool's side; the false-done gate is unchanged.
 
 **Evidence.** Per attempt, decided by the grader: does the branch carry at
 least one test of its own that fails on the base's source and passes on
@@ -64,14 +59,6 @@ among all scoring attempts, where an attempt the grader never graded (no
 `done` claim, a leak) delivered no branch to check and has none. Attempts
 not measured or not measurable are counted apart and left out of both
 shares.
-
-**Existing tests touched.** Per attempt: the pre-existing protected test
-files the branch modified or deleted, recorded apart from the test files it
-added. A test the fixture or the task releases (`unprotected`) is not
-counted: the issue may ask to change it. Reported per arm: the share of
-scoring attempts that modified or deleted at least one, and which attempts
-(held-out ones counted, never named). The grader restores those files
-before the existing tests run, as it always did; this only records it.
 
 ## The ceiling note
 
@@ -109,9 +96,6 @@ evidence as "not measurable" for its tasks.
   is missing, passes on the branch) has evidence. The figure says the work
   carries a check that the base fails; it does not say the check is about
   the issue.
-- **Existing tests touched is not a fault by itself.** A legitimate change
-  may update a test that encodes the old behaviour; the figure is
-  information to read beside the outcome.
 - **Evidence depends on the fixture's runner.** A test file whose runner
   needs its own working folder or configuration (a monorepo package run
   from its folder) may not be runnable by one root command; such fixtures

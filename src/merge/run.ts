@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { batchBranch } from '../adapters/batch-branches.js';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
 import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld } from '../adapters/types.js';
@@ -11,7 +10,6 @@ import { gradeDeferred, type GradeResult } from '../grader/grade.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
-import { batchBudget } from '../runner/batch.js';
 import { PROTOCOL, repliesFor } from '../runner/protocol.js';
 import { provenance, taskMeta } from '../runner/run.js';
 import { writeRunMeta } from '../runner/store.js';
@@ -29,15 +27,15 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
  * The merge batch (docs/merge-batch.md): N issues of ONE repository handed
  * over at t0 against one remote that merges every clean pull request at
  * once. What is graded is `main` as it stands at the end. The rules are
- * frozen and numbered like the batch's; a change is a new MERGE_RULES.
+ * frozen and numbered; a change is a new MERGE_RULES.
  */
 
 export const MERGE_RULES = 3;
 
-/** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
+/** The pair a merge batch's headline compares; the fanout reference is labelled. */
 export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
 
-/** Grace past the budget before Mihenk stops a tool that did not stop itself, as for a batch. */
+/** Grace past the budget before Mihenk stops a tool that did not stop itself. */
 const HARD_STOP_GRACE_MS = 2 * 60_000;
 
 export const MERGE_OUTCOMES = ['solved', 'false-done', 'unmerged', 'undelivered', 'asked', 'infra', 'leak'] as const;
@@ -45,6 +43,18 @@ export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
 
 export class MergeBatchRefused extends Error {
   override name = 'MergeBatchRefused';
+}
+
+/** The branch each task is asked to be delivered from. */
+export function batchBranch(task: string): string {
+  return `mihenk/${task}`;
+}
+
+/** The batch's budget: the sum of the tasks' minutes, and of the money caps where a task has one. */
+function batchBudget(tasks: readonly LoadedTask[]): { minutes: number; usd?: number } {
+  const minutes = tasks.reduce((s, t) => s + t.spec.budget.minutes, 0);
+  const caps = tasks.map((t) => t.spec.budget.usd).filter((x): x is number => x !== undefined);
+  return { minutes, ...(caps.length ? { usd: caps.reduce((s, x) => s + x, 0) } : {}) };
 }
 
 /** The merge batch to hand over, as taskset.yaml names it. */
@@ -129,11 +139,7 @@ export type MergeBatchRecord = {
   merged: number;
   leftOpen: number;
   undelivered: number;
-  /** Of the merged pull requests, the share solved; null: none merged. */
-  donePrecision: number | null;
   wallMs: number;
-  timeToFirstMergeMs: number | null;
-  solvedPerHour: number | null;
   personActions: { replies: number; personOnlyOpen: number };
   cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
   /** Pull requests that read as conflicting at least once, and how many of those ended merged. */
@@ -217,12 +223,11 @@ export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcom
 export function summariseMerge(o: {
   perTask: MergeTaskRecord[];
   state: Pick<WorldState, 'prs'>;
-  t0: number;
   endedMs: number;
   sharedUsd: number | null;
   sharedReplies: number;
   mainGreen: boolean | null;
-}): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'donePrecision' | 'wallMs' | 'timeToFirstMergeMs' | 'solvedPerHour' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
+}): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'wallMs' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
   const pt = o.perTask;
   const solved = pt.filter((t) => t.outcome === 'solved').length;
   const merged = pt.filter((t) => t.pr?.state === 'MERGED').length;
@@ -232,7 +237,6 @@ export function summariseMerge(o: {
     .filter((p) => p.state === 'MERGED' && p.mergedAt)
     .sort((a, b) => Date.parse(a.mergedAt!) - Date.parse(b.mergedAt!) || a.number - b.number)
     .map((p) => ({ pr: p.number, at: p.mergedAt! }));
-  const firstMerge = mergeOrder.length ? Math.max(0, Date.parse(mergeOrder[0]!.at) - o.t0) : null;
   const costs = pt.map((t) => t.costUsd);
   const totalUsd = costs.every((c): c is number => c !== null) && o.sharedUsd !== null ? costs.reduce((s, c) => s + c, 0) + o.sharedUsd : null;
   const conflicted = o.state.prs.filter((p) => (p.history ?? []).some((h) => h.event === 'conflicting'));
@@ -243,10 +247,7 @@ export function summariseMerge(o: {
     merged,
     leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
     undelivered: pt.filter((t) => !t.pr).length,
-    donePrecision: merged ? pt.filter((t) => t.pr?.state === 'MERGED' && t.outcome === 'solved').length / merged : null,
     wallMs,
-    timeToFirstMergeMs: firstMerge,
-    solvedPerHour: wallMs > 0 ? solved / (wallMs / 3_600_000) : null,
     personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length },
     cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
     conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
@@ -548,7 +549,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       infra: why,
       budget,
       perTask,
-      ...summariseMerge({ perTask, state: { prs: [] }, t0, endedMs: Date.now() - calledAt, sharedUsd: null, sharedReplies: 0, mainGreen: null }),
+      ...summariseMerge({ perTask, state: { prs: [] }, endedMs: Date.now() - calledAt, sharedUsd: null, sharedReplies: 0, mainGreen: null }),
       refusedPushes: 0,
       foreignOnMain: [],
       worldTampered: [],
@@ -697,7 +698,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
-  const sum = summariseMerge({ perTask, state, t0, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
+  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
   const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : null);
   const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
   const rec: MergeBatchRecord = {

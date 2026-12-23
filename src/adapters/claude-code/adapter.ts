@@ -502,8 +502,8 @@ export async function hasWorkIn(repoDir: string, baseSha: string): Promise<boole
 
 /**
  * The branch that differs from the base: the expected one, else HEAD's, else
- * any. `exclude`: branches that are not this clone's work (in a batch, the
- * branch named for another task, docs/batch.md "Interference").
+ * any. `exclude`: branches that are not this task's work (in a merge batch,
+ * those named for the other tasks).
  */
 export async function committedBranchIn(repoDir: string, baseSha: string, expected: string | null, exclude: readonly string[] = []): Promise<string | null> {
   const refs = (await gitTry(repoDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).stdout.split('\n').filter(Boolean);

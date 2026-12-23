@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
-import { batchConfigTemplate, BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, mergeConfigTemplate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
 import { DEPENDENCIES_NOTE, factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
@@ -100,6 +100,15 @@ describe('the Lonca config for a fixture', () => {
     expect((YAML.parse(x) as Doc).workspaces[0]!.repos[0]!.path).toBe('/x/repo');
   });
 
+  it("a merge batch's config is a per-task one with the batch's name, fitted to Lonca's pattern, and no concurrency written", () => {
+    const single = configTemplate(fixture, low).doc as Doc & { orchestration: Record<string, unknown> };
+    const merge = mergeConfigTemplate('2nd.batch', fixture, low);
+    expect(merge.repoId).toBe('nd-batch');
+    const { concurrency, ...orchestration } = single.orchestration;
+    expect(concurrency).toBe(1);
+    expect(merge.doc).toEqual({ ...single, orchestration, workspaces: [{ ...single.workspaces[0]!, repos: [{ ...single.workspaces[0]!.repos[0]!, id: 'nd-batch' }] }] });
+  });
+
   it('changes its hash when the model setting changes', async () => {
     expect(configTemplate(fixture, low).hash).not.toBe(configTemplate(fixture, await loadModelSetting('mid')).hash);
   });
@@ -110,11 +119,10 @@ describe('the Lonca config for a fixture', () => {
     // Act
     const t = configTemplate(f, low);
     const filled = YAML.parse(instantiate(t, { repoPath: '/r', issuesRoot: '/i', portStart: 45000 })) as Doc;
-    const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture }], low).doc as Doc;
+    const batch = mergeConfigTemplate('a-batch', f, low).doc as Doc;
     // Assert
     expect((filled.workspaces[0]!.repos[0]!.gate as { rerun_spec: string[] }).rerun_spec).toEqual(['node', '--test', '{{file}}']);
     expect((batch.workspaces[0]!.repos[0]!.gate as { rerun_spec?: string[] }).rerun_spec).toEqual(['node', '--test', '{{file}}']);
-    expect((batch.workspaces[0]!.repos[1]!.gate as { rerun_spec?: string[] }).rerun_spec).toBeUndefined();
     expect(t.hash).not.toBe(configTemplate(fixture, low).hash);
   });
 
@@ -127,7 +135,6 @@ describe('the Lonca config for a fixture', () => {
     expect(Object.keys((t.doc as Doc).workspaces[0]!.repos[0]!.gate as Record<string, unknown>)).toEqual(['commands', 'timeout_minutes']);
     expect(t.hash).toBe('99b528dc1b9c441e76ed281750ccdfb1423da016fbc4727bc22b7f7c070b6ef4');
     expect(configTemplate(real, low).hash).toBe('89071556130800c1f4d58b859e7778f931599b8c4402e2879bc11bda7ce09e53');
-    expect(batchConfigTemplate([{ task: 'a-task', fixture }, { task: 'b-task', fixture: real }], low).hash).toBe('4c0bc31092ec7af3d54ef0b81f6fde5c3f269bde63d6b65ad84d9dbe0ff7440b');
   });
 
   it('writes the fixture\'s prepare as gate.rerun_prepare beside rerun_spec, unchanged', () => {
@@ -137,11 +144,11 @@ describe('the Lonca config for a fixture', () => {
     // Act
     const t = configTemplate(f, low);
     const gate = (t.doc as Doc).workspaces[0]!.repos[0]!.gate as Record<string, unknown>;
-    const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture: withFile }], low).doc as Doc;
+    const batch = mergeConfigTemplate('a-batch', f, low).doc as Doc;
     // Assert
     expect(gate.rerun_prepare).toEqual(['node', 'build.js']);
     expect(gate.rerun_spec).toEqual(['node', '--test', '{{file}}']);
-    expect((batch.workspaces[0]!.repos[1]!.gate as Record<string, unknown>).rerun_prepare).toBeUndefined();
+    expect(batch.workspaces[0]!.repos[0]!.gate).toEqual(gate);
     expect(t.hash).not.toBe(configTemplate(withFile, low).hash);
   });
 
@@ -153,7 +160,7 @@ describe('the Lonca config for a fixture', () => {
   it('refuses a one-file command with no gate to carry it, rather than dropping it (abuse case)', () => {
     const f: Fixture = { ...fixture, gate: [], testFile: ['node', '--test', '{{file}}'] };
     expect(() => configTemplate(f, low)).toThrow('fixture tiny-shop has a test_file but no gate commands to carry it as gate.rerun_spec');
-    expect(() => batchConfigTemplate([{ task: 'a-task', fixture: f }], low)).toThrow(/no gate commands/);
+    expect(() => mergeConfigTemplate('a-batch', f, low)).toThrow(/no gate commands/);
   });
 
   it('maps a run command to a shell line and a PORT pool', () => {
@@ -382,8 +389,8 @@ describe('the same repository facts for every tool (docs/protocol.md, rule 2)', 
       expect(factLines(repoFacts(f, null)).filter((l) => l === DEPENDENCIES_NOTE)).toHaveLength(1);
       expect(renderRepoFacts(repoFacts(f, 5000))).toContain(`- ${DEPENDENCIES_NOTE}\n`);
       expect(((configTemplate(f, low).doc as Doc).workspaces[0]!.repos[0]!.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
-      // Lonca's batch config: every repository of the batch carries the same line
-      const batch = batchConfigTemplate([{ task: 'a-task', fixture: f }, { task: 'b-task', fixture }], low).doc as Doc;
+      // the merge batch's config carries the same line
+      const batch = mergeConfigTemplate('a-batch', f, low).doc as Doc;
       for (const r of batch.workspaces[0]!.repos) expect((r.tests as { guide: string }).guide.split('\n')).toContain(DEPENDENCIES_NOTE);
     }
     expect(DEPENDENCIES_NOTE).toBe('Dependencies may not be added, removed or changed: every package.json file and lockfile is restored to its original content before grading, so code that needs a new package will not find it.');

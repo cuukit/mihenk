@@ -134,8 +134,6 @@ export class FakeMergeAdapter implements BatchAdapter {
     return {
       tasks,
       sharedUsage: [],
-      peakParallelism: 1,
-      parallelismNote: 'fake',
       endedBy: this.o.endedBy ?? 'settled',
       endedMs: Date.now() - t0,
       toolVersion: 'fake 1.0.0',

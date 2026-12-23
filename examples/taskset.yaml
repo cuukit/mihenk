@@ -16,8 +16,3 @@ merge_batches:
     tasks: [ex-merge-max-quantity, ex-merge-quantity-message, ex-merge-quantity-picker]
     conflicts: [[ex-merge-max-quantity, ex-merge-quantity-message]]
     needs: { ex-merge-quantity-picker: [ex-merge-max-quantity] }
-# Named batches for `mihenk batch --batch <name>` (docs/batch.md): ordered
-# task ids of this set, traps excluded. The examples hold one ordinary task,
-# so none is named here; a real set names its own, for example
-#   batches:
-#     radix-pair: [fe-real-04, fe-real-05]

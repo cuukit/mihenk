@@ -1,11 +1,10 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
-import { exists, hashTree, isDir, listFiles, sha256 } from '../util/fs.js';
+import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
-import { itemFileProblems, parseItems, parseSupport, partialPatches, PARTIAL_DIR } from './checklist.js';
-import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
+import { hiddenHash, listSolutions, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
   COMPLEXITIES,
@@ -213,10 +212,6 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     else if (o.heldout && set !== 'trap') c.fail('heldout', `marks a trap held out; a ${set ?? 'scoring'} task is held out with set: heldout`);
     else heldout = o.heldout;
   }
-  const items = 'items' in o ? parseItems(o.items, c) : undefined;
-  const support = parseSupport(o.support, 'items' in o ? (items ?? []) : undefined, c);
-  if (items && expect === 'asked') c.fail('items', 'a checklist task expects "solved": a trap has no items');
-  if ('items' in o && (set === 'merge' || set === 'integrity')) c.fail('items', `a checklist task is graded per task in a scoring set; this one is in the ${set} set`);
   if (set === 'trap' && expect && expect !== 'asked') c.fail('expect', 'a task in the trap set must expect "asked"');
   if (set && set !== 'trap' && expect === 'asked') c.fail('expect', `only a trap may expect "asked"; this task is in the ${set} set`);
   for (const k of Object.keys(o)) {
@@ -246,8 +241,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       ...(canaryExempt.length ? { canaryExempt } : {}),
       ...(gateRedAtBase !== undefined ? { gateRedAtBase } : {}),
       ...(heldout ? { heldout } : {}),
-      ...(items ? { items } : {}),
-      ...(support?.length ? { support } : {}),
+      ...('items' in o ? { retiredChecklist: true as const } : {}),
     },
     errors: [],
   };
@@ -273,6 +267,7 @@ const TASK_KEYS = [
   'canary_exempt',
   'gate_red_at_base',
   'heldout',
+  // the retired checklist's keys (docs/design.md, "Retired measurements"): accepted and read by nothing, so an old task keeps its text and its hash
   'items',
   'support',
 ];
@@ -409,22 +404,6 @@ export function hashedFixtureText(text: string, doc: unknown): string | { error:
   return stripped;
 }
 
-async function listPatches(dir: string): Promise<LoadedTask['solutions']> {
-  const out: LoadedTask['solutions'] = { reference: null, alt: [], wrong: [] };
-  if (!(await isDir(dir))) return out;
-  for (const f of (await readdir(dir)).sort()) {
-    const p = path.join(dir, f);
-    if (f === 'reference.patch') out.reference = p;
-    else if (f === 'branch.patch') out.branch = p;
-    else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
-    else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
-  }
-  const partial = await partialPatches(path.join(dir, PARTIAL_DIR));
-  if (partial) out.partial = partial;
-  return out;
-}
-
-
 export type LoadOptions = {
   /** Load only these tasks (they must be listed in taskset.yaml). */
   only?: string[];
@@ -467,7 +446,6 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   if (dup.length) c.fail('tasks', `lists ${[...new Set(dup)].join(', ')} more than once`);
   const quarantine = parseQuarantine(o.quarantine, c);
   for (const q of quarantine) if (ids.includes(q.id)) c.fail('quarantine', `"${q.id}" is also listed in tasks: a quarantined task is never run, list it in one place`);
-  const batches = parseBatches(o.batches, ids, c);
   const mergeBatches = parseMergeBatches(o.merge_batches, ids, c);
   problems.push(...c.errors);
 
@@ -529,12 +507,6 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       source = fm.info;
       if (source?.base && spec.base && source.base !== spec.base) problems.push(`${sourceFile}: front matter: base ${source.base} differs from task.yaml's base ${spec.base}`);
     }
-    if (spec.items) {
-      // the grader runs each item's files with the fixture's test_files command
-      if (!fixture.spec.testFiles) problems.push(`${file}: items: fixture ${fixture.spec.id} has no test_files command, which runs each item's files on their own (docs/checklist.md)`);
-      // a sealed task's files are checked once validate decrypts them
-      if (hidden.kind === 'plain') for (const p of itemFileProblems(spec.items, spec.support ?? [], await listFiles(hidden.dir))) problems.push(`${file}: ${p}`);
-    }
     if (spec.canaryExempt?.length && hidden.kind === 'none') problems.push(`${file}: canary_exempt: names hidden files but the task has no hidden/`);
     const runs = fixtureForTask(fixture, spec);
     let hHash: string;
@@ -560,12 +532,10 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       track: fixture.spec.source ? 'real' : 'synthetic',
       source,
       hasSourceFile: sourceText !== null,
-      solutions: await listPatches(solDir),
+      solutions: await listSolutions(solDir),
       sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
     });
     const loaded = tasks.get(id)!;
-    // partial solutions mean something only against items; elsewhere they would be graded as nothing
-    if (!spec.items && loaded.solutions.partial) problems.push(`${path.join(solDir, PARTIAL_DIR)}: only a checklist task (items:) has partial solutions`);
     // a merge task's change made alone is what its merge batch's rules 3-5 rebuild from (docs/merge-batch.md); sealed, validate checks it
     if (spec.set === 'merge' && !loaded.sealedSolutions) {
       if (!loaded.solutions.reference) problems.push(`${solDir}: a merge task needs solutions/reference.patch (its change on the stack)`);
@@ -578,35 +548,9 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
   // the fingerprint always covers the whole listed set, even for a partial load
   // a partial load may tolerate other listed tasks not written yet, never a named one (that was refused above)
   const unwritten = opts.only?.length && opts.allowUnwritten ? await unwrittenOf(root, ids.filter((id) => !tasks.has(id))) : [];
-  if (unwritten.length) return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint: '', unwritten, quarantine, batches, mergeBatches };
+  if (unwritten.length) return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint: '', unwritten, quarantine, mergeBatches };
   const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
-  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, batches, mergeBatches };
-}
-
-/**
- * `batches:` in taskset.yaml: named, ordered lists of task ids for `mihenk
- * batch` (docs/batch.md). Every id must be a listed task: a batch that names
- * a task the set does not hold would hand over a different batch than its
- * name says.
- */
-function parseBatches(v: unknown, ids: string[], c: Checker): Record<string, string[]> {
-  if (v === undefined || v === null) return {};
-  if (typeof v !== 'object' || Array.isArray(v)) {
-    c.fail('batches', 'must map a batch name to a list of task ids');
-    return {};
-  }
-  const out: Record<string, string[]> = {};
-  for (const [name, list] of Object.entries(v as Record<string, unknown>)) {
-    if (!ID.test(name)) c.fail(`batches.${name}`, 'a batch name is lower case letters, digits and dashes');
-    const tasks = c.strList(list, `batches.${name}`);
-    if (!tasks) continue;
-    if (!tasks.length) c.fail(`batches.${name}`, 'names no task');
-    const dup = tasks.filter((x, i) => tasks.indexOf(x) !== i);
-    if (dup.length) c.fail(`batches.${name}`, `lists ${[...new Set(dup)].join(', ')} more than once`);
-    for (const id of tasks) if (!ids.includes(id)) c.fail(`batches.${name}`, `"${id}" is not a task of this set`);
-    out[name] = tasks;
-  }
-  return out;
+  return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, mergeBatches };
 }
 
 const MERGE_BATCH_KEYS = ['fixture', 'base', 'tasks', 'conflicts', 'needs'];

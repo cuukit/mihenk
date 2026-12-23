@@ -586,6 +586,6 @@ describe('the CLI for real tasks', () => {
     out.length = 0;
     expect(await main(['fetch', '--tasks', root, '--no-color'], (s) => out.push(s))).toBe(0);
     expect(out.join('')).toMatch(/: present/);
-    await expect(main(['fetch', '--tasks', root, '--offline'])).rejects.toThrow(/--offline goes with run, batch, merge-batch or validate/);
+    await expect(main(['fetch', '--tasks', root, '--offline'])).rejects.toThrow(/--offline goes with run, merge-batch or validate/);
   });
 });

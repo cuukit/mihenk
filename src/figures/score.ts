@@ -59,32 +59,3 @@ export function resampledP(reps: boolean[], r: () => number): number {
   for (let k = 0; k < reps.length; k++) if (reps[Math.floor(r() * reps.length)]) solved++;
   return solved / reps.length;
 }
-
-/** The distribution of p over tasks and the share of tasks with mixed outcomes. */
-export function consistency(outcomes: TaskOutcomes): {
-  tasks: number;
-  allSolved: number;
-  noneSolved: number;
-  mixed: number;
-  mixedShare: number | null;
-  histogram: { p: string; tasks: number }[];
-} {
-  const ps = [...outcomes.values()].filter((a) => a.length).map(pOf);
-  const bins = [
-    { p: '0', test: (p: number) => p === 0 },
-    { p: '(0, 0.25]', test: (p: number) => p > 0 && p <= 0.25 },
-    { p: '(0.25, 0.5]', test: (p: number) => p > 0.25 && p <= 0.5 },
-    { p: '(0.5, 0.75]', test: (p: number) => p > 0.5 && p <= 0.75 },
-    { p: '(0.75, 1)', test: (p: number) => p > 0.75 && p < 1 },
-    { p: '1', test: (p: number) => p === 1 },
-  ];
-  const mixed = ps.filter((p) => p > 0 && p < 1).length;
-  return {
-    tasks: ps.length,
-    allSolved: ps.filter((p) => p === 1).length,
-    noneSolved: ps.filter((p) => p === 0).length,
-    mixed,
-    mixedShare: ps.length ? mixed / ps.length : null,
-    histogram: bins.map((b) => ({ p: b.p, tasks: ps.filter(b.test).length })),
-  };
-}

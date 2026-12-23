@@ -11,7 +11,7 @@ import { painter } from '../src/ui/ansi.js';
 import { isNoSpace, planJobs } from '../src/util/disk.js';
 import { cloneDir, cloneDirAtOnce } from '../src/util/fs.js';
 import { collectTimings, stepList, timed } from '../src/util/timings.js';
-import { onBranch, pool, validateTask } from '../src/validate.js';
+import { describeTimings, onBranch, pool, validateTask } from '../src/validate.js';
 import { gitTry } from '../src/util/git.js';
 import { prepareWorkspace } from '../src/workspace/prepare.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
@@ -275,5 +275,14 @@ describe('validate branches', () => {
     } finally {
       await ws.cleanup();
     }
+  });
+});
+
+describe('the timing line', () => {
+  it('says why the gate did not run, and keeps a dash only where nothing says why', () => {
+    const t = { installMs: 1000, testMs: 2000, hiddenMs: 500, gateMs: [] as number[] };
+    expect(describeTimings({ ...t, gateSkipped: '--quick' })).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate not run (--quick)');
+    expect(describeTimings({ ...t, gateMs: [1500, 2500] })).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate 1.5 s + 2.5 s');
+    expect(describeTimings(t)).toBe('install 1.0 s, test 2.0 s, hidden 0.5 s, gate –');
   });
 });

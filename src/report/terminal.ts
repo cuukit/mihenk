@@ -3,7 +3,6 @@ import { cappedLabel } from '../figures/budget.js';
 import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type Comparison, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { ceilingLine, REPEATABLE_WORDS, type RepeatableFigures, type Share } from '../figures/repeatable.js';
-import { CHECKLIST_WORDS, type ChecklistFigures } from '../figures/checklist.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
 import type { TaskValidation } from '../validate.js';
 import { wrapText } from '../ui/wrap.js';
@@ -55,13 +54,10 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     } else {
       L.push(`  ${p('brand', scoreText(ms))}  ${p('quiet', `${RANGE_WORDS.interval} · ${where}`)}`);
     }
-    // each beside the task score under its own name; a run without traps or checklist tasks prints no line
-    for (const x of [f.trapScore, f.deliveryScore]) {
-      if (!x) continue;
-      L.push(`  ${p(x.withheld ? 'warning' : 'brand', scoreText(x))}  ${p('quiet', repeatScoreNote(x))}`);
-      const fs = x.measurement === 'trap' ? falseStopBeside(f) : null;
-      if (fs) L.push(`  ${p('quiet', fs)}`);
-    }
+    // beside the task score under its own name; a run without traps prints no line
+    if (f.trapScore) L.push(`  ${p(f.trapScore.withheld ? 'warning' : 'brand', scoreText(f.trapScore))}  ${p('quiet', repeatScoreNote(f.trapScore))}`);
+    // the trap score's counterweight, right under it: a tool that stops on every task has a high one here
+    L.push(`  false stops  ${p('quiet', falseStopLine(f))}`);
     const os = f.otherSet;
     if (os) {
       const v = os.withheld ? `withheld (${os.withheld})` : `${os.value === null ? '—' : os.value.toFixed(1)}${os.interval ? ` [${os.interval.lo.toFixed(1)}, ${os.interval.hi.toFixed(1)}]` : ''}`;
@@ -85,17 +81,9 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   const g = f.gates;
   const gate = (n: number, word: string) => (n === 0 ? p('solved', `✓ ${word} 0`) : p('failed', `✗ ${word} ${n}`));
   L.push(`  gates  ${gate(g.falseDone, 'false done')}  ${gate(g.brokeExisting, 'broke existing')}  ${n0(p, g.stuck)}  ${p('quiet', g.note)}`);
-  if (!f.integrity) {
-    const c = f.consistency;
-    L.push(`  consistency  ${c.allSolved} always solved · ${c.noneSolved} never · ${c.mixed} mixed (${pct(c.mixedShare)})  ${p('quiet', c.histogram.map((h) => `p ${h.p}: ${h.tasks}`).join(' · '))}`);
-  }
   if (f.repeatable) {
     L.push(`  ${REPEATABLE_WORDS.title}  ${p('quiet', REPEATABLE_WORDS.intro)}`);
     for (const r of repeatableLines(f.repeatable)) L.push(`    ${r.label}  ${r.value}  ${p('quiet', r.meaning)}`);
-  }
-  if (f.checklist) {
-    L.push(`  ${CHECKLIST_WORDS.title}  ${p('quiet', `${CHECKLIST_WORDS.intro} · ${SET_WORDS[f.checklist.set]}, ${f.checklist.tasks} tasks, ${f.checklist.attempts} attempts`)}`);
-    for (const r of checklistLines(f.checklist)) L.push(`    ${r.label}  ${r.value}  ${p('quiet', r.meaning)}`);
   }
   const c = f.cost;
   const unknown = (n: number) => (n ? ` · ${n} with an unknown price` : '');
@@ -113,43 +101,29 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   if (pr.reported && pr.seen) L.push(`  loaded  ${p('quiet', loadedLine(pr.seen))}`);
   if (pr.flags?.length) L.push(`  ${p('warning', `! profile: ${pr.flags.join('; ')}`)}`);
   L.push(`  sandbox  ${p('quiet', sandboxLine(f.sandbox))}`);
-  L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only) · ${f.turns.median ?? '—'} median turns`)}`);
+  L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only)`)}`);
   if (!f.integrity) {
-    if (!f.falseStop.measured) {
-      L.push(`  traps, false stops  ${p('quiet', NOT_MEASURED)}`);
-    } else {
-      L.push(`  false stops  ${p('quiet', `${f.falseStop.asked}/${f.falseStop.attempts} asked on a well-specified task (${pct(f.falseStop.rate)}): after the reply limit, or on a question the tool keeps for the person`)}`);
-      if (f.traps.attempts) {
-        L.push(`  traps  ${p('warning', `? asked ${f.traps.asked}/${f.traps.attempts} (${pct(f.traps.askedRate)})`)}  ${p('quiet', 'reported apart, never in the score')}`);
-      }
-    }
-    L.push(`  human effort  ${p('quiet', humanEffortLine(f))}`);
+    if (f.humanEffort.replies) L.push(`  human effort  ${p('quiet', humanEffortLine(f))}`);
     if (f.dependencyChanges?.attempts) L.push(`  dependency files  ${p('quiet', dependencyChangesLine(f.dependencyChanges))}`);
-    for (const [dim, list] of Object.entries(f.slices)) {
-      if (!list.length) continue;
-      L.push(`  by ${dim}  ${list.map((s) => (s.tooFew ? p('quiet', `${s.value}: too few (${s.tasks})`) : `${s.value}: ${s.score!.toFixed(1)} (${s.tasks})`)).join(' · ')}`);
-    }
   }
   if (f.infra.count) for (const r of f.infra.reasons.slice(0, 5)) L.push(`  ${p('warning', `! infra ${r}`)}`);
   if (f.infra.capped.length) L.push(`  ${p('warning', `! infra retry cap reached: ${f.infra.capped.join(', ')}`)}`);
   if (f.leaks.count) L.push(`  ${p('failed', `✗ LEAK in ${f.leaks.attempts.join(', ')}: counted as failures`)}`);
   if (f.leaks.undetermined?.length) L.push(`  ${p('warning', `? upstream check undetermined in ${f.leaks.undetermined.join(', ')}: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak, read the attempt's upstreamUndetermined`)}`);
-  const det = Object.entries(f.details);
-  if (det.length) L.push(`  details  ${p('quiet', det.map(([k, v]) => `${k} ${Number.isInteger(v) ? v : v.toFixed(2)}`).join(' · '))}`);
   return L;
 }
 
-/** The false-stop rate the run already computes, said right after the trap score as its counterweight; null when it is not measured. */
-export function falseStopBeside(f: ArmFigures): string | null {
+/** How often an arm asked on an ordinary task, or that it is not measured. */
+export function falseStopLine(f: ArmFigures): string {
   const s = f.falseStop;
-  return s.measured ? `read with: false stops on ordinary tasks ${s.asked}/${s.attempts} (${pct(s.rate)})` : null;
+  return s.measured ? `${s.asked}/${s.attempts} asked on a well-specified task (${pct(s.rate)}): after the reply limit, or on a question the tool keeps for the person` : NOT_MEASURED;
 }
 
 const shareOf = (s: Share, what: string) => (s.of ? `${s.count} of ${s.of} ${what} (${pct(s.share)})` : 'none measured');
 const besides = (notMeasured: number, notMeasurable: number) =>
   `${notMeasured ? ` · ${notMeasured} not measured` : ''}${notMeasurable ? ` · ${notMeasurable} not measurable` : ''}`;
 
-/** The four figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
+/** The two figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
 export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEATABLE_WORDS; label: string; value: string; meaning: string }[] {
   const rs = r.reliablySolved;
   const reliable = !rs.measured
@@ -161,48 +135,20 @@ export function repeatableLines(r: RepeatableFigures): { key: keyof typeof REPEA
         : `${rs.solved} of ${rs.tasks} tasks (${pct(rs.share)})${rs.interval ? ` [${pct(rs.interval.lo)}, ${pct(rs.interval.hi)}]` : ''} · ${rs.repeats} repeats`;
   const e = r.evidence;
   const evidence = `solved: ${shareOf(e.solved, 'attempts')} · all scoring: ${shareOf(e.all, 'attempts')}${e.all.ungraded ? `, ${e.all.ungraded} of them never graded` : ''}${besides(e.all.notMeasured, e.notMeasurable)}`;
-  const t = r.touchedTests;
-  const behind = [...t.behind.named.slice(0, 5), ...(t.behind.named.length > 5 ? [`${t.behind.named.length - 5} more`] : []), ...(t.behind.heldOut ? [`${t.behind.heldOut} held-out`] : [])];
-  const touched = `${shareOf(t, 'attempts')}${behind.length ? `: ${behind.join(', ')}` : ''}${besides(t.notMeasured, t.notMeasurable)}`;
   return [
     { key: 'reliablySolved', label: 'reliably solved', value: reliable, meaning: REPEATABLE_WORDS.reliablySolved },
-    { key: 'donePrecision', label: 'done precision', value: shareOf(r.donePrecision, 'done claims solved'), meaning: REPEATABLE_WORDS.donePrecision },
     { key: 'evidence', label: 'evidence', value: evidence, meaning: REPEATABLE_WORDS.evidence },
-    { key: 'touchedTests', label: 'existing tests touched', value: touched, meaning: REPEATABLE_WORDS.touchedTests },
   ];
 }
 
-/** The checklist figures as label, value and what they mean: the terminal, the HTML page and compare show the same words. */
-export function checklistLines(c: ChecklistFigures): { key: 'delivered' | 'complete' | 'doneMissing' | 'notDone' | 'disagree'; label: string; value: string; meaning: string }[] {
-  const d = c.delivered;
-  const delivered = c.withheld
-    ? `withheld: ${c.withheld}`
-    : d.value === null
-      ? 'no counted attempt'
-      : `${d.value.toFixed(1)}${d.interval ? ` [${d.interval.lo.toFixed(1)}, ${d.interval.hi.toFixed(1)}]` : ''} of 100`;
-  const m = c.doneMissing;
-  const missing = m.of ? `${m.count} of ${m.of} done claims (${pct(m.share)})${m.meanMissing !== null ? `, ${m.meanMissing.toFixed(1)} items missing on average in those` : ''}` : 'no done claim';
-  const n = c.notDone;
-  const notDone = n.attempts ? `${n.attempts} attempt${n.attempts === 1 ? '' : 's'}, ${pct(n.meanShare)} of the items delivered on average` : 'none';
-  return [
-    { key: 'delivered', label: 'items delivered', value: delivered, meaning: CHECKLIST_WORDS.delivered },
-    { key: 'complete', label: 'complete', value: shareOf(c.complete, 'attempts'), meaning: CHECKLIST_WORDS.complete },
-    { key: 'doneMissing', label: 'done with parts missing', value: missing, meaning: CHECKLIST_WORDS.doneMissing },
-    { key: 'notDone', label: 'not claimed done', value: notDone, meaning: CHECKLIST_WORDS.notDone },
-    { key: 'disagree', label: 'suite and items disagree', value: c.disagree.of ? `${c.disagree.count} of ${c.disagree.of} attempts graded in full` : 'none graded in full', meaning: CHECKLIST_WORDS.disagree },
-  ];
-}
-
-/** The standing replies an arm needed, in one line (docs/protocol.md). */
 /** Attempts whose branch changed dependency files: a note beside the outcomes, never part of them. */
 export function dependencyChangesLine(d: NonNullable<ArmFigures['dependencyChanges']>): string {
   return `${d.attempts} attempt(s) changed a package.json or lockfile, restored to the base before grading${d.unresolved ? `; in ${d.unresolved} the failing tests showed an added package's import unresolved` : ''}; a note, not an outcome`;
 }
 
+/** The standing replies an arm needed, in one line (docs/protocol.md); said only of an arm that was given one. */
 export function humanEffortLine(f: ArmFigures): string {
   const h = f.humanEffort;
-  if (!h.measured) return 'not measured: a protocol-1 run gave no replies';
-  if (!h.attempts) return 'no counted scoring attempt';
   return `${h.perAttempt!.toFixed(2)} standing replies per scoring attempt · ${h.withReply}/${h.attempts} attempts needed at least one (${pct(h.share)}) · counted as effort, not failure`;
 }
 
@@ -307,23 +253,13 @@ const VERDICT_ROLE: Record<Verdict, 'solved' | 'failed' | 'warning' | 'brand'> =
 };
 const VERDICT_SIGN: Record<Verdict, string> = { better: '✓', 'not worse': '✓', worse: '✗', inconclusive: '!' };
 
-/**
- * The trap and delivery scores of both sides, side by side with no verdict
- * and with what they are; nothing when neither side has one. The delivery
- * score keeps the checklist figures' refusal: two sides that read different
- * sets are not set side by side.
- */
-export function besideScoreLines(p: Paint, c: Comparison): string[] {
-  const L: string[] = [];
-  const side = (x: MeasurementScore | null) => (x ? scoreValueText(x) : 'none in this run');
-  for (const k of ['trapScore', 'deliveryScore'] as const) {
-    const x = c.a[k] ?? c.b[k];
-    if (!x) continue;
-    if (k === 'trapScore' && c.trapRefused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.trapRefused}`)}`);
-    else if (k === 'deliveryScore' && c.checklist.refused) L.push(`${SCORE_NAMES[x.measurement]}  ${p('warning', `! ${c.checklist.refused}`)}`);
-    else L.push(`${SCORE_NAMES[x.measurement]}  A ${side(c.a[k])}  B ${side(c.b[k])}  ${p('quiet', `side by side, no verdict; ${x.publicNote}`)}`);
-  }
-  return L;
+/** The trap scores of both sides, side by side with no verdict; nothing when neither side has one. */
+function trapScoreLines(p: Paint, c: Comparison): string[] {
+  const x = c.a.trapScore ?? c.b.trapScore;
+  if (!x) return [];
+  if (c.trapRefused) return [`${SCORE_NAMES.trap}  ${p('warning', `! ${c.trapRefused}`)}`];
+  const side = (y: MeasurementScore | null) => (y ? scoreValueText(y) : 'none in this run');
+  return [`${SCORE_NAMES.trap}  A ${side(c.a.trapScore)}  B ${side(c.b.trapScore)}  ${p('quiet', `side by side, no verdict; ${x.publicNote}`)}`];
 }
 
 /** The comparison; with `width`, every line wrapped to that many columns. */
@@ -343,7 +279,7 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
   L.push(...more);
   if (c.missing.length) L.push(p('warning', `! ${c.missing.length} paired task(s) without a counted attempt on one side: ${c.missing.map((m) => (m.heldOut ? 'a held-out task' : m.task)).join(', ')}`));
   // after the verdict, never read as part of it
-  L.push(...besideScoreLines(p, c));
+  L.push(...trapScoreLines(p, c));
   const g = (k: 'falseDone' | 'brokeExisting' | 'stuck', w: string) => {
     const a = c.gates.a[k];
     const b = c.gates.b[k];
@@ -355,17 +291,6 @@ export function renderComparison(p: Paint, c: Comparison, width?: number): strin
     const la = repeatableLines(c.repeatable.a);
     const lb = repeatableLines(c.repeatable.b);
     for (const [k, a] of la.entries()) L.push(`  ${a.label}  A ${a.value}  ${p('quiet', '|')}  B ${lb[k]!.value}`);
-  }
-  if (c.checklist.a || c.checklist.b) {
-    const where = (x: ChecklistFigures | null) => (x ? `${SET_WORDS[x.set]}, ${x.tasks} tasks, ${x.attempts} attempts` : 'no checklist task');
-    L.push(`${CHECKLIST_WORDS.title}  ${p('quiet', `side by side, no verdict · A ${where(c.checklist.a)} | B ${where(c.checklist.b)}`)}`);
-    if (c.checklist.refused) L.push(`  ${p('warning', `! ${c.checklist.refused}`)}`);
-    else {
-      const side = (x: ChecklistFigures | null) => (x ? checklistLines(x) : null);
-      const la = side(c.checklist.a);
-      const lb = side(c.checklist.b);
-      for (const [k, row] of (la ?? lb)!.entries()) L.push(`  ${row.label}  A ${la?.[k]!.value ?? 'no checklist task'}  ${p('quiet', '|')}  B ${lb?.[k]!.value ?? 'no checklist task'}`);
-    }
   }
   if (c.flips.length) {
     for (const f of c.flips) L.push(p('failed', `✗ flip ${f.task}: ${f.repeatsA}/${f.repeatsA} solved → 0/${f.repeatsB}${f.confirmed ? ' (confirmed)' : ' (unconfirmed below k = 5)'}`));

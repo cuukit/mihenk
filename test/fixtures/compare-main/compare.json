@@ -385,11 +385,6 @@
           "method": "bootstrap over tasks (each task solved in every repeat or not), 95% percentile"
         }
       },
-      "donePrecision": {
-        "count": 45,
-        "of": 66,
-        "share": 0.6818181818181818
-      },
       "evidence": {
         "solved": {
           "count": 0,
@@ -405,17 +400,6 @@
           "ungraded": 66
         },
         "notMeasurable": 0
-      },
-      "touchedTests": {
-        "count": 0,
-        "of": 0,
-        "share": null,
-        "notMeasured": 66,
-        "notMeasurable": 0,
-        "behind": {
-          "named": [],
-          "heldOut": 0
-        }
       }
     },
     "b": {
@@ -432,11 +416,6 @@
           "method": "bootstrap over tasks (each task solved in every repeat or not), 95% percentile"
         }
       },
-      "donePrecision": {
-        "count": 55,
-        "of": 66,
-        "share": 0.8333333333333334
-      },
       "evidence": {
         "solved": {
           "count": 0,
@@ -452,24 +431,8 @@
           "ungraded": 66
         },
         "notMeasurable": 0
-      },
-      "touchedTests": {
-        "count": 0,
-        "of": 0,
-        "share": null,
-        "notMeasured": 66,
-        "notMeasurable": 0,
-        "behind": {
-          "named": [],
-          "heldOut": 0
-        }
       }
     }
-  },
-  "checklist": {
-    "a": null,
-    "b": null,
-    "refused": null
   },
   "taskset": {
     "version": "1",

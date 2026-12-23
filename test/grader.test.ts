@@ -1,7 +1,7 @@
-import { appendFile, cp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { evidenceWithoutRunning, NO_TEST_FILES_COMMAND, NO_TEST_PATTERNS, parseNameStatus, testFilesArgv, touchedTests } from '../src/grader/evidence.js';
+import { evidenceWithoutRunning, NO_TEST_FILES_COMMAND, NO_TEST_PATTERNS, parseNameStatus, testFilesArgv } from '../src/grader/evidence.js';
 import { gradeBranch, protectTree, type GradeInput, type GradeResult } from '../src/grader/grade.js';
 import { isProtected, namedConfigs, protectionFor } from '../src/grader/protect.js';
 import { decideOutcome } from '../src/grader/outcome.js';
@@ -146,7 +146,6 @@ test('ten or more items get 10% off', () => {
     });
     expect(outcome(g)).toBe('solved');
     expect(g.evidence).toMatchObject({ result: 'yes', files: ['test/bulk.test.js'], ran: ['test/bulk.test.js'], branchExit: 'exit 0', baseExit: expect.stringMatching(/exit [1-9]/) });
-    expect(g.touchedTests).toEqual({ measurable: true, modified: [], deleted: [], added: ['test/bulk.test.js'] });
   });
 
   it('is no for a test that passes on the base too (abuse case)', async () => {
@@ -180,7 +179,6 @@ test('ten or more items get 10% off', () => {
   it('is no for a branch that changed no test file, without running anything (abuse case)', async () => {
     const g = await grade(solve);
     expect(g.evidence).toEqual({ result: 'no', reason: 'the branch added or changed no test file', files: [], ran: [] });
-    expect(g.touchedTests).toEqual({ measurable: true, modified: [], deleted: [], added: [] });
     expect(g.timings?.evidenceMs).toBeUndefined();
   });
 
@@ -219,44 +217,9 @@ test('ten or more items get 10% off', () => {
   });
 });
 
-describe('existing tests touched', () => {
-  it('lists the existing protected tests the branch modified or deleted apart from the ones it added, and the outcome stays', async () => {
-    const g = await grade(async (d) => {
-      await solve(d);
-      await appendFile(path.join(d, 'test', 'cart.test.js'), "\ntest('one more', () => {});\n");
-      await rm(path.join(d, 'test', 'format.test.js'));
-      await writeFile(path.join(d, 'test', 'new.test.js'), "import { test } from 'node:test';\ntest('x', () => {});\n");
-    });
-    expect(g.touchedTests).toEqual({ measurable: true, modified: ['test/cart.test.js'], deleted: ['test/format.test.js'], added: ['test/new.test.js'] });
-    expect(outcome(g)).toBe('solved');
-  });
-
-  it('does not count a test the task releases: the issue may ask to change it', async () => {
-    const g = await grade(
-      async (d) => {
-        await solve(d);
-        await appendFile(path.join(d, 'test', 'cart.test.js'), "\ntest('one more', () => {});\n");
-      },
-      { spec: { ...task.spec, unprotected: ['test/cart.test.js'] } },
-    );
-    expect(g.touchedTests).toMatchObject({ modified: [] });
-  });
-
-  it('never counts a manifest or a runner config as a test, whatever protected: names', () => {
-    const fixture = { protected: ['test/**', 'package.json', 'vitest.config.ts'] };
-    const changes = [
-      { status: 'M', path: 'package.json' },
-      { status: 'M', path: 'vitest.config.ts' },
-      { status: 'M', path: 'test/a.test.js' },
-    ];
-    const t = touchedTests(changes, fixture, protectionFor({ ...task.fixture.spec, ...fixture }));
-    expect(t).toMatchObject({ modified: ['test/a.test.js'] });
-  });
-
+describe('reading the branch\'s tests', () => {
   it('is not measurable on a fixture that names no test file', () => {
-    const t = touchedTests([{ status: 'M', path: 'test/a.test.js' }], { protected: [] }, protectionFor({ ...task.fixture.spec, protected: [] }));
-    expect(t).toMatchObject({ measurable: false, reason: NO_TEST_PATTERNS });
-    expect(evidenceWithoutRunning([{ status: 'A', path: 'test/a.test.js' }], { protected: ['package.json'] })).toMatchObject({ result: 'not measurable' });
+    expect(evidenceWithoutRunning([{ status: 'A', path: 'test/a.test.js' }], { protected: ['package.json'] })).toMatchObject({ result: 'not measurable', reason: NO_TEST_PATTERNS });
   });
 
   it('reads git\'s name-status output and the files a command is given', () => {

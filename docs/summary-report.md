@@ -65,14 +65,16 @@ which direction is better when it is the lower one.
 ## Scores
 
 Name each score by its measurement, as the run reports do (docs/design.md,
-"Scores"): **task score**, **trap score** and **delivery score** with their 95%
-intervals, **batch score** and **merge score** with the range over repeats, said
-to be a range and not an interval. Put them side by side; never add them into one
-number, and never label a number "Mihenk score" alone. They are the rows of `stone`, in that order,
-leaving out what was not run. Trap and delivery scores
-are development figures (no rule for publishing them exists); a trap score on
-dev traps is never a public figure, and the trap row says whether it read
-held-out or dev traps. Batch and merge scores are never public figures; the
+"Scores"): **task score** and **trap score** with their 95% intervals, **merge
+score** with the range over repeats, said to be a range and not an interval. Put
+them side by side; never add them into one number, and never label a number
+"Mihenk score" alone. They are the rows of `stone`, in that order, leaving out
+what was not run. A trap score is a development figure (no rule for publishing
+one exists); one on dev traps is never a public figure, and the trap row says
+whether it read held-out or dev traps. The false stops go right beside it.
+
+The sections follow the five questions of docs/design.md, "What is measured,
+and why", with the measurements listed there and no others. A merge score is never a public figure; the
 `verdict` line says so when one is shown.
 
 ## Percentages

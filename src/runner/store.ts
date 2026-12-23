@@ -22,6 +22,16 @@ export async function loadRun(runsDir: string, idOrPath: string): Promise<{ dir:
   const dir = exists(path.join(idOrPath, 'run.json')) ? path.resolve(idOrPath) : runDir(runsDir, idOrPath);
   const file = path.join(dir, 'run.json');
   if (!exists(file)) throw new Error(`No run "${idOrPath}" (looked for ${file})`);
+  const run = await readRun(dir);
+  if (run.meta.batch) throw new Error(retiredBatch(run.meta));
+  return run;
+}
+
+/** Why a run of the independent batch is not read: its figures left Mihenk with the measurement (docs/design.md, "Retired measurements"). */
+export const retiredBatch = (meta: Pick<RunMeta, 'id'>): string => `run ${meta.id} is an independent batch run: that measurement was retired, and Mihenk at commit 8376f55 still reads it`;
+
+async function readRun(dir: string): Promise<{ dir: string; meta: RunMeta; records: AttemptRecord[]; torn: string[] }> {
+  const file = path.join(dir, 'run.json');
   let meta: RunMeta;
   try {
     meta = await readJson<RunMeta>(file);
@@ -81,14 +91,14 @@ export async function loadGraderTails(dir: string, meta: RunMeta, records: Attem
   return out;
 }
 
-/** Every run under a directory; one whose run.json cannot be read is skipped. */
+/** Every run under a directory, a retired batch's included (history names it with the reason it is left off); one whose run.json cannot be read is skipped. */
 export async function loadRuns(runsDir: string): Promise<{ dir: string; meta: RunMeta; records: AttemptRecord[]; torn: string[] }[]> {
   if (!(await isDir(runsDir))) throw new Error(`No runs directory ${runsDir}`);
   const out = [];
   for (const e of await readdir(runsDir, { withFileTypes: true })) {
     if (!e.isDirectory() || !exists(path.join(runsDir, e.name, 'run.json'))) continue;
     try {
-      out.push(await loadRun(runsDir, path.join(runsDir, e.name)));
+      out.push(await readRun(path.join(runsDir, e.name)));
     } catch {
       // a half-written or foreign directory is not a run
     }

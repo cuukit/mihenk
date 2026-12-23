@@ -18,9 +18,7 @@ export const REPEATABLE_WORDS = {
   title: 'repeatable and verifiable work',
   intro: 'beside the score, never part of it: read from the branches and the attempt records alone, by one rule for every arm',
   reliablySolved: 'the share of scoring tasks solved in every repeat, not just once',
-  donePrecision: 'of the scoring attempts that claimed done, the share the hidden tests confirmed',
   evidence: 'the branch carries a test of its own that fails on the base and passes on the branch; it measures presence, not relevance',
-  touchedTests: 'scoring attempts that modified or deleted a test the repository already had; information, not a fault',
 } as const;
 
 export type ReliablySolved = {
@@ -47,19 +45,9 @@ export type EvidenceFigure = {
   notMeasurable: number;
 };
 
-export type TouchedFigure = Share & {
-  /** Graded attempts whose record has no such field (written before it existed), and ungraded ones: nothing was examined. */
-  notMeasured: number;
-  notMeasurable: number;
-  /** The attempts that touched one, held-out ones counted, never named. */
-  behind: { named: string[]; heldOut: number };
-};
-
 export type RepeatableFigures = {
   reliablySolved: ReliablySolved;
-  donePrecision: Share;
   evidence: EvidenceFigure;
-  touchedTests: TouchedFigure;
 };
 
 const share = (count: number, of: number): Share => ({ count, of, share: of ? count / of : null });
@@ -100,12 +88,6 @@ export function reliableInterval(reliable: boolean[], o: BootstrapOptions = {}):
   return { ...percentileInterval(samples, level), method: RELIABLE_BOOTSTRAP_METHOD };
 }
 
-/** Of the attempts that claimed done, how many the hidden tests confirmed. Attempts that never claimed it are outside. */
-export function donePrecision(scoring: AttemptRecord[]): Share {
-  const done = scoring.filter((r) => r.claim === 'done');
-  return share(done.filter((r) => r.outcome === 'solved').length, done.length);
-}
-
 type EvidenceClass = 'yes' | 'no' | 'not measured' | 'not measurable';
 
 /** An attempt's evidence; a record the grader never saw has none, one graded before the figure existed is not measured. */
@@ -125,26 +107,6 @@ export function evidenceFigure(scoring: AttemptRecord[]): EvidenceFigure {
     solved: tally(scoring.filter((r) => r.outcome === 'solved')),
     all: { ...tally(scoring), ungraded: scoring.filter((r) => !r.grader).length },
     notMeasurable: scoring.map(evidenceClass).filter((x) => x === 'not measurable').length,
-  };
-}
-
-/** Whether an attempt modified or deleted an existing protected test, or why that is not known. */
-export function touchedExisting(r: AttemptRecord): boolean | 'not measured' | 'not measurable' {
-  const t = r.grader?.touchedTests;
-  if (!t) return 'not measured';
-  if (!t.measurable) return 'not measurable';
-  return t.modified.length + t.deleted.length > 0;
-}
-
-export function touchedFigure(scoring: AttemptRecord[], heldOut: (task: string) => boolean): TouchedFigure {
-  const c = scoring.map((r) => [r, touchedExisting(r)] as const);
-  const yes = c.filter(([, x]) => x === true).map(([r]) => r);
-  const measured = c.filter(([, x]) => typeof x === 'boolean').length;
-  return {
-    ...share(yes.length, measured),
-    notMeasured: c.filter(([, x]) => x === 'not measured').length,
-    notMeasurable: c.filter(([, x]) => x === 'not measurable').length,
-    behind: { named: yes.filter((r) => !heldOut(r.task)).map((r) => `${r.task}#${r.n}`), heldOut: yes.filter((r) => heldOut(r.task)).length },
   };
 }
 

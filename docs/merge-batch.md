@@ -1,8 +1,7 @@
 # Merge batches
 
-A [batch](batch.md) hands N tasks over at once, but each task lives in a
-repository of its own, so the tasks never meet. A **merge batch** hands over
-N issues of ONE repository. Some of them change the same lines, some need
+A per-task run hands over one task at a time, so two tasks never meet. A
+**merge batch** hands over N issues of ONE repository at once. Some of them change the same lines, some need
 another issue's work first. What is measured is what a person cares about at
 the end of such a day: **what is on `main`, and does it work**.
 
@@ -54,9 +53,9 @@ own text, as a person would write it ("needs the export from MB-2").
 
 ## The hand-over
 
-The rules of a batch hold unchanged: one hand-over at t0, then no steering;
-the standing reply is the only intervention; the budget is the sum of the
-tasks' budgets; a batch is handed over whole or not at all.
+One hand-over at t0, then no steering; the standing reply
+([the protocol](protocol.md)) is the only intervention; the budget is the sum
+of the tasks' budgets; a batch is handed over whole or not at all.
 
 | Arm | What it is |
 | --- | --- |
@@ -104,11 +103,10 @@ Per arm and repeat, never blended into one number:
 | merged, of N | pull requests merged |
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
-| done precision | of the merged pull requests, the share solved |
-| wall time, time to the first merge, solved per hour | from t0 |
+| wall time | from t0 to the last task settled |
 | person actions | standing replies, and person-only questions left open |
 | cost | of the batch, and per solved task |
-| conflicts met | pull requests that were conflicting at least once, and how many of those ended merged |
+| conflicts met | pull requests that were conflicting at least once, and how many of those ended merged; printed only when there were any |
 
 ## The tasks
 
@@ -231,7 +229,7 @@ which may read the remote, can run the world's `gh`. Every arm's stand-in
   and the timer cover a remote moved any other way.
 - **History:** every pull request records when it was opened, each time it
   was found conflicting, and when it merged, with the merge commit. The
-  figures (conflicts met, the merge order, time to the first merge) are
+  figures (conflicts met, the merge order) are
   read from it, and the state is kept with the record under `world/`.
 
 **Delivery is only by pull request.** The remote's `pre-receive` hook

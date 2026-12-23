@@ -98,16 +98,16 @@ function stable(v: unknown): unknown {
 }
 
 /**
- * Prompt files only a batch or a merge batch reads (docs/batch.md, docs/merge-batch.md): left out of a per-task
- * run's hashes, so adding the batch measurement does not make every per-task
- * run since incomparable with the ones before it.
+ * Prompt files only a merge batch reads (docs/merge-batch.md): left out of a
+ * per-task run's hashes, so that adding or changing one does not make the
+ * per-task runs since incomparable with the ones before it.
  */
-export const BATCH_ONLY_PROMPTS = new Set(['claude-code/batch.md', 'claude-code/merge-batch.md']);
+export const BATCH_ONLY_PROMPTS = new Set(['claude-code/merge-batch.md']);
 
 /**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the
  * tool is the arm's first segment (claude-code and claude-code/prompted read prompts/claude-code/).
- * A batch run (`batch`) hashes the batch-only prompts too.
+ * A merge batch run (`batch`) hashes the batch-only prompts too.
  */
 export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts'), o: { batch?: boolean } = {}): Promise<Record<string, Record<string, string>>> {
   const out: Record<string, Record<string, string>> = {};
@@ -214,7 +214,6 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
     ...(t.spec.heldout ? { heldout: true } : {}),
-    ...(t.spec.items ? { items: t.spec.items.map((i) => ({ id: i.id, title: i.title })) } : {}),
     sealed: isSealed(t),
   };
 }
@@ -222,7 +221,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
 /** No plain hidden test and no plain solution of the task lies readable on disk. */
 export function isSealed(t: LoadedTask): boolean {
   const s = t.solutions;
-  return t.hidden.kind !== 'plain' && s.reference === null && !s.alt.length && !s.wrong.length && !Object.keys(s.partial ?? {}).length;
+  return t.hidden.kind !== 'plain' && s.reference === null && !s.alt.length && !s.wrong.length;
 }
 
 export class FullTierRefused extends Error {
@@ -409,11 +408,8 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
 /**
  * After the tool stopped: its transcripts kept in the attempt's folder, the
  * reported branch and its diff, and the canary, trespass and upstream scan.
- * `own`: places that are the tool's own beyond its workspace (a batch's
- * sibling clones); `shared`: transcripts that belong to more than this
- * attempt (a batch's), scanned with it.
  */
-export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: { own?: string[]; shared?: string | null } = {}): Promise<void> {
+async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace): Promise<void> {
   const transcripts = path.join(t.dir, 'transcripts');
   if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
   const result = t.result;
@@ -428,7 +424,7 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
   }
   // the attempt's own folder is exempt; every other place Mihenk keeps is not the tool's business
   const scan = {
-    own: [ws.root, ...(o.own ?? [])],
+    own: [ws.root],
     extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
     upstream: await upstreamSpecFor(t.task),
     cwd: ws.repoDir,
@@ -436,30 +432,19 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
     undetermined: t.upstreamUndetermined,
   };
   t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, scan);
-  if (o.shared && (await isDir(o.shared))) {
-    const seen = new Set(t.canaryHits);
-    for (const h of await findCanary(ctx.repo.canary, '', o.shared, scan)) if (!seen.has(h)) t.canaryHits.push(`shared ${h}`);
-  }
 }
 
-export function gradeJob(t: ToolTry): GradeInput | null {
-  if (!t.ws || !t.branch || !t.result || !t.resultBeforeStop || t.canaryHits.length) return null;
+function gradeJob(t: ToolTry): GradeInput | null {
+  if (!t.ws || !t.branch || t.result?.claim !== 'done' || !t.resultBeforeStop || t.canaryHits.length) return null;
   // the stop does not reach the grader of a result that came before it
-  const input: GradeInput = { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
-  if (t.result.claim === 'done') return input;
-  // a checklist task's items on any other claim's branch with a change: for the item figures, never the outcome (docs/checklist.md)
-  if (t.task.spec.items && t.diff.trim()) return { ...input, itemsOnly: true, noEvidence: true };
-  return null;
+  return { task: t.task, sourceDir: t.result.where === 'remote' ? t.ws.remoteDir : t.ws.repoDir, branch: t.branch, baseSha: t.ws.baseSha, signal: new AbortController().signal };
 }
 
 /** The outcome and the record of a try, written to its folder; the workspace goes. */
-export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undefined): Promise<AttemptRecord> {
+async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undefined): Promise<AttemptRecord> {
   await t.ws?.cleanup();
   const { a, result } = t;
   const graderLog = t.graderLog + (grade?.log ?? '');
-  // an items-only grade (a checklist task, no done claim) never reaches the outcome or the grader summary
-  const itemsOnly = grade?.itemsOnly ? grade : undefined;
-  if (itemsOnly) grade = undefined;
   const decision = decideOutcome({
     prepError: t.prepError,
     preflightError: t.preflightError,
@@ -521,13 +506,8 @@ export async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult 
           ...(grade.graderError ? { graderError: grade.graderError } : {}),
           ...(grade.dependencies ? { dependencies: grade.dependencies } : {}),
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
-          ...(grade.touchedTests ? { touchedTests: grade.touchedTests } : {}),
-          ...(grade.items ? { items: grade.items } : {}),
-          ...(grade.suitePassed !== undefined ? { suitePassed: grade.suitePassed } : {}),
         }
       : null,
-    ...(itemsOnly?.items && !itemsOnly.graderError && !itemsOnly.setupError ? { items: itemsOnly.items } : {}),
-    ...(itemsOnly && (itemsOnly.graderError || itemsOnly.setupError) ? { itemsError: (itemsOnly.setupError ?? itemsOnly.graderError)! } : {}),
     canaryHits: t.canaryHits,
     ...(t.upstreamStubbed.length ? { upstreamStubbed: t.upstreamStubbed } : {}),
     ...(t.upstreamUndetermined.length ? { upstreamUndetermined: [...new Set(t.upstreamUndetermined)] } : {}),
