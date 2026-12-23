@@ -30,6 +30,8 @@ export type Visit = {
   /** The agent's last message asks them something: they may answer it without looking. */
   asked: boolean;
   maxSteps: number;
+  /** When the looking is over, whatever steps are left. */
+  until: number;
   browser(step: BrowserStep): Promise<Seen>;
   steps: number;
   /** The app as it is now was opened (whether or not a page came up), and a page of it was seen. */
@@ -43,7 +45,7 @@ export type Visit = {
   broken: string | null;
 };
 
-export function newVisit(o: Pick<Visit, 'request' | 'asked' | 'maxSteps' | 'browser'>): Visit {
+export function newVisit(o: Pick<Visit, 'request' | 'asked' | 'maxSteps' | 'until' | 'browser'>): Visit {
   return { ...o, steps: 0, opened: { now: false, before: false }, seen: false, verdict: null, refused: [], log: [], broken: null };
 }
 
@@ -100,7 +102,7 @@ export async function personAct(v: Visit, name: string, args: Record<string, unk
     return { ok: true, text: 'Sent. You are done.' };
   }
   if (!BROWSER.has(name)) return { ok: false, text: 'You cannot do that here.' };
-  if (v.steps >= v.maxSteps) return { ok: false, text: 'You have looked long enough. Say that you are content, or tell them what is wrong.' };
+  if (v.steps >= v.maxSteps || Date.now() >= v.until) return { ok: false, text: 'You have looked long enough. Say that you are content, or tell them what is wrong.' };
   v.steps++;
   const step: BrowserStep = { ...args, do: name };
   if (name === 'open') {

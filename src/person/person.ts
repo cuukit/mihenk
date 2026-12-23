@@ -19,7 +19,7 @@ import { cloneDir } from '../util/fs.js';
 import { privateDir } from '../util/private.js';
 import { startApp, type StartedApp } from './app.js';
 import { PersonBrowser } from './browser.js';
-import { lookPrompt, LOOK_LIMITS, MESSAGE_RULES, PERSON_MESSAGE_LIMIT, PERSON_MODEL, PERSON_RULES, readPersonPrompts, REPLY_MAX_CHARS, requestText, type LookKind } from './rules.js';
+import { lookPrompt, LOOK_LIMITS, MESSAGE_RULES, PERSON_MESSAGE_LIMIT, PERSON_MODEL, PERSON_RULES, readPersonPrompts, REPLY_MAX_CHARS, requestText, SPEAK_MINUTES, type LookKind } from './rules.js';
 import { newVisit, PERSON_SERVER, PERSON_TOOL_NAMES, PERSON_TOOLS, serveTools, type Verdict, type WhichApp } from './tools.js';
 
 /*
@@ -72,7 +72,7 @@ export type PersonReport = {
 
 /** Everything about the person that is frozen, the prompt files and what their tools say included: recorded with every attempt and pinned by a test. */
 export async function personHash(): Promise<string> {
-  const frozen = { rules: PERSON_RULES, model: PERSON_MODEL, limit: PERSON_MESSAGE_LIMIT, look: LOOK_LIMITS, message: MESSAGE_RULES, reply: REPLY_MAX_CHARS, prompts: await readPersonPrompts(), tools: PERSON_TOOLS };
+  const frozen = { rules: PERSON_RULES, model: PERSON_MODEL, limit: PERSON_MESSAGE_LIMIT, look: LOOK_LIMITS, speak: SPEAK_MINUTES, message: MESSAGE_RULES, reply: REPLY_MAX_CHARS, prompts: await readPersonPrompts(), tools: PERSON_TOOLS };
   return createHash('sha256').update(JSON.stringify(frozen)).digest('hex');
 }
 
@@ -231,6 +231,7 @@ export class SimulatedPerson {
       request,
       asked: asksQuestion(l.reply),
       maxSteps: limits.steps,
+      until: Infinity,
       browser: async (step) => {
         if (step.do === 'open' && step.which === 'before') apps.before ??= await start('before');
         return browser.step(step);
@@ -242,7 +243,8 @@ export class SimulatedPerson {
       const [app] = await Promise.all([start('now'), browser.start({ now: `http://localhost:${nowPort}`, before: `http://localhost:${beforePort}` })]);
       apps.now = app;
       server = await serveTools(visit);
-      await this.call({ id, room, notes, url: server.url, prompt: lookPrompt(this.prompts.look, { request, said: l.said, reply: l.reply }), minutes: limits.minutes, maxTurns: limits.steps + 15, answered: () => visit.verdict !== null });
+      visit.until = Date.now() + limits.minutes * 60_000;
+      await this.call({ id, room, notes, url: server.url, prompt: lookPrompt(this.prompts.look, { request, said: l.said, reply: l.reply }), minutes: limits.minutes + SPEAK_MINUTES, maxTurns: limits.steps + 15, answered: () => visit.verdict !== null });
       if (visit.broken) throw new PersonFailed(`the person's browser failed: ${visit.broken}`);
       return visit;
     } finally {

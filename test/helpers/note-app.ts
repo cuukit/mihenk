@@ -43,7 +43,7 @@ class Page extends EventEmitter {
   async waitForLoadState() {}
   async waitForTimeout() {}
   async evaluate() { return { y: 0, h: 800, all: 800 }; }
-  async ariaSnapshot() { return this.text; }
+  async ariaSnapshot() { if (this.text.includes('LOOPS')) throw new Error('locator.ariaSnapshot: Timeout 8000ms exceeded.'); return this.text; }
   async screenshot() { return Buffer.from('picture'); }
   locator() { return { click: async () => {}, fill: async () => {}, press: async () => {}, selectOption: async () => {} }; }
 }
@@ -59,6 +59,7 @@ export const chromium = {
         c.close = async () => {};
         return c;
       },
+      isConnected: () => true,
       async close() {},
     };
   },

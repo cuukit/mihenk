@@ -132,7 +132,9 @@ end at the limit instead, the limit decides the figure, and the next frozen
 rules should raise it.
 
 One look may take 40 steps in the browser and 10 minutes; the last look of a
-batch, at the whole app, 120 steps and 25 minutes.
+batch, at the whole app, 120 steps and 25 minutes. After that there is no more
+looking, and 3 minutes to say what they saw: an app so slow that it uses up
+the time does not leave them without a word.
 
 ## A batch
 
@@ -188,6 +190,10 @@ every issue settles only then.
   failed, the call ended without a word) is tried once more. A second failure
   is Mihenk's own, like an adapter that throws (docs/infra-rule.md, "Order",
   4): the attempt is `infra`, never the tool's.
+- **An app that does not open, hangs or crashes is not that.** It is what the
+  person sees and writes about, and they can open the app again. A hang in the
+  tool's code is the tool's doing here as in the grader's commands; counted as
+  `infra`, it would take broken work out of the figures.
 
 ## Where it exists
 

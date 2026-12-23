@@ -21,8 +21,8 @@ async function installDriver(dir: string): Promise<string[]> {
   return [process.execPath, '--experimental-strip-types', '--no-warnings', path.join(dir, 'browser.mts')];
 }
 
-/** Longer than anything the driver itself waits for. */
-const STEP_MS = 90_000;
+/** Longer than anything the driver itself waits for, all its limits together: only a driver that died is this late. */
+const STEP_MS = 180_000;
 
 /**
  * The person's browser: one Chromium, with a window for the app as it is now

@@ -5,9 +5,10 @@ import YAML from 'yaml';
 import { ClaudeCodeAdapter } from '../src/adapters/claude-code/adapter.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
+import { SimulatedPerson } from '../src/person/person.js';
 import type { Fixture } from '../src/tasks/types.js';
 import { execOk } from '../src/util/exec.js';
-import { exists } from '../src/util/fs.js';
+import { cloneDir, exists } from '../src/util/fs.js';
 import { git } from '../src/util/git.js';
 import { ROOT, tempDir } from './helpers/env.js';
 import { fakePerson } from './helpers/note-app.js';
@@ -99,5 +100,35 @@ describe.skipIf(!exists(path.join(FIXTURE, 'fixture.yaml')))('vibe coding on a r
     expect(second![5]!.text).toMatch(/^Address: \/products/);
     expect(second!.some((a) => a.text.includes(t.dir) || /localhost/.test(a.text))).toBe(false);
     expect(r).toMatchObject({ claim: 'done', person: { messages: 1, looks: 2, ends: [{ about: 'shop-1', content: true, stop: 'content' }] } });
+  }, 180_000);
+
+  it('a page the work made hang is what the person sees, and they can open the app again (abuse case)', async () => {
+    // Arrange: a loop that never ends, a moment after the page came up
+    const repoDir = path.join(t.dir, 'repo-hung');
+    await cp(path.join(t.dir, 'repo'), repoDir, { recursive: true });
+    await git(repoDir, ['reset', '-q', '--hard', 'main']);
+    const fake = await fakePerson(t.dir, [[
+      ['open', { address: '/products' }],
+      ['click', { ref: '~button "Add' }],
+      ['look', {}],
+      ['open', { which: 'before', address: '/products' }],
+      ['open', { address: '/products', screen: 'phone' }],
+      ['tell', { message: 'The products page froze a moment after I opened it, twice.' }],
+    ]]);
+    const person = await SimulatedPerson.create({ fixture, repoDir, hidden: [repoDir], bin: fake.bin, env: fake.env, signal: new AbortController().signal });
+    try {
+      const page = path.join(repoDir, 'index.html');
+      await writeFile(page, (await readFile(page, 'utf8')).replace('</body>', '<script>setTimeout(() => { for (;;) {} }, 1000)</script></body>'));
+      // Act
+      const v = await person.look({ kind: 'issue', about: 'shop-1', issues: [{ title: 'Our products', markdown: 'x' }], said: [], reply: 'Done.', now: (dest) => cloneDir(repoDir, dest) });
+      // Assert
+      const texts = (await fake.calls())[0]!.answers.map((a) => a.text);
+      expect(texts[2]).toMatch(/^The page does not respond/);
+      expect(texts[3]).toMatch(/heading "Products"/);
+      expect(v.kind).toBe('message');
+      expect(person.report().log).toMatchObject([{ tries: 1, looked: true }]);
+    } finally {
+      await person.close();
+    }
   }, 180_000);
 });

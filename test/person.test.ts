@@ -20,7 +20,7 @@ describe('what is frozen about the simulated person', () => {
       limit: 5,
       look: { issue: { steps: 40, minutes: 10 }, main: { steps: 120, minutes: 25 } },
     });
-    expect(await personHash()).toBe('085bfbfbc6d04d3c898ba7ce40f6b0540eced0a4a7710b2967403a095b27d22e');
+    expect(await personHash()).toBe('ec463decbaab57aec7683640e4d6c703819cb686245fa5a4b75b71dca03070ce');
   });
 
   it('is told nothing of a benchmark, a simulation, tests or an arm, and nothing of how to build software (abuse case)', async () => {
@@ -86,7 +86,7 @@ describe('what the person may say', () => {
 });
 
 describe('what the person can do', () => {
-  const visit = (over: Partial<Parameters<typeof newVisit>[0]> = {}) => newVisit({ request: REQUEST, asked: false, maxSteps: 3, browser: async () => ({ ok: true, text: 'a page' }), ...over });
+  const visit = (over: Partial<Parameters<typeof newVisit>[0]> = {}) => newVisit({ request: REQUEST, asked: false, maxSteps: 3, until: Infinity, browser: async () => ({ ok: true, text: 'a page' }), ...over });
 
   it('says nothing about an app it did not open, unless it answers a question (abuse case)', async () => {
     const v = visit();
@@ -125,6 +125,11 @@ describe('what the person can do', () => {
     expect(seen).toHaveLength(3);
     expect((await personAct(v, 'look', {})).text).toMatch(/looked long enough/);
     expect((await personAct(v, 'content', { tried: 'x' })).ok).toBe(true);
+    // an app so slow that the minutes run out first still leaves the person their word
+    const late = visit({ until: Date.now() - 1 });
+    expect((await personAct(late, 'open', {})).text).toMatch(/looked long enough/);
+    late.opened.now = true;
+    expect(await personAct(late, 'tell', { message: 'The page took so long that I gave up.' })).toMatchObject({ ok: true });
     for (const name of ['Bash', 'read_file', 'evaluate', 'console']) expect((await personAct(visit(), name, {})).text).toMatch(/cannot do that/);
   });
 
@@ -241,6 +246,14 @@ describe('a look at the app (against a fake person and a stand-in browser)', () 
     await writeFile(path.join(repoDir, 'server.js'), 'syntax error here');
     expect(await person.look(look())).toMatchObject({ kind: 'message' });
     expect((await fake.calls())[0]!.answers[0]!.text).toMatch(/The app does not open/);
+  });
+
+  it('a page that hangs is what the person sees, never a failure of their browser that would take the work out of the figures (abuse case)', async () => {
+    const { person, fake } = await start([[['open', {}], ['look', {}], ['tell', { message: 'The page froze when I opened it.' }]]]);
+    await writeFile(path.join(repoDir, 'page.txt'), 'LOOPS');
+    expect(await person.look(look())).toMatchObject({ kind: 'message' });
+    expect((await fake.calls())[0]!.answers.slice(0, 2).map((a) => a.text)).toEqual(Array(2).fill(expect.stringMatching(/^The page does not respond/)));
+    expect(person.report().log).toMatchObject([{ tries: 1, looked: true }]);
   });
 
   it('a call that was given more than the browser is ended, and twice is Mihenk\'s own failure (abuse case)', async () => {

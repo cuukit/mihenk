@@ -36,14 +36,36 @@ const chromium: Any = pw.chromium ?? pw.default.chromium;
 // the names of the machine and of the network do not resolve in this browser; the route below keeps it to the two apps
 const browser: Any = await chromium.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost'] });
 
-type Tab = { which: string; screen: string; context: Any; page: Any; document: { type: string } | null };
+type Tab = { which: string; screen: string; context: Any; page: Any; document: { type: string } | null; hung: boolean };
 const tabs = new Map<string, Tab>();
 let current: Tab | null = null;
 /** What happened besides the page itself since the last answer: a box the page put up, a new tab, a file. */
 let asides: string[] = [];
 
+/** Playwright waits for a page's own answer without a limit in some calls, and a page that loops never gives one. */
+function within<T>(p: Promise<T>, ms = ACTION_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new Error(`Timeout ${ms}ms exceeded`)), ms)));
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The page hangs, crashed or went away while the browser itself runs. The app
+ * does that, not Mihenk, so it is what the person sees: called a failure of
+ * their browser, it would take broken work out of the figures.
+ */
+const ofThePage = (e: unknown): boolean => browser.isConnected() && /Timeout|crashed|has been closed/i.test(String((e as Error).message));
+function hung(tab: Tab): Answer {
+  tab.hung = true;
+  return { ok: false, text: 'The page does not respond: nothing on it can be used any more. You can open the app again.' };
+}
+
 function watch(tab: Tab, page: Any): void {
   page.setDefaultTimeout(ACTION_MS);
+  page.on('close', () => {
+    // a window the app opened and closed again: the person is back at the one before it
+    if (tab.page === page) tab.page = tab.context.pages().at(-1) ?? page;
+  });
   page.on('response', (r: Any) => {
     try {
       if (r.request().isNavigationRequest() && r.frame() === page.mainFrame() && (r.status() < 300 || r.status() >= 400)) tab.document = { type: String(r.headers()['content-type'] ?? '') };
@@ -65,10 +87,10 @@ function watch(tab: Tab, page: Any): void {
 
 async function tabOf(which: string, screen: string): Promise<Tab> {
   const old = tabs.get(which);
-  if (old && old.screen === screen) return old;
-  // the same person on another screen keeps what the app remembers of them
-  const state = old ? await old.context.storageState() : undefined;
-  await old?.context.close();
+  if (old && old.screen === screen && !old.hung) return old;
+  // the same person on another screen, or after closing a page that hung, keeps what the app remembers of them
+  const state = old ? await within<Any>(old.context.storageState()).catch(() => undefined) : undefined;
+  if (old) await within(old.context.close()).catch(() => undefined);
   const context = await browser.newContext({ ...SCREENS[screen]!, locale: 'en-US', timezoneId: 'UTC', serviceWorkers: 'block', acceptDownloads: true, ...(state ? { storageState: state } : {}) });
   await context.route('**/*', (route: Any) => {
     const url = route.request().url();
@@ -76,7 +98,7 @@ async function tabOf(which: string, screen: string): Promise<Tab> {
     return ok ? route.continue() : route.abort('blockedbyclient');
   });
   const page = await context.newPage();
-  const tab: Tab = { which, screen, context, page, document: null };
+  const tab: Tab = { which, screen, context, page, document: null, hung: false };
   watch(tab, page);
   context.on('page', (p: Any) => {
     if (p === tab.page) return;
@@ -105,11 +127,11 @@ async function view(tab: Tab, picture: boolean): Promise<Answer> {
   if (tab.document && !/^text\/html\b/i.test(tab.document.type)) return { ok: false, text: `${said}There is no page of the app at this address.` };
   const u = new URL(url);
   const where = `Address: ${u.pathname}${u.search}${u.hash}`;
-  const title = await tab.page.title().catch(() => '');
+  const title = await within<string>(tab.page.title());
   const raw = String(await tab.page.ariaSnapshot({ mode: 'ai', timeout: ACTION_MS }));
   const text = raw.replace(/ \[cursor=pointer\]/g, '');
   const shown = text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}\n[the page goes on]` : text;
-  const at = await tab.page.evaluate('({ y: Math.round(scrollY), h: innerHeight, all: document.documentElement.scrollHeight })').catch(() => null);
+  const at = await within<Any>(tab.page.evaluate('({ y: Math.round(scrollY), h: innerHeight, all: document.documentElement.scrollHeight })')).catch(() => null);
   const scroll = at && at.all > at.h + 1 ? `\nThe screen shows ${at.y} to ${at.y + at.h} of ${at.all} pixels of the page; the list below is the whole page.` : '';
   const out: Answer = { ok: true, text: `${said}${where}\nTitle: ${title}\nOn a ${tab.screen}.${scroll}\n\n${shown.trim() || '(The page is empty.)'}` };
   if (picture) {
@@ -137,7 +159,10 @@ async function run(c: Command): Promise<Answer> {
     } catch (e) {
       const why = String((e as Error).message);
       if (/ERR_CONNECTION_REFUSED|ERR_EMPTY_RESPONSE|ERR_CONNECTION_RESET/.test(why)) return { ok: false, text: 'The app does not open: the browser says that this site can’t be reached.' };
-      if (/Timeout/.test(why)) return { ok: false, text: 'The app does not open: the page keeps loading and nothing comes up.' };
+      if (/Timeout/.test(why)) {
+        tab.hung = true; // the next time they open it, it is in a fresh tab
+        return { ok: false, text: 'The app does not open: the page keeps loading and nothing comes up.' };
+      }
       if (/ERR_ABORTED/.test(why) && asides.length) return view(tab, false);
       return { ok: false, text: 'There is no page of the app at this address.' };
     }
@@ -146,6 +171,7 @@ async function run(c: Command): Promise<Answer> {
   }
   const tab = current;
   if (!tab) return { ok: false, text: 'You have not opened the app yet.' };
+  if (tab.hung) return hung(tab);
   const page = tab.page;
   const at = (): Any => page.locator(`aria-ref=${String(c.ref)}`);
   try {
@@ -163,7 +189,7 @@ async function run(c: Command): Promise<Answer> {
         await at().selectOption({ label: String(c.option) });
         break;
       case 'press':
-        await page.keyboard.press(String(c.key));
+        await within(page.keyboard.press(String(c.key)));
         break;
       case 'back':
         await page.goBack({ waitUntil: 'load', timeout: LOAD_MS });
@@ -175,8 +201,8 @@ async function run(c: Command): Promise<Answer> {
         await page.reload({ waitUntil: 'load', timeout: LOAD_MS });
         break;
       case 'scroll':
-        await page.mouse.move(tab.screen === 'phone' ? 195 : 640, 400);
-        await page.mouse.wheel(0, (c.direction === 'up' ? -1 : 1) * SCREENS[tab.screen]!.viewport.height * 0.8);
+        await within(page.mouse.move(tab.screen === 'phone' ? 195 : 640, 400));
+        await within(page.mouse.wheel(0, (c.direction === 'up' ? -1 : 1) * SCREENS[tab.screen]!.viewport.height * 0.8));
         await page.waitForTimeout(300);
         return await view(tab, true);
       default:
@@ -185,7 +211,8 @@ async function run(c: Command): Promise<Answer> {
   } catch (e) {
     // the reason in the person's words: Playwright's own names selectors and lines
     const why = String((e as Error).message);
-    const seen = await view(tab, false).catch(() => null);
+    const seen = await view(tab, false).catch((x: unknown) => (ofThePage(x) ? hung(tab) : null));
+    if (tab.hung) return seen!;
     const what = /intercepts pointer events/.test(why)
       ? 'Something else on the page lies over it, so your click did not reach it.'
       : /not enabled|disabled/.test(why)
@@ -204,7 +231,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (!line.trim()) continue;
   const c = JSON.parse(line) as Command;
   if (c.do === 'close') break;
-  const a = await run(c).catch((e: unknown) => ({ ok: false, text: `The browser stopped answering (${String((e as Error).message).split('\n')[0]}).`, broken: true }));
+  const a = await run(c).catch((e: unknown) => current && ofThePage(e) ? hung(current) : { ok: false, text: `The browser stopped answering (${String((e as Error).message).split('\n')[0]}).`, broken: true });
   process.stdout.write(`${JSON.stringify({ id: c.id, ...a })}\n`);
 }
 await browser.close().catch(() => undefined);

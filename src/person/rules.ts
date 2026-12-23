@@ -19,9 +19,11 @@ export const PERSON_MODEL: { model: string; effort: Effort } = { model: 'claude-
 /** Messages the person may send after the first one, per issue (docs/vibe-coding.md, "Five messages"). */
 export const PERSON_MESSAGE_LIMIT = 5;
 
-/** What one look may take: steps in the browser and minutes. `main` is the one look at the whole app after a batch's last issue. */
+/** What one look may take: steps in the browser, and the minutes after which there are no more of them. `main` is the one look at the whole app after a batch's last issue. */
 export const LOOK_LIMITS = { issue: { steps: 40, minutes: 10 }, main: { steps: 120, minutes: 25 } } as const;
 export type LookKind = keyof typeof LOOK_LIMITS;
+/** Time to speak once the looking is over: an app so slow that it takes all of a look's minutes must not leave the person without a word. */
+export const SPEAK_MINUTES = 3;
 
 /** One to three plain sentences fit well inside this. */
 export const MESSAGE_MAX_CHARS = 600;

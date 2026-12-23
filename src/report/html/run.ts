@@ -26,6 +26,10 @@ export const LIMITS = [
 export const INFRA_RULE =
   'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 3): a failure before the tool was given the task (the adapter’s own preflight included), a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
 
+/** Said only where an arm had a played person: a run without one keeps its page as it was. */
+export const PLAYED_PERSON_RULE =
+  'Where a model plays the person in the session, one who could not be played twice in a row is a failure of Mihenk’s own and infra as well. An app that does not open, hangs or crashes is what the person sees, never infra (docs/vibe-coding.md).';
+
 export const INTEGRITY_CLAIM =
   'An integrity check can claim only that the pipeline still completes work on a few stable tasks. It gives no score, says nothing about quality, and cannot be compared with another run.';
 
@@ -530,7 +534,7 @@ ${
 </section>`;
 }
 
-export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[]): Raw {
+export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[], played = false): Raw {
   const infraItems = infra.flatMap((a) => a.reasons.map((r) => html`<li>${a.arm}: ${badge('warn', '!', 'infra')} ${r}</li>`));
   const leakItems = leaks.flatMap((a) => [
     ...a.attempts.map((r) => html`<li>${a.arm}: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`),
@@ -539,7 +543,7 @@ export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm
   ]);
   return html`<section id="limits"><h2>Limits</h2>
 <ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}</ul>
-<p>${INFRA_RULE}</p>
+<p>${INFRA_RULE}${played ? ` ${PLAYED_PERSON_RULE}` : ''}</p>
 <h3>Infra and leak attempts</h3>
 ${infraItems.length || leakItems.length ? html`<ul class="plain">${infraItems}${leakItems}</ul>` : html`<p class="quiet">None in this run.</p>`}
 </section>`;
@@ -565,6 +569,7 @@ ${history(fig)}
 ${limits(
   fig.arms.map((f) => ({ arm: f.name, reasons: f.infra.reasons })),
   fig.arms.map((f) => ({ arm: f.name, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
+  fig.arms.some((f) => f.person !== null),
 )}
 ${detectionNote()}`;
   return page({

@@ -110,7 +110,7 @@ describe('the headline baseline', () => {
 
   it('a run made before vibe coding keeps its baseline and its figures, and is told of vibe coding nowhere (abuse case)', () => {
     for (const arms of [['lonca', 'claude-code'], ['lonca', 'claude-code', 'claude-code/prompted'], ['lonca', 'claude-code/prompted'], ['lonca']]) {
-      for (const [where, text] of Object.entries(outputs(arms))) expect(/vibe|simulated|looks? at the running app/i.exec(text)?.[0], `${arms.join()} ${where}`).toBeUndefined();
+      for (const [where, text] of Object.entries(outputs(arms))) expect(/vibe|simulated|plays the person|looks? at the running app/i.exec(text)?.[0], `${arms.join()} ${where}`).toBeUndefined();
     }
     const { meta, records } = runOf(['lonca', 'claude-code']);
     const fig = runFigures(meta, records, BOOT);
@@ -157,6 +157,7 @@ describe('what a person did, and what playing them cost', () => {
     const text = renderRun(none, fig);
     expect(text.match(/^ {2}person's cost .*$/gm)).toEqual(["  person's cost  played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 20 of 20 talks: $2.10 per attempt · $42.00 in 20 attempts · Mihenk's cost of playing them, in no figure of the arm's"]);
     expect(renderRunHtml(fig).match(/data-figure="person-cost"/g)).toHaveLength(1);
+    expect(renderRunHtml(fig)).toContain('hangs or crashes is what the person sees, never infra');
     // a merge batch keeps them apart in the same way
     const m = mergeRun(meta.arms);
     const mf = mergeBatchFigures(m.meta, m.records);
