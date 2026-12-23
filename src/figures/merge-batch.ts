@@ -1,15 +1,17 @@
 import { MERGE_HEADLINE_ARMS, type MergeBatchRecord } from '../merge/run.js';
 import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
-import { figureOver, type BatchFigure } from './batch.js';
 import { repeatScore, type MeasurementScore } from './scores.js';
+import { DEFAULT_RESAMPLES, DEFAULT_SEED, mean, percentileInterval, rng, type Interval } from './stats.js';
 
 /*
  * A merge batch run's figures (docs/merge-batch.md, "Figures"), per arm,
- * over its repeats, shown like a batch's: raw values below three repeats,
- * a mean and its interval from three on. Solved on main of N is the
- * headline and is never blended with anything else.
+ * over its repeats: raw values below MIN_REPEATS_FOR_INTERVAL repeats, a mean
+ * and its interval from there on. Solved on main of N is the headline and is
+ * never blended with anything else.
  */
+
+const MIN_REPEATS_FOR_INTERVAL = 3;
 
 /** The doc's table, in its order. */
 export const MERGE_FIGURES = [
@@ -49,13 +51,22 @@ export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
   conflictsMerged: 'conflicts met: of those, ended merged',
 };
 
+export type MergeFigure = {
+  /** One value per repeat, in repeat order; null where the repeat has none (nothing solved, main not graded). */
+  values: (number | null)[];
+  /** The mean over the repeats that have a value; null with none. */
+  mean: number | null;
+  /** A 95% percentile bootstrap over the repeats, only with MIN_REPEATS_FOR_INTERVAL or more repeats that have a value. */
+  interval: Interval | null;
+};
+
 export type MergeArmFigures = {
   arm: string;
   reference: string | null;
   headline: boolean;
   repeats: number;
   n: number;
-  figures: Record<MergeFigureKey, BatchFigure>;
+  figures: Record<MergeFigureKey, MergeFigure>;
   /** The merge score (src/figures/scores.ts): 100 × solved on main / N per counted repeat, the mean, and the range over repeats. */
   measurementScore: MeasurementScore;
   endedBy: MergeBatchRecord['endedBy'][];
@@ -129,6 +140,22 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
   }
 }
 
+/** The figure over repeats: the raw values, their mean, and an interval only with enough repeats. */
+function figureOver(values: (number | null)[], o: { seed?: number; resamples?: number }): MergeFigure {
+  const xs = values.filter((x): x is number => x !== null && Number.isFinite(x));
+  const m = xs.length ? mean(xs) : null;
+  if (xs.length < MIN_REPEATS_FOR_INTERVAL) return { values, mean: m, interval: null };
+  const draw = rng(o.seed ?? DEFAULT_SEED);
+  const B = o.resamples ?? DEFAULT_RESAMPLES;
+  const means: number[] = [];
+  for (let b = 0; b < B; b++) {
+    let s = 0;
+    for (let i = 0; i < xs.length; i++) s += xs[Math.floor(draw() * xs.length)]!;
+    means.push(s / xs.length);
+  }
+  return { values, mean: m, interval: percentileInterval(means) };
+}
+
 export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o: { seed?: number; resamples?: number } = {}): MergeRunFigures {
   if (!meta.mergeBatch) throw new Error(`run ${meta.id} is not a merge batch run`);
   const done = records.filter((r) => r.status === 'finished');
@@ -137,7 +164,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     // counted, never silently: a repeat whose main or world was reached past the rule is shown, and kept out of the means
     const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
     const scored = mine.filter((r) => r.endedBy !== 'infra' && !compromised(r));
-    const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, BatchFigure>;
+    const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, MergeFigure>;
     const reference = mine.find((r) => r.reference)?.reference ?? null;
     return {
       arm,
@@ -146,7 +173,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       repeats: scored.length,
       n: meta.mergeBatch!.tasks.length,
       figures,
-      measurementScore: repeatScore('merge', scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length, { status: meta.status, planned: meta.options.repeats }),
+      measurementScore: repeatScore(scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length, { status: meta.status, planned: meta.options.repeats }),
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
       integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),

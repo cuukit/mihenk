@@ -93,7 +93,7 @@ export type TestFilesCommand = { command: Argv; match?: string[] };
 export const TRACKS = ['real', 'synthetic'] as const;
 export type Track = (typeof TRACKS)[number];
 
-/** `merge`: a task of a merge batch (docs/merge-batch.md), which alone means nothing: `run` and a plain batch refuse it. */
+/** `merge`: a task of a merge batch (docs/merge-batch.md), which alone means nothing: `run` refuses it. */
 export const SETS = ['dev', 'heldout', 'integrity', 'trap', 'merge'] as const;
 export type TaskSet = (typeof SETS)[number];
 export const COMPLEXITIES = ['low', 'medium', 'high', 'very-high'] as const;
@@ -207,8 +207,6 @@ export type TaskRepo = {
   unwritten?: string[];
   /** Tasks held out of the set for a reason of substance (taskset.yaml `quarantine:`): listed, never loaded or run. */
   quarantine: { id: string; reason: string }[];
-  /** Named, ordered task lists for `mihenk batch` (taskset.yaml `batches:`, docs/batch.md). */
-  batches: Record<string, string[]>;
   /** Merge batches: N issues of ONE repository on one remote (taskset.yaml `merge_batches:`, docs/merge-batch.md). */
   mergeBatches: Record<string, MergeBatch>;
 };

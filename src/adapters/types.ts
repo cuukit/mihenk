@@ -105,18 +105,18 @@ export interface Adapter {
 }
 
 /*
- * The batch measurement (docs/batch.md): N tasks handed over once, at t0, and
- * nothing more from Mihenk until the tool stops. A batch adapter gets every
- * task of the batch in one call and returns a result per task.
+ * The merge batch (docs/merge-batch.md): N issues of one repository handed
+ * over once, at t0, and nothing more from Mihenk until the tool stops. A batch
+ * adapter gets every task in one call and returns a result per task.
  */
 
 /** One task of a batch: what an attempt gets, without the signal and the progress callback, which are the batch's. */
 export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation'>;
 
 export type BatchInput = {
-  /** The batch's name (taskset.yaml `batches:`, or `adhoc` for a `--task` list). */
+  /** The merge batch's name (taskset.yaml `merge_batches:`). */
   name: string;
-  /** The batch workspace: every clone of the batch is its subfolder named by its task id (`repoDir`). */
+  /** The batch's workspace: it holds the one clone, except for an arm that gives each task a clone of its own. */
   root: string;
   /** Where the adapter keeps the batch's own files; the transcripts that belong to no one task go in transcripts/ here. */
   batchDir: string;
@@ -125,8 +125,8 @@ export type BatchInput = {
   /** The batch's budget: the sum of the tasks' minutes, and of their money caps where they have one. */
   budget: { minutes: number; usd?: number };
   isolation?: Isolation;
-  /** Present on a merge batch (docs/merge-batch.md): every task is an issue of one repository, delivered by pull request to the world. */
-  world?: MergeWorld;
+  /** Every task is an issue of one repository, delivered by pull request to the world. */
+  world: MergeWorld;
   signal: AbortSignal;
   onProgress(task: string | null, event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -162,7 +162,7 @@ export type BatchTaskResult = AttemptResult & {
   personOnly?: boolean;
   /** The stop was Mihenk's own harness's, not the tool's (a gap in Lonca's stand-in gh): the task is `infra`. */
   infra?: string;
-  /** In a merge batch: how this task's pull requests are known, when the arm names them its own way (Lonca's story key). */
+  /** How this task's pull requests are known, when the arm names them its own way (Lonca's story key). */
   prMatch?: PrMatch;
 };
 
@@ -173,10 +173,6 @@ export type BatchResult = {
   tasks: Record<string, BatchTaskResult>;
   /** Usage that belongs to no one task (a shared session, the leads): counted in the batch's cost, never in a task's. */
   sharedUsage: ModelUsage[];
-  /** The largest number of tasks in progress at once, when the tool shows it; null: not measurable. */
-  peakParallelism: number | null;
-  /** How the peak was read, or why it cannot be. */
-  parallelismNote: string;
   endedBy: BatchEnd;
   /** When the tool stopped or the batch was ended, in ms after t0 (the hand-over). */
   endedMs: number;

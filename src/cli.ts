@@ -5,9 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { armProblem, batchArmProblem, makeAdapters, makeBatchAdapters } from './adapters/registry.js';
-import { batchFigures, compareBatchRuns } from './figures/batch.js';
-import { renderBatch, renderBatchComparison, renderBatchHtml } from './report/batch.js';
-import { BatchRefused, loadBatchRecords, planBatch, runBatchBenchmark } from './runner/batch.js';
 import { historyFigures } from './figures/history.js';
 import { mergeBatchFigures } from './figures/merge-batch.js';
 import { loadMergeBatchRecords, MergeBatchRefused, planMergeBatch, runMergeBatchBenchmark } from './merge/run.js';
@@ -70,11 +67,6 @@ const USAGE = `mihenk: a benchmark for AI coding tools
              --retry-infra re-runs infra attempts (at most 3 retries each, in all); --force-resume
              goes on although Mihenk, a prompt, the prices, a tool version, the setting or the task set changed;
              a run of an earlier protocol is never resumed
-  mihenk batch --arm <a>[,<b>] --models <name> (--batch <name> | --task <id>...) [--tasks <root>]
-             [--repeats k] [--runs <dir>] [--offline]
-             hands N tasks over once, at t0, and measures what comes back (docs/batch.md)
-             arms: lonca, claude-code (one session: the headline baseline), claude-code/fanout
-             (N stock sessions Mihenk starts at once: a reference, never a headline); no traps
   mihenk merge-batch --arm <a>[,<b>] --models <name> --merge-batch <name> [--tasks <root>]
              [--repeats k] [--runs <dir>] [--offline]
              hands N issues of ONE repository over at t0 against a remote that merges every clean
@@ -182,7 +174,6 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       tier: { type: 'string' },
       arm: { type: 'string' },
       models: { type: 'string' },
-      batch: { type: 'string' },
       'merge-batch': { type: 'string' },
       task: { type: 'string', multiple: true },
       set: { type: 'string', multiple: true },
@@ -248,8 +239,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       throw new UsageError('--shared-budget-usd must be a positive USD amount');
     }
   }
-  if (v.offline && !['run', 'validate', 'batch', 'merge-batch'].includes(cmd)) throw new UsageError('--offline goes with run, batch, merge-batch or validate');
-  if (v.batch !== undefined && cmd !== 'batch') throw new UsageError('--batch goes with batch');
+  if (v.offline && !['run', 'validate', 'merge-batch'].includes(cmd)) throw new UsageError('--offline goes with run, merge-batch or validate');
   if (v['merge-batch'] !== undefined && cmd !== 'merge-batch' && cmd !== 'validate') throw new UsageError('--merge-batch goes with merge-batch or validate');
   for (const k of ['quick', 'jobs', 'min-free', 'timings'] as const) if (v[k] !== undefined && cmd !== 'validate') throw new UsageError(`--${k} goes with validate`);
   setSourceOptions({ offline: !!v.offline, log: (line) => process.stderr.write(paint('quiet', `${line}\n`)) });
@@ -368,7 +358,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       if (v['match-budget'] !== undefined) {
         const m = parseMatchBudget(v['match-budget']);
         const src = await loadRun(runsDir, m.run);
-        if (src.meta.batch || src.meta.mergeBatch) throw new UsageError(`--match-budget: ${src.meta.id} is a ${src.meta.batch ? 'batch' : 'merge batch'} run; its per-task results never set a per-task cap`);
+        if (src.meta.mergeBatch) throw new UsageError(`--match-budget: ${src.meta.id} is a merge batch run; its per-task results never set a per-task cap`);
         matchBudget = { meta: src.meta, records: src.records, arm: m.arm };
       }
       const r = await runBenchmark({
@@ -396,55 +386,12 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const integ = runFigures(r.meta, r.records).arms.map((a) => a.integrity?.verdict);
       return integ.some((x) => x === 'FAIL') ? 1 : 0;
     }
-    case 'batch': {
-      for (const k of ['tier', 'set', 'concurrency', 'margin', 'resume', 'match-budget'] as const) if (v[k] !== undefined) throw new UsageError(`--${k} does not go with batch (docs/batch.md)`);
-      const arms = need(v.arm, '--arm').split(',').map((s) => s.trim()).filter(Boolean);
-      for (const arm of arms) {
-        const problem = batchArmProblem(arm);
-        if (problem) throw new UsageError(problem);
-      }
-      const modelsName = need(v.models, '--models <name>');
-      const full = await loadTaskRepo(v.tasks);
-      let plan;
-      try {
-        plan = planBatch(full, { ...(v.batch ? { batch: v.batch } : {}), ...(v.task?.length ? { taskIds: v.task } : {}) });
-      } catch (e) {
-        if (e instanceof BatchRefused) throw new UsageError(e.message);
-        throw e;
-      }
-      await prefetch({ ...full, taskIds: plan.tasks }, !!v.offline, paint);
-      const ac = new AbortController();
-      let stops = 0;
-      process.on('SIGINT', () => {
-        if (++stops > 1) process.exit(130);
-        process.stderr.write('\nstopping: the running batch is aborted and kept\n');
-        ac.abort();
-      });
-      const prices = await loadPrices();
-      const view = paint.level !== 'none' && process.stdout.isTTY ? new LiveView(paint, process.stdout, named) : new PlainView(paint, process.stdout);
-      const r = await runBatchBenchmark({
-        repo: full,
-        plan,
-        arms,
-        adapters: makeBatchAdapters(arms, prices),
-        setting: await loadModelSetting(modelsName),
-        settingName: modelsName,
-        prices,
-        runsDir,
-        view,
-        signal: ac.signal,
-        ...(repeats !== undefined ? { repeats } : {}),
-      });
-      out(renderBatch(paint, batchFigures(r.meta, r.batches), cols));
-      out(paint('quiet', `stored in ${r.dir}\n`));
-      return r.meta.status === 'finished' ? 0 : 130;
-    }
     case 'merge-batch': {
       for (const k of ['tier', 'set', 'concurrency', 'margin', 'resume', 'match-budget', 'task'] as const) if (v[k] !== undefined) throw new UsageError(`--${k} does not go with merge-batch (docs/merge-batch.md)`);
       const arms = need(v.arm, '--arm').split(',').map((s) => s.trim()).filter(Boolean);
       for (const arm of arms) {
         const problem = batchArmProblem(arm);
-        if (problem) throw new UsageError(problem.replace('does not run a batch', 'does not run a merge batch'));
+        if (problem) throw new UsageError(problem);
       }
       const modelsName = need(v.models, '--models <name>');
       const full = await loadTaskRepo(v.tasks);
@@ -492,16 +439,9 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderMergeBatch(paint, fig, cols));
         return 0;
       }
-      if (meta.batch) {
-        // a batch run has its own figures; its per-task results never enter a per-task score
-        const fig = batchFigures(meta, await loadBatchRecords(dir));
-        if (v.html) return writeHtml(renderBatchHtml(fig), v.out);
-        out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderBatch(paint, fig, cols));
-        return 0;
-      }
       if (v.history && !v.html && !v.json) throw new UsageError('--history goes with --html or --json');
       const graderTails = v.html || v.json ? await loadGraderTails(dir, meta, records) : undefined;
-      const history = v.history ? historyFigures(current, (await loadRuns(path.resolve(v.history))).filter((r) => !r.meta.batch && !r.meta.mergeBatch)) : undefined;
+      const history = v.history ? historyFigures(current, (await loadRuns(path.resolve(v.history))).filter((r) => !r.meta.mergeBatch)) : undefined;
       const fig = runFigures(meta, records, {}, { torn, ...(graderTails ? { graderTails } : {}), ...(history ? { history } : {}) });
       if (v.html) return writeHtml(renderRunHtml(fig), v.out);
       out(v.json ? JSON.stringify(fig, null, 2) + '\n' : renderRun(paint, fig, cols));
@@ -511,14 +451,8 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       const a = await loadRun(runsDir, need(pos[0], '<runA>'));
       const b = await loadRun(runsDir, need(pos[1], '<runB>'));
       if (a.meta.mergeBatch || b.meta.mergeBatch) {
-        // a merge batch's figures are its own: never read as a per-task or a batch run
+        // a merge batch's figures are its own: never read as a per-task run
         throw new UsageError(`compare does not read merge batch runs (${[a.meta, b.meta].filter((m) => m.mergeBatch).map((m) => m.id).join(', ')}): report each one (docs/merge-batch.md)`);
-      }
-      if (a.meta.batch || b.meta.batch) {
-        const c = compareBatchRuns({ meta: a.meta, records: await loadBatchRecords(a.dir) }, { meta: b.meta, records: await loadBatchRecords(b.dir) });
-        if (v.html) throw new UsageError('compare --html does not show batch runs: use --json or the terminal');
-        out(v.json ? JSON.stringify(c, null, 2) + '\n' : renderBatchComparison(paint, c, cols));
-        return 0;
       }
       const pickArm = (meta: typeof a.meta, flag: string | undefined, other: typeof a.meta) => {
         if (flag) return flag;

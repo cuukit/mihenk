@@ -1,5 +1,4 @@
-import type { BatchFigure } from '../figures/batch.js';
-import { MERGE_FIGURE_WORDS, MERGE_FIGURES, type MergeArmFigures, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
+import { MERGE_FIGURE_WORDS, MERGE_FIGURES, type MergeArmFigures, type MergeFigure, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
 import type { MergeValidation } from '../merge/validate.js';
 import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
@@ -34,8 +33,8 @@ export function mergeValue(k: MergeFigureKey, x: number | null, n: number): stri
   }
 }
 
-/** Raw values per repeat below three repeats; the mean and its interval from three on, as for a batch. */
-export function mergeFigureText(k: MergeFigureKey, f: BatchFigure, n: number): string {
+/** Raw values per repeat below three repeats; the mean and its interval from three on. */
+export function mergeFigureText(k: MergeFigureKey, f: MergeFigure, n: number): string {
   const raw = f.values.map((v) => mergeValue(k, v, n));
   if (!f.interval || f.mean === null) return f.values.length > 1 ? `${raw.join(' · ')}  (per repeat)` : (raw[0] ?? '—');
   return `${mergeValue(k, f.mean, n)} [${mergeValue(k, f.interval.lo, n)}, ${mergeValue(k, f.interval.hi, n)}]  (mean of ${f.values.length} repeats, 95% interval; per repeat ${raw.join(' · ')})`;

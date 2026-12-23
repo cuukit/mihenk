@@ -3,17 +3,17 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import YAML from 'yaml';
-import { batchBranch } from '../src/adapters/batch-branches.js';
 import { ClaudeCodeBatchAdapter, mergeBatchPrompt, readMergeBatchTemplate } from '../src/adapters/claude-code/batch.js';
 import { FanoutBatchAdapter } from '../src/adapters/fanout.js';
-import type { LoncaHarness } from '../src/adapters/lonca/adapter.js';
+import { writeCall, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import { LoncaBatchAdapter } from '../src/adapters/lonca/batch.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
 import type { BatchInput, MergeWorld } from '../src/adapters/types.js';
+import { batchBranch } from '../src/merge/run.js';
 import { assignPrs, createWorld, readWorld, WORLD_SENTENCE, worldIssue, type World } from '../src/merge/world.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
-import { repliesFor } from '../src/runner/protocol.js';
+import { REPLY_LIMIT, repliesFor, STANDING_REPLY } from '../src/runner/protocol.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
@@ -140,6 +140,32 @@ describe("the one-session Claude Code arm in a merge batch", () => {
     expect(r.t0).toEqual(expect.any(Number));
   });
 
+  it('is not resumed after it stops with an issue undelivered, and another issue\'s branch is never taken as its work (abuse case)', async () => {
+    // Act: the session delivers the first issue, says it left the second, and stops
+    const r = await (await claude('merge-batch-partial')).runBatch((await mergeInput()).input);
+    // Assert
+    expect(await lines(process.env.FAKE_CLAUDE_LOG!)).toHaveLength(1);
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'done', claimedDone: true });
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'gave-up', branch: null, claimedDone: false });
+    expect(r.endedBy).toBe('tool-stopped');
+  });
+
+  it('gets the standing reply only while the clone has not changed and it asks, up to the limit', async () => {
+    const r = await (await claude('question')).runBatch((await mergeInput()).input);
+    const c = (await lines(process.env.FAKE_CLAUDE_LOG!)) as { prompt: string; args: string[] }[];
+    expect(c).toHaveLength(1 + REPLY_LIMIT);
+    expect(c.slice(1).every((x) => x.prompt === STANDING_REPLY && x.args.includes('--resume'))).toBe(true);
+    expect(r.sharedReplies).toHaveLength(REPLY_LIMIT);
+    expect([r.tasks[MAX]!.claim, r.tasks[MSG]!.claim]).toEqual(['asked', 'asked']);
+  });
+
+  it("the batch's time budget ends the session, and nothing is claimed done (abuse case)", async () => {
+    const r = await (await claude('merge-batch-commit-hang')).runBatch((await mergeInput({ budget: { minutes: 0.05 } })).input);
+    expect(r.endedBy).toBe('time-budget');
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'done', claimedDone: false, settledMs: null });
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'timeout', branch: null });
+  });
+
   it('refuses a merge batch spread over several clones before any call (abuse case)', async () => {
     const { input } = await mergeInput({ fanout: true });
     expect(await (await claude('merge-batch-pr')).preflight!(input)).toMatch(/one clone for every issue/);
@@ -147,6 +173,20 @@ describe("the one-session Claude Code arm in a merge batch", () => {
 });
 
 describe('the fanout reference in a merge batch', () => {
+  it('starts every per-task session at t0', async () => {
+    // Arrange: each session works 300 ms; started one after another they would take 600 ms
+    const starts: number[] = [];
+    const single = new FakeAdapter('claude-code', () => {
+      starts.push(Date.now());
+      return { claim: 'gave-up', delayMs: 300 };
+    });
+    // Act
+    await new FanoutBatchAdapter(single, async () => 'p').runBatch((await mergeInput({ fanout: true })).input);
+    // Assert
+    expect(starts).toHaveLength(2);
+    expect(Math.max(...starts) - Math.min(...starts)).toBeLessThan(250);
+  });
+
   it('gives each per-task session the one-session arm\'s words for its one issue, and the world\'s gh', async () => {
     // Arrange
     const single = new FakeAdapter('claude-code', () => ({ claim: 'gave-up' }));
@@ -165,10 +205,6 @@ describe('the fanout reference in a merge batch', () => {
     }
   });
 
-  it('refuses a merge batch it has no words for (abuse case)', async () => {
-    const { input } = await mergeInput({ fanout: true });
-    await expect(new FanoutBatchAdapter(new FakeAdapter('claude-code', () => ({ claim: 'gave-up' }))).runBatch(input)).rejects.toThrow(/no merge prompt/);
-  });
 });
 
 const ok = (data: unknown): ToolAnswer => ({ isError: false, data, text: JSON.stringify(data) });
@@ -231,12 +267,16 @@ describe("Lonca's arm in a merge batch", () => {
     // Act
     const r = await adapter.runBatch(input);
     // Assert: one repository in one workspace, both stories handed to it
-    const config = YAML.parse(await readFile(path.join(input.batchDir, 'transcripts', 'lonca', 'config.yaml'), 'utf8')) as { workspaces: { repos: { id: string }[] }[] };
+    const config = YAML.parse(await readFile(path.join(input.batchDir, 'transcripts', 'lonca', 'config.yaml'), 'utf8')) as { workspaces: { repos: { id: string }[] }[]; orchestration: Record<string, unknown> };
     expect(config.workspaces).toHaveLength(1);
     expect(config.workspaces[0]!.repos).toHaveLength(1);
     const handOffs = log.filter((x) => x.name === 'hand_off');
     expect(handOffs.map((x) => x.args.issueKey)).toEqual(['MH-1', 'MH-2']);
     expect(new Set(handOffs.map((x) => x.args.repoId)).size).toBe(1);
+    // every hand-off comes before the tool is first looked at, and Lonca's own default decides what runs at once
+    expect(log.map((x) => x.name).lastIndexOf('hand_off')).toBeLessThan(log.map((x) => x.name).indexOf('task_status'));
+    expect(config.orchestration.concurrency).toBeUndefined();
+    expect(r.details.concurrency).toMatchObject({ written: null, concurrency: 2, loadControl: false });
     // the story's text is the issue with the world's sentence at its top
     for (const key of ['MH-1', 'MH-2']) expect(await readFile(path.join(input.batchDir, 'transcripts', 'lonca', 'story', key, `${key}.md`), 'utf8')).toContain(WORLD_SENTENCE);
     expect(r.tasks[MAX]).toMatchObject({ claim: 'done', claimedDone: true, branch: 'lonca/mh-1-cap', prMatch: { key: 'MH-1' } });
@@ -351,6 +391,31 @@ describe("Lonca's arm in a merge batch", () => {
     expect(log.some((x) => x.name === 'answer_card')).toBe(false);
   });
 
+  it('hands a story the write limit refused over again after the wait, in order, and records the wait', async () => {
+    // Arrange: the second hand_off is refused once
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const { input } = await mergeInput({ budget: { minutes: 0.05 } });
+    const base = lonca(log);
+    const inner = await base.connectOperator!('', '');
+    let handOffs = 0;
+    const op: Operator = {
+      ...inner,
+      async call(name, args = {}) {
+        if (name === 'hand_off' && ++handOffs === 2) {
+          log.push({ name, args });
+          return { isError: true, data: null, text: 'At most 10 writes a minute: wait a minute and call again.' };
+        }
+        return inner.call(name, args);
+      },
+    };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, writeLimitWaitMs: 1, harness: { ...base, connectOperator: async () => op } });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(log.filter((x) => x.name === 'hand_off').map((x) => x.args.issueKey)).toEqual(['MH-1', 'MH-2', 'MH-2']);
+    expect(r.details.writeLimitWaits).toEqual({ count: 1, ms: 1 });
+  });
+
   it('does not settle a task whose pull request is merely open while Lonca still works on it, with no card (abuse case)', async () => {
     // Arrange: MH-1 conflicts and Lonca is at work in watch (a rebase), no question pending
     const input = await conflictingWorld({ budget: { minutes: 0.05 } });
@@ -362,5 +427,54 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MAX]!.claim).not.toBe('asked');
     expect(r.tasks[MAX]!.claim).not.toBe('gave-up');
     expect(r.endedBy).toBe('time-budget');
+  });
+});
+
+describe("a write Lonca's rate limit refuses", () => {
+  const limited: ToolAnswer = { isError: true, data: null, text: 'At most 10 writes a minute: wait a minute and call again.' };
+  const opOf = (answers: ToolAnswer[], log: string[] = []): Operator => ({
+    async call(name) {
+      log.push(name);
+      return answers.shift() ?? ok({});
+    },
+    stderr: () => '',
+    close: async () => undefined,
+  });
+
+  it('waits and is sent again, and the wait is counted', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    // Act
+    const answer = await writeCall(opOf([limited, ok({ task: 'MH-11' })], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer.isError).toBe(false);
+    expect(log).toEqual(['hand_off', 'hand_off']);
+    expect(waits).toEqual({ count: 1, ms: 1 });
+  });
+
+  it('is not sent again for any other refusal', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    const other: ToolAnswer = { isError: true, data: null, text: 'This issue has an earlier task' };
+    // Act
+    const answer = await writeCall(opOf([other], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer).toBe(other);
+    expect(log).toEqual(['hand_off']);
+    expect(waits.count).toBe(0);
+  });
+
+  it('gives up after three waits instead of waiting for ever', async () => {
+    // Arrange
+    const log: string[] = [];
+    const waits = { count: 0, ms: 0 };
+    // Act
+    const answer = await writeCall(opOf([limited, limited, limited, limited, limited], log), 'hand_off', {}, waits, 1);
+    // Assert
+    expect(answer.isError).toBe(true);
+    expect(log).toHaveLength(4);
+    expect(waits.count).toBe(3);
   });
 });

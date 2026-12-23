@@ -10,7 +10,6 @@ import { decideMergeOutcome, loadMergeBatchRecords, MERGE_RULES, mergeBatchDir, 
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
-import { planBatch } from '../src/runner/batch.js';
 import { selectTasks } from '../src/runner/plan.js';
 import { loadRun } from '../src/runner/store.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
@@ -67,16 +66,14 @@ describe('what a merge batch is', () => {
     expect(() => planMergeBatch(repo, undefined)).toThrow(MergeBatchRefused);
   });
 
-  it('run and plain batch refuse merge tasks (abuse case)', () => {
+  it('run refuses merge tasks (abuse case)', () => {
     expect(() => selectTasks(repo, ['merge'], null)).toThrow(/merge/);
-    expect(() => planBatch(repo, { taskIds: [MAX, MSG] })).toThrow(/merge/);
   });
 
-  it('the CLI refuses a merge task in run and batch, and flags that do not go with merge-batch (abuse case)', async () => {
+  it('the CLI refuses a merge task in run, and flags that do not go with merge-batch (abuse case)', async () => {
     process.env.MIHENK_TASKS = EXAMPLES;
     try {
       await expect(main(['run', '--tier', 'pilot', '--arm', 'claude-code', '--models', 'low', '--set', 'merge'])).rejects.toThrow(UsageError);
-      await expect(main(['batch', '--arm', 'lonca', '--models', 'low', '--task', MAX, '--task', MSG])).rejects.toThrow(/merge-batch/);
       await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'tiny-merge', '--tier', 'full'])).rejects.toThrow(/--tier does not go with merge-batch/);
       await expect(main(['merge-batch', '--arm', 'claude-code/prompted', '--models', 'low', '--merge-batch', 'tiny-merge'])).rejects.toThrow(UsageError);
       await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'nope'])).rejects.toThrow(/nope/);

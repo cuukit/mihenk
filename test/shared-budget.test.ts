@@ -16,7 +16,6 @@ it.each(['0', '-1', 'NaN', 'Infinity', '0x10', '1e400', ''])('refuses invalid US
 it.each([
   ['run', '--match-budget', 'previous'],
   ['run', '--resume', 'previous'],
-  ['batch'],
   ['merge-batch'],
   ['validate'],
 ])('rejects incompatible options %s %s', async (...args) => {

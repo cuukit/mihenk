@@ -162,8 +162,8 @@ export type RunMeta = {
   endedAt: string | null;
   status: 'running' | 'finished' | 'interrupted';
   resumedAt?: string[];
-  /** A batch run (docs/batch.md): its per-task results live under batches/, never under attempts/, and never count toward a per-task score. */
-  batch?: BatchMeta;
+  /** Set on a run of the retired independent batch (docs/design.md, "Retired measurements"): refused by name, never read. */
+  batch?: unknown;
   /** A merge batch run (docs/merge-batch.md): its records live under merge-batches/, never under attempts/, and never count toward a per-task score. */
   mergeBatch?: MergeBatchMeta;
 };
@@ -172,15 +172,6 @@ export type RunMeta = {
 export type MergeBatchMeta = {
   /** The merge rules' version (MERGE_RULES, docs/merge-batch.md); runs of different rules are never compared. */
   mergeRules: number;
-  name: string;
-  tasks: string[];
-  budget: { minutes: number; usd?: number };
-};
-
-/** What a batch run handed over: the rules it ran under, the ordered task list and the budget. */
-export type BatchMeta = {
-  /** The batch rules' version (docs/batch.md); runs of different rules are never compared. */
-  batchRules: number;
   name: string;
   tasks: string[];
   budget: { minutes: number; usd?: number };

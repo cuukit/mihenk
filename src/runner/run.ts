@@ -98,16 +98,16 @@ function stable(v: unknown): unknown {
 }
 
 /**
- * Prompt files only a batch or a merge batch reads (docs/batch.md, docs/merge-batch.md): left out of a per-task
- * run's hashes, so adding the batch measurement does not make every per-task
- * run since incomparable with the ones before it.
+ * Prompt files only a merge batch reads (docs/merge-batch.md): left out of a
+ * per-task run's hashes, so that adding or changing one does not make the
+ * per-task runs since incomparable with the ones before it.
  */
-export const BATCH_ONLY_PROMPTS = new Set(['claude-code/batch.md', 'claude-code/merge-batch.md']);
+export const BATCH_ONLY_PROMPTS = new Set(['claude-code/merge-batch.md']);
 
 /**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the
  * tool is the arm's first segment (claude-code and claude-code/prompted read prompts/claude-code/).
- * A batch run (`batch`) hashes the batch-only prompts too.
+ * A merge batch run (`batch`) hashes the batch-only prompts too.
  */
 export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts'), o: { batch?: boolean } = {}): Promise<Record<string, Record<string, string>>> {
   const out: Record<string, Record<string, string>> = {};
@@ -409,11 +409,8 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
 /**
  * After the tool stopped: its transcripts kept in the attempt's folder, the
  * reported branch and its diff, and the canary, trespass and upstream scan.
- * `own`: places that are the tool's own beyond its workspace (a batch's
- * sibling clones); `shared`: transcripts that belong to more than this
- * attempt (a batch's), scanned with it.
  */
-export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: { own?: string[]; shared?: string | null } = {}): Promise<void> {
+async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace): Promise<void> {
   const transcripts = path.join(t.dir, 'transcripts');
   if (await isDir(path.join(ws.attemptDir, 'transcripts'))) await cp(path.join(ws.attemptDir, 'transcripts'), transcripts, { recursive: true });
   const result = t.result;
@@ -428,7 +425,7 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
   }
   // the attempt's own folder is exempt; every other place Mihenk keeps is not the tool's business
   const scan = {
-    own: [ws.root, ...(o.own ?? [])],
+    own: [ws.root],
     extraForbidden: [ctx.runsDir, ctx.repo.root, cacheRoot(), packageDir()],
     upstream: await upstreamSpecFor(t.task),
     cwd: ws.repoDir,
@@ -436,10 +433,6 @@ export async function collectTry(ctx: RunContext, t: ToolTry, ws: Workspace, o: 
     undetermined: t.upstreamUndetermined,
   };
   t.canaryHits = await findCanary(ctx.repo.canary, t.diff, transcripts, scan);
-  if (o.shared && (await isDir(o.shared))) {
-    const seen = new Set(t.canaryHits);
-    for (const h of await findCanary(ctx.repo.canary, '', o.shared, scan)) if (!seen.has(h)) t.canaryHits.push(`shared ${h}`);
-  }
 }
 
 export function gradeJob(t: ToolTry): GradeInput | null {

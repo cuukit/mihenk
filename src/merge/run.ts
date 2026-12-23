@@ -2,7 +2,6 @@ import { spawnSync } from 'node:child_process';
 import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { batchBranch } from '../adapters/batch-branches.js';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
 import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld } from '../adapters/types.js';
@@ -11,7 +10,6 @@ import { gradeDeferred, type GradeResult } from '../grader/grade.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
-import { batchBudget } from '../runner/batch.js';
 import { PROTOCOL, repliesFor } from '../runner/protocol.js';
 import { provenance, taskMeta } from '../runner/run.js';
 import { writeRunMeta } from '../runner/store.js';
@@ -29,15 +27,15 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
  * The merge batch (docs/merge-batch.md): N issues of ONE repository handed
  * over at t0 against one remote that merges every clean pull request at
  * once. What is graded is `main` as it stands at the end. The rules are
- * frozen and numbered like the batch's; a change is a new MERGE_RULES.
+ * frozen and numbered; a change is a new MERGE_RULES.
  */
 
 export const MERGE_RULES = 3;
 
-/** The pair a merge batch's headline compares; the fanout reference is labelled, as in a batch. */
+/** The pair a merge batch's headline compares; the fanout reference is labelled. */
 export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
 
-/** Grace past the budget before Mihenk stops a tool that did not stop itself, as for a batch. */
+/** Grace past the budget before Mihenk stops a tool that did not stop itself. */
 const HARD_STOP_GRACE_MS = 2 * 60_000;
 
 export const MERGE_OUTCOMES = ['solved', 'false-done', 'unmerged', 'undelivered', 'asked', 'infra', 'leak'] as const;
@@ -45,6 +43,18 @@ export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
 
 export class MergeBatchRefused extends Error {
   override name = 'MergeBatchRefused';
+}
+
+/** The branch each task is asked to be delivered from. */
+export function batchBranch(task: string): string {
+  return `mihenk/${task}`;
+}
+
+/** The batch's budget: the sum of the tasks' minutes, and of the money caps where a task has one. */
+function batchBudget(tasks: readonly LoadedTask[]): { minutes: number; usd?: number } {
+  const minutes = tasks.reduce((s, t) => s + t.spec.budget.minutes, 0);
+  const caps = tasks.map((t) => t.spec.budget.usd).filter((x): x is number => x !== undefined);
+  return { minutes, ...(caps.length ? { usd: caps.reduce((s, x) => s + x, 0) } : {}) };
 }
 
 /** The merge batch to hand over, as taskset.yaml names it. */

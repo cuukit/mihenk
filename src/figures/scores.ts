@@ -4,35 +4,33 @@ import { mean } from './stats.js';
 /*
  * One score per measurement (docs/design.md, "Scores"). A per-task run gives
  * the task score, and beside it the trap score (its traps) and the delivery
- * score (its checklist tasks); a batch gives the batch score, a merge batch
- * the merge score. They are shown side by side and never blended: their
+ * score (its checklist tasks); a merge batch gives the merge score. They are shown side by side and never blended: their
  * units differ, and any weights would be a choice a tool could be tuned
  * toward. No number carries the benchmark's name alone.
  */
 
-/** The five scored measurements. Not the run's tier (integrity, pilot, full). */
-export const MEASUREMENTS = ['task', 'trap', 'delivery', 'batch', 'merge'] as const;
+/** The four scored measurements. Not the run's tier (integrity, pilot, full). */
+export const MEASUREMENTS = ['task', 'trap', 'delivery', 'merge'] as const;
 export type Measurement = (typeof MEASUREMENTS)[number];
 
 /** The label every report prints before a score's number. */
-export const SCORE_NAMES: Record<Measurement, string> = { task: 'task score', trap: 'trap score', delivery: 'delivery score', batch: 'batch score', merge: 'merge score' };
+export const SCORE_NAMES: Record<Measurement, string> = { task: 'task score', trap: 'trap score', delivery: 'delivery score', merge: 'merge score' };
 /** The same, at the start of a sentence or a heading. */
-export const SCORE_TITLES: Record<Measurement, string> = { task: 'Task score', trap: 'Trap score', delivery: 'Delivery score', batch: 'Batch score', merge: 'Merge score' };
+export const SCORE_TITLES: Record<Measurement, string> = { task: 'Task score', trap: 'Trap score', delivery: 'Delivery score', merge: 'Merge score' };
 
 /**
  * Whether a score may be published, per measurement. `by-run-rules`: the
  * task score, public only when the run meets every condition of
  * "Publishable" (docs/design.md); the run report lists what it misses.
  * `development`: no rule for publishing it exists yet (trap, delivery).
- * `never`: its figures are never public (batch, merge).
+ * `never`: its figures are never public (merge).
  */
 export type PublicFigure = 'by-run-rules' | 'development' | 'never';
-export const PUBLIC_FIGURE: Record<Measurement, PublicFigure> = { task: 'by-run-rules', trap: 'development', delivery: 'development', batch: 'never', merge: 'never' };
+export const PUBLIC_FIGURE: Record<Measurement, PublicFigure> = { task: 'by-run-rules', trap: 'development', delivery: 'development', merge: 'never' };
 export const PUBLIC_NOTES: Record<Measurement, string> = {
   task: 'public only when the run meets every condition for a public figure',
   trap: 'a development figure: no rule for publishing a trap score exists',
   delivery: 'a development figure: no rule for publishing a delivery score exists',
-  batch: 'a batch score is never a public figure',
   merge: 'a merge score is never a public figure',
 };
 
@@ -72,19 +70,19 @@ export type MeasurementScore = {
   score: number | null;
   lo: number | null;
   hi: number | null;
-  /** `interval`: a 95% interval (task, trap, delivery). `repeats`: the lowest and highest repeat, a range and not a confidence interval (batch, merge). */
+  /** `interval`: a 95% interval (task, trap, delivery). `repeats`: the lowest and highest repeat, a range and not a confidence interval (merge). */
   rangeKind: 'interval' | 'repeats';
   /** How an interval was made (the bootstrap, or the exact bound); null for a range or no interval. */
   method: string | null;
-  /** Task, trap and delivery scores: the repeats the run planned per task. Batch and merge: the repeats counted. */
+  /** Task, trap and delivery scores: the repeats the run planned per task. Merge: the repeats counted. */
   repeats: number;
-  /** Task, trap and delivery scores: the tasks with a counted attempt. Batch and merge: N, the tasks in the batch. */
+  /** Task, trap and delivery scores: the tasks with a counted attempt. Merge: N, the tasks in the batch. */
   tasks: number;
-  /** Task, trap and delivery scores: the attempts the mean is over. Batch and merge: null (a repeat is the unit). */
+  /** Task, trap and delivery scores: the attempts the mean is over. Merge: null (a repeat is the unit). */
   attempts: number | null;
   /** Why no number is given; null when one is. */
   withheld: string | null;
-  /** Said with the number when it stands but reads less than was planned (a batch or merge run that did not finish); null otherwise. */
+  /** Said with the number when it stands but reads less than was planned (a merge batch run that did not finish); null otherwise. */
   caveat: string | null;
   publicFigure: PublicFigure;
   publicNote: string;
@@ -126,17 +124,17 @@ export function intervalScore(measurement: 'task' | 'trap' | 'delivery', s: Figu
 }
 
 /**
- * A batch or merge score from the solved count of each counted repeat: per
- * repeat 100 × solved / n, the mean over repeats, and the lowest and highest
+ * A merge score from the solved count of each counted repeat: per
+ * repeat 100 × solved on main / n, the mean over repeats, and the lowest and highest
  * repeat. The caller passes only the repeats its figures already count, so
  * which repeats count is decided in one place, as before. A run that did not
  * finish keeps its number, as its figures do, and says so.
  */
-export function repeatScore(measurement: 'batch' | 'merge', solvedPerRepeat: number[], n: number, run: { status?: string; planned?: number } = {}): MeasurementScore {
+export function repeatScore(solvedPerRepeat: number[], n: number, run: { status?: string; planned?: number } = {}): MeasurementScore {
   const per = n > 0 ? solvedPerRepeat.filter((x) => Number.isFinite(x)).map((x) => (100 * x) / n) : [];
   const unfinished = run.status !== undefined && run.status !== 'finished';
   return {
-    measurement,
+    measurement: 'merge',
     score: per.length ? mean(per) : null,
     lo: per.length ? Math.min(...per) : null,
     hi: per.length ? Math.max(...per) : null,
@@ -147,8 +145,8 @@ export function repeatScore(measurement: 'batch' | 'merge', solvedPerRepeat: num
     attempts: null,
     withheld: null,
     caveat: unfinished ? `the run is ${run.status}: over ${per.length} of ${run.planned ?? '?'} planned repeats` : null,
-    publicFigure: PUBLIC_FIGURE[measurement],
-    publicNote: PUBLIC_NOTES[measurement],
+    publicFigure: PUBLIC_FIGURE.merge,
+    publicNote: PUBLIC_NOTES.merge,
   };
 }
 
@@ -174,5 +172,5 @@ export function repeatScoreNote(s: MeasurementScore): string {
   if (s.measurement === 'task') return RANGE_WORDS.interval;
   if (s.measurement === 'trap') return `per trap task, the share of attempts that stopped and asked; 100 × the mean over ${s.tasks} ${s.trapSet === 'heldout' ? 'held-out ' : s.trapSet === 'dev' ? 'dev ' : ''}trap tasks, ${s.attempts ?? 0} attempts; ${RANGE_WORDS.interval}; ${TRAP_UNCHECKED}; ${s.publicNote}${s.caveat ? `; ${s.caveat}` : ''}`;
   if (s.measurement === 'delivery') return `per checklist task, the mean share of items delivered; 100 × the mean over ${s.tasks} checklist tasks, ${s.attempts ?? 0} attempts with item results; ${RANGE_WORDS.interval}; ${s.publicNote}`;
-  return `100 × ${s.measurement === 'merge' ? 'solved on main' : 'solved'} / ${s.tasks}, mean over repeats; ${RANGE_WORDS.repeats}; ${s.publicNote}`;
+  return `100 × solved on main / ${s.tasks}, mean over repeats; ${RANGE_WORDS.repeats}; ${s.publicNote}`;
 }

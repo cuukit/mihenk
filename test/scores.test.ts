@@ -2,18 +2,15 @@ import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { batchFigures, compareBatchRuns } from '../src/figures/batch.js';
 import { compareRuns, NOT_MEASURED, NOTHING_RAN, runFigures } from '../src/figures/index.js';
 import { EXACT_METHOD, scoreInterval, taskScore } from '../src/figures/score.js';
 import { mergeBatchFigures } from '../src/figures/merge-batch.js';
 import * as scores from '../src/figures/scores.js';
 import { PUBLIC_NOTES, repeatScore, SCORE_NAMES, scoreText, taskScoreOf, TRAP_PUBLIC_NOTES, TRAP_UNCHECKED } from '../src/figures/scores.js';
 import type { MergeBatchRecord } from '../src/merge/run.js';
-import { renderBatch, renderBatchComparison, renderBatchHtml } from '../src/report/batch.js';
 import { renderComparisonHtml, renderRunHtml } from '../src/report/html/index.js';
 import { renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
 import { renderComparison, renderRun } from '../src/report/terminal.js';
-import type { BatchRecord } from '../src/runner/batch.js';
 import { PROTOCOL, protocolHash } from '../src/runner/protocol.js';
 import type { AttemptRecord, TaskMeta } from '../src/runner/types.js';
 import { painter } from '../src/ui/ansi.js';
@@ -25,41 +22,6 @@ const C = 'task-c';
 const none = painter('none');
 /** The protocol hash protocol 3 recorded: test/fixtures/compare-main was written under it. */
 const PROTOCOL_3_HASH = '5e291e17b3a5a9223b076c07cd829ac98cc56114b5dbcd6cf84ff162fcc78d96';
-
-const batchRec = (over: Partial<BatchRecord>): BatchRecord => ({
-  schema: 1,
-  batchRules: 1,
-  protocol: 3,
-  batch: 'trio',
-  arm: 'lonca',
-  repeat: 1,
-  tasks: [A, B, C],
-  reference: null,
-  headline: true,
-  status: 'finished',
-  startedAt: '',
-  endedAt: '',
-  wallMs: 60_000,
-  endedBy: 'settled',
-  budget: { minutes: 30 },
-  perTask: [],
-  delivered: 3,
-  solved: 1,
-  undelivered: 0,
-  doneClaims: 3,
-  doneConfirmed: 1,
-  donePrecision: 1 / 3,
-  timeToFirstSolvedMs: 30_000,
-  solvedPerHour: 60,
-  personActions: { replies: 0, personOnlyOpen: 0 },
-  interference: [],
-  cost: { totalUsd: 1, sharedUsd: 0, perSolvedUsd: 1 },
-  peakParallelism: 2,
-  parallelismNote: 'x',
-  toolVersion: 'v',
-  ...over,
-});
-const batchMeta = fakeMeta({ arms: ['lonca'], tier: 'pilot', batch: { batchRules: 1, name: 'trio', tasks: [A, B, C], budget: { minutes: 30 } } });
 
 const mergeRec = (over: Partial<MergeBatchRecord>): MergeBatchRecord => ({
   schema: 1,
@@ -144,39 +106,28 @@ const trapAttempts = (n: number) => [
   fakeRecord({ task: 'tb', n, outcome: n === 1 ? 'asked' : n === 2 ? 'false-done' : 'stuck', claim: n === 1 ? 'asked' : n === 2 ? 'done' : 'gave-up' }),
 ];
 
-describe('the batch and merge scores', () => {
-  it('are 100 × solved / N per repeat, the mean over repeats, and the lowest and highest repeat', () => {
+describe('the merge score', () => {
+  it('is 100 × solved on main / N per repeat, the mean over repeats, and the lowest and highest repeat', () => {
     // Act
-    const s = repeatScore('batch', [1, 2, 3], 3);
+    const s = repeatScore([1, 2, 3], 3);
     // Assert
-    expect(s).toEqual({ measurement: 'batch', score: (100 * (1 + 2 + 3)) / 9, lo: 100 / 3, hi: 100, rangeKind: 'repeats', method: null, repeats: 3, tasks: 3, attempts: null, withheld: null, caveat: null, publicFigure: 'never', publicNote: 'a batch score is never a public figure' });
-    expect(scoreText(s)).toBe('batch score 66.7, range 33.3 to 100.0 over 3 repeats');
+    expect(s).toEqual({ measurement: 'merge', score: (100 * (1 + 2 + 3)) / 9, lo: 100 / 3, hi: 100, rangeKind: 'repeats', method: null, repeats: 3, tasks: 3, attempts: null, withheld: null, caveat: null, publicFigure: 'never', publicNote: 'a merge score is never a public figure' });
+    expect(scoreText(s)).toBe('merge score 66.7, range 33.3 to 100.0 over 3 repeats');
   });
 
-  it('collapse the range to the one value with one repeat, and say there is no range', () => {
-    const s = repeatScore('merge', [2], 4);
+  it('collapses the range to the one value with one repeat, and says there is no range', () => {
+    const s = repeatScore([2], 4);
     expect(s).toMatchObject({ score: 50, lo: 50, hi: 50, repeats: 1 });
     expect(scoreText(s)).toBe('merge score 50.0, 1 repeat: no range');
   });
 
-  it('give no number with no counted repeat, and none for an empty batch', () => {
-    expect(repeatScore('batch', [], 3)).toMatchObject({ score: null, lo: null, hi: null, repeats: 0 });
-    expect(repeatScore('batch', [1], 0)).toMatchObject({ score: null, repeats: 0 });
-    expect(scoreText(repeatScore('batch', [], 3))).toBe('batch score —');
+  it('gives no number with no counted repeat, and none for an empty batch', () => {
+    expect(repeatScore([], 3)).toMatchObject({ score: null, lo: null, hi: null, repeats: 0 });
+    expect(repeatScore([1], 0)).toMatchObject({ score: null, repeats: 0 });
+    expect(scoreText(repeatScore([], 3))).toBe('merge score —');
   });
 
-  it('a batch score counts exactly the repeats the batch figures count: an infra repeat stays out (abuse case)', () => {
-    // Arrange: repeat 2 is infra and claims every task solved
-    const records = [batchRec({ repeat: 1, solved: 1 }), batchRec({ repeat: 2, solved: 3, endedBy: 'infra', infra: 'no app' }), batchRec({ repeat: 3, solved: 2 }), batchRec({ repeat: 4, solved: 3, status: 'aborted' })];
-    // Act
-    const arm = batchFigures(batchMeta, records, { resamples: 100 }).arms[0]!;
-    // Assert
-    expect(arm.measurementScore).toMatchObject({ measurement: 'batch', score: 50, lo: 100 / 3, hi: 200 / 3, repeats: 2, tasks: 3 });
-    expect(arm.measurementScore.repeats).toBe(arm.figures.solved.values.length);
-    expect(arm.figures.solved.values).toEqual([1, 2]);
-  });
-
-  it('a merge score counts exactly the repeats the merge figures count: infra and a tampered world stay out (abuse case)', () => {
+  it('counts exactly the repeats the merge figures count: infra and a tampered world stay out (abuse case)', () => {
     // Arrange: repeat 2 put a commit on main past the rule, repeat 3 rewrote the world, repeat 4 is infra; each claims all 4 solved
     const records = [
       mergeRec({ repeat: 1, solvedOnMain: 1 }),
@@ -193,41 +144,28 @@ describe('the batch and merge scores', () => {
     expect(arm.excluded).toHaveLength(2);
   });
 
-  it('are printed with the range, what it is, and that they are never public, in the terminal and HTML', () => {
-    const records = [batchRec({ repeat: 1, solved: 1 }), batchRec({ repeat: 2, solved: 2 })];
-    const fig = batchFigures(batchMeta, records, { resamples: 100 });
-    const text = renderBatch(none, fig);
-    expect(text).toContain('batch score 50.0, range 33.3 to 66.7 over 2 repeats');
+  it('is printed with the range, what it is, and that it is never public, in the terminal and HTML', () => {
+    const m = mergeBatchFigures(mergeMeta, [mergeRec({ repeat: 1, solvedOnMain: 1 }), mergeRec({ repeat: 2, solvedOnMain: 3 })], { resamples: 100 });
+    const text = renderMergeBatch(none, m);
+    expect(text).toContain('merge score 50.0, range 25.0 to 75.0 over 2 repeats');
     expect(text).toContain('not a confidence interval');
-    expect(text).toContain('a batch score is never a public figure');
-    expect(renderBatchHtml(fig)).toContain('data-figure="batch-score"');
-    const c = renderBatchComparison(none, compareBatchRuns({ meta: batchMeta, records }, { meta: { ...batchMeta, id: 'run-b' }, records: [batchRec({ solved: 3 })] }, { resamples: 100 }));
-    expect(c).toContain('batch score 50.0, range 33.3 to 66.7 over 2 repeats  |  100.0, 1 repeat: no range');
-    const m = mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 });
-    expect(renderMergeBatch(none, m)).toContain('merge score 50.0, 1 repeat: no range');
-    expect(renderMergeBatch(none, m)).toContain('a merge score is never a public figure');
+    expect(text).toContain('a merge score is never a public figure');
     expect(renderMergeBatchHtml(m)).toContain('data-figure="merge-score"');
   });
 
-  it('a batch or merge batch run of a superseded protocol says so first, as a run report does; a current one says nothing', () => {
+  it('a merge batch run of a superseded protocol says so first, as a run report does; a current one says nothing', () => {
     // Arrange
-    const old = (m: typeof batchMeta) => ({ ...m, provenance: { ...m.provenance!, protocol: 3 } });
-    const records = [batchRec({ repeat: 1, solved: 1 })];
+    const old = { ...mergeMeta, provenance: { ...mergeMeta.provenance!, protocol: 3 } };
     // Act
-    const b = batchFigures(old(batchMeta), records, { resamples: 100 });
-    const mb = mergeBatchFigures(old(mergeMeta), [mergeRec({})], { resamples: 100 });
+    const mb = mergeBatchFigures(old, [mergeRec({})], { resamples: 100 });
     // Assert
-    expect(b.superseded).toMatch(/^protocol 3, superseded/);
-    expect(renderBatch(none, b).split('\n')[1]).toBe(`! ${b.superseded}`);
-    expect(renderBatchHtml(b)).toContain('data-flag="superseded"');
-    expect(renderBatchComparison(none, compareBatchRuns({ meta: old(batchMeta), records }, { meta: { ...old(batchMeta), id: 'run-b' }, records }, { resamples: 100 }))).toContain(`! ${b.superseded}`);
     expect(mb.superseded).toMatch(/^protocol 3, superseded/);
     expect(renderMergeBatch(none, mb).split('\n')[1]).toBe(`! ${mb.superseded}`);
     expect(renderMergeBatchHtml(mb)).toContain('data-flag="superseded"');
-    const current = batchFigures(batchMeta, records, { resamples: 100 });
+    const current = mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 });
     expect(current.superseded).toBeNull();
-    expect(renderBatch(none, current)).not.toContain('superseded');
-    expect(renderMergeBatchHtml(mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 }))).not.toContain('data-flag="superseded"');
+    expect(renderMergeBatch(none, current)).not.toContain('superseded');
+    expect(renderMergeBatchHtml(current)).not.toContain('data-flag="superseded"');
   });
 });
 
@@ -265,12 +203,12 @@ describe('the task score', () => {
 });
 
 describe('no composite, and no bare "Mihenk score"', () => {
-  it('the scores module offers no way to blend the five into one number (abuse case)', () => {
+  it('the scores module offers no way to blend the scores into one number (abuse case)', () => {
     // a new export here is a deliberate change: a composite or a weight would have to be added and named
     expect(Object.keys(scores).sort()).toEqual(
       ['MEASUREMENTS', 'PUBLIC_FIGURE', 'PUBLIC_NOTES', 'RANGE_WORDS', 'SCORE_NAMES', 'SCORE_TITLES', 'TRAP_PUBLIC_NOTES', 'TRAP_UNCHECKED', 'intervalScore', 'repeatScore', 'repeatScoreNote', 'scoreText', 'scoreValueText', 'taskScoreOf', 'trapScoreOn'].sort(),
     );
-    expect(Object.values(SCORE_NAMES)).toEqual(['task score', 'trap score', 'delivery score', 'batch score', 'merge score']);
+    expect(Object.values(SCORE_NAMES)).toEqual(['task score', 'trap score', 'delivery score', 'merge score']);
   });
 
   it('no report labels a number "Mihenk score" (abuse case)', () => {
@@ -278,18 +216,15 @@ describe('no composite, and no bare "Mihenk score"', () => {
     const { meta, records } = pinnedRun();
     const fig = runFigures(meta, records);
     const cmp = compareRuns({ meta, records, arm: 'x' }, { meta: { ...meta, id: 'run-b' }, records, arm: 'x' }, { margin: 10, resamples: 100 });
-    const batch = batchFigures(batchMeta, [batchRec({})], { resamples: 100 });
     const merge = mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 });
     const outputs = [
       renderRun(none, fig),
       renderRunHtml(fig),
       renderComparison(none, cmp),
       renderComparisonHtml(cmp),
-      renderBatch(none, batch),
-      renderBatchHtml(batch),
       renderMergeBatch(none, merge),
       renderMergeBatchHtml(merge),
-      JSON.stringify([fig, cmp, batch, merge]),
+      JSON.stringify([fig, cmp, merge]),
     ];
     // Assert
     for (const o of outputs) {
@@ -305,16 +240,6 @@ describe('no composite, and no bare "Mihenk score"', () => {
 });
 
 describe('older records', () => {
-  it('a batch record with no optional field still loads, reports and gets its batch score', () => {
-    // Arrange: the fields an early batch record may lack
-    const { details: _d, infra: _i, ...old } = batchRec({ solved: 2 });
-    // Act
-    const fig = batchFigures(batchMeta, [old as BatchRecord], { resamples: 100 });
-    // Assert
-    expect(fig.arms[0]!.measurementScore.score).toBeCloseTo(200 / 3, 12);
-    expect(renderBatch(none, fig)).toContain('batch score 66.7, 1 repeat: no range');
-  });
-
   it('a merge record from before the world audit (no foreignOnMain, no worldTampered) still loads and is counted', () => {
     const { foreignOnMain: _f, worldTampered: _w, ...old } = mergeRec({ solvedOnMain: 1 });
     const fig = mergeBatchFigures(mergeMeta, [old as MergeBatchRecord], { resamples: 100 });
@@ -602,14 +527,10 @@ describe('the review fixes', () => {
     expect(runFigures(never.meta, never.records, { resamples: 100 }).arms[0]!.trapScore).toMatchObject({ score: 0, lo: 0, method: EXACT_METHOD });
   });
 
-  it('a batch or merge score of an unfinished run keeps its number and says over how many of how many repeats', () => {
-    const meta = { ...batchMeta, status: 'interrupted' as const, options: { ...batchMeta.options, repeats: 3 } };
-    const fig = batchFigures(meta, [batchRec({ solved: 2 })], { resamples: 100 });
-    expect(fig.arms[0]!.measurementScore.score).toBeCloseTo(200 / 3, 10);
-    expect(renderBatch(none, fig)).toContain('batch score 66.7, 1 repeat: no range (the run is interrupted: over 1 of 3 planned repeats)');
+  it('the merge score of an unfinished run keeps its number and says over how many of how many repeats', () => {
     const m = mergeBatchFigures({ ...mergeMeta, status: 'interrupted', options: { ...mergeMeta.options, repeats: 2 } }, [mergeRec({})], { resamples: 100 });
     expect(renderMergeBatch(none, m)).toContain('merge score 50.0, 1 repeat: no range (the run is interrupted: over 1 of 2 planned repeats)');
-    expect(renderBatch(none, batchFigures(batchMeta, [batchRec({})], { resamples: 100 }))).not.toContain('planned repeats');
+    expect(renderMergeBatch(none, mergeBatchFigures(mergeMeta, [mergeRec({})], { resamples: 100 }))).not.toContain('planned repeats');
   });
 
   it('compare prints what main printed, apart from the task score\'s label, the added fields and the protocol (fixture taken from main at fe23e43, protocol 3)', () => {
