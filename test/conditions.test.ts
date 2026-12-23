@@ -65,5 +65,5 @@ it('orders the models as their list prices do', async () => {
   expect(Object.keys(prices).sort()).toEqual([...MODEL_ORDER].sort());
 });
 it('ships no setting with a role above its ceiling', async () => {
-  for (const name of ['low', 'mid', 'high', 'mixed']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
+  for (const name of ['low', 'mid', 'high', 'mixed', 'small']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
 });

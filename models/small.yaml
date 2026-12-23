@@ -1,0 +1,15 @@
+# The same ceiling as `mixed`, and the least a tool can spend under it: every
+# role of an orchestrating tool on Claude Haiku at high effort. It asks what
+# the tool's process adds to a small model, beside a baseline on a large one.
+id: small
+description: Claude Sonnet 5.5 at high effort as the ceiling; every role of an orchestrating tool on Claude Haiku 5.5 at high effort
+default: { model: claude-sonnet-5-5, effort: high }
+roles:
+  planner: { model: claude-haiku-5-5, effort: high }
+  implementer: { model: claude-haiku-5-5, effort: high }
+  trial: { model: claude-haiku-5-5, effort: high }
+  test_scenario: { model: claude-haiku-5-5, effort: high }
+  test_runner: { model: claude-haiku-5-5, effort: high }
+  final_check: { model: claude-haiku-5-5, effort: high }
+  reviewer: { model: claude-haiku-5-5, effort: high }
+  lead: { model: claude-haiku-5-5, effort: high }
