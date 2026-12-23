@@ -37,6 +37,7 @@ describe('paired tradeoffs', () => {
       costUsd: { a: 1, b: 2, delta: 1 },
       withinBudget: { a: 25, b: 50, delta: 25 },
       replies: { a: 1, b: 0, delta: -1 },
+      looks: { a: 0, b: 0, delta: 0 },
     });
     const reverse = read('right', 'left')!;
     expect(reverse).toMatchObject({ wins: 0, ties: 1, losses: 1 });

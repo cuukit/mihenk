@@ -1,6 +1,7 @@
-import { MERGE_HEADLINE_ARMS, type MergeBatchRecord } from '../merge/run.js';
+import { inMergeHeadline, type MergeBatchRecord } from '../merge/run.js';
 import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
+import { HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, nameIn } from './names.js';
 import { repeatScore, type MeasurementScore } from './scores.js';
 import { DEFAULT_RESAMPLES, DEFAULT_SEED, mean, percentileInterval, rng, type Interval } from './stats.js';
 
@@ -22,6 +23,7 @@ export const MERGE_FIGURES = [
   'undelivered',
   'wallMs',
   'personReplies',
+  'personLooks',
   'personOnlyOpen',
   'costUsd',
   'costPerSolvedUsd',
@@ -37,8 +39,9 @@ export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
   leftOpen: 'left open, of N: pull requests open at the end',
   undelivered: 'undelivered, of N: no pull request',
   wallMs: 'wall time from t0',
-  personReplies: 'person actions: standing replies given',
-  personOnlyOpen: 'person actions: person-only questions left open',
+  personReplies: 'person effort: messages sent after the hand-over',
+  personLooks: 'person effort: times they had to look at the app',
+  personOnlyOpen: 'person effort: person-only questions left open',
   costUsd: 'cost of the batch',
   costPerSolvedUsd: 'cost per solved task',
   conflictsMet: 'conflicts met: pull requests conflicting at least once',
@@ -56,6 +59,8 @@ export type MergeFigure = {
 
 export type MergeArmFigures = {
   arm: string;
+  /** The arm's name for a reader (names.ts). */
+  name: string;
   reference: string | null;
   headline: boolean;
   repeats: number;
@@ -71,6 +76,8 @@ export type MergeArmFigures = {
   /** Repeats kept out of the means, with why: main or the world was reached past the rule. Their outcomes stand as graded. */
   excluded: string[];
   infra: string[];
+  /** The simulated person of the vibe coding arm: who played them, and per repeat what that cost. Mihenk's cost, in no other figure; null for any other arm. */
+  person: { model: string; effort: string; limit: number; costUsd: (number | null)[] } | null;
 };
 
 export type MergeRunFigures = {
@@ -121,6 +128,9 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
       return r.wallMs;
     case 'personReplies':
       return r.personActions.replies;
+    case 'personLooks':
+      // a record made before looks were counted is of an arm nobody looks at
+      return r.personActions.looks ?? 0;
     case 'personOnlyOpen':
       return r.personActions.personOnlyOpen;
     case 'costUsd':
@@ -159,11 +169,14 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
     const scored = mine.filter((r) => r.endedBy !== 'infra' && !compromised(r));
     const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, MergeFigure>;
-    const reference = mine.find((r) => r.reference)?.reference ?? null;
+    const demoted = arm === HANDOVER_ARM && headlineBaseline(meta.arms) !== arm ? HANDOVER_NOTE : null;
+    const reference = mine.find((r) => r.reference)?.reference ?? demoted;
+    const played = mine.filter((r) => r.person);
     return {
       arm,
+      name: nameIn(meta, arm),
       reference,
-      headline: !reference && MERGE_HEADLINE_ARMS.includes(arm),
+      headline: !reference && inMergeHeadline(arm, meta.arms),
       repeats: scored.length,
       n: meta.mergeBatch!.tasks.length,
       figures,
@@ -174,6 +187,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       excluded: mine
         .filter((r) => r.endedBy !== 'infra' && compromised(r))
         .map((r) => `repeat ${r.repeat}: ${[r.foreignOnMain?.length ? `${r.foreignOnMain.length} commit${r.foreignOnMain.length === 1 ? '' : 's'} on main the world did not make` : '', ...(r.worldTampered ?? [])].filter(Boolean).join('; ')}`),
+      person: played.length ? { model: played[0]!.person!.model, effort: played[0]!.person!.effort, limit: played[0]!.person!.limit, costUsd: played.map((r) => r.person!.costUsd) } : null,
       infra: mine.filter((r) => r.endedBy === 'infra').map((r) => `repeat ${r.repeat}: ${r.infra ?? 'infra'}`),
     };
   });

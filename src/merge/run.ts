@@ -22,6 +22,7 @@ import { exists, isDir, readJson, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
+import { headlineBaseline, LONCA_ARM } from '../figures/names.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
@@ -34,8 +35,8 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
 
 export const MERGE_RULES = 3;
 
-/** The pair a merge batch's headline compares; the fanout reference is labelled. */
-export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
+/** The pair a merge batch's headline compares: Lonca and the run's headline baseline. Any other arm is labelled. */
+export const inMergeHeadline = (arm: string, arms: readonly string[]): boolean => arm === LONCA_ARM || arm === headlineBaseline(arms);
 
 /** Grace past the budget before Mihenk stops a tool that did not stop itself. */
 const HARD_STOP_GRACE_MS = 2 * 60_000;
@@ -268,6 +269,8 @@ export type MergeRunContext = {
   view: RunView;
   signal: AbortSignal;
   runsDir: string;
+  /** Every arm of the run: which of them its headline compares depends on the others. */
+  arms?: string[];
   /** How often the runner applies the world's rule while an arm works; default world.ts's REEVALUATE_MS. */
   reevaluateMs?: number;
 };
@@ -551,7 +554,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       repeat: n,
       tasks: mb.tasks,
       reference: adapter.reference ?? null,
-      headline: !adapter.reference && MERGE_HEADLINE_ARMS.includes(arm),
+      headline: !adapter.reference && inMergeHeadline(arm, ctx.arms ?? [arm]),
       status: stoppedByRun ? 'aborted' : 'finished',
       startedAt: startedAt.toISOString(),
       endedAt: new Date().toISOString(),
@@ -721,7 +724,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     repeat: n,
     tasks: mb.tasks,
     reference: adapter.reference ?? null,
-    headline: !adapter.reference && MERGE_HEADLINE_ARMS.includes(arm),
+    headline: !adapter.reference && inMergeHeadline(arm, ctx.arms ?? [arm]),
     status: stoppedByRun ? 'aborted' : 'finished',
     startedAt: startedAt.toISOString(),
     endedAt: new Date().toISOString(),

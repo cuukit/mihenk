@@ -238,7 +238,7 @@ export type AttemptRecord = {
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */
   infraRetries: number;
   /** The earlier infra tries' cost, so money spent on them is reported, never lost. */
-  infraTries?: { reason: string; costUsd: number | null }[];
+  infraTries?: { reason: string; costUsd: number | null; /** the simulated person's, where the try had one */ personCostUsd?: number | null }[];
   startedAt: string;
   endedAt: string;
   /** Runner monotonic timer around adapter.run alone. Absent on earlier runs. */

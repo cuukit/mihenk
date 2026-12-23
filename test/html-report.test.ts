@@ -166,7 +166,7 @@ describe('the HTML report', () => {
     expect(full).not.toContain('data-flag="stray-model"');
     const html = renderRunHtml(figures({}, { stray: true }));
     expect(html).toContain('data-flag="stray-model"');
-    expect(html).toMatch(/claude-sonnet-5-5<\/span> in lonca/);
+    expect(html).toMatch(/claude-sonnet-5-5<\/span> in Lonca 12\.5\.7 \+ Claude/);
   });
 
   it('gives held-out tasks aggregates only (abuse case: the design forbids reading them)', () => {
@@ -264,7 +264,7 @@ describe('traps and the questions asked', () => {
     expect(page).not.toContain('<script>alert("question")');
     expect(page).not.toContain(HELD_OUT_QUESTION);
     expect(text).toContain('questions asked');
-    expect(text).toMatch(/\? trap-1 \(trap\) {2}lonca #2: Per line or per cart\?/);
+    expect(text).toMatch(/\? trap-1 \(trap\) {2}Lonca 12\.5\.7 \+ Claude #2: Per line or per cart\?/);
     expect(text).toMatch(/question\(s\) on held-out tasks, not shown/);
     expect(text).not.toContain(HELD_OUT_QUESTION);
   });
@@ -283,7 +283,7 @@ describe('labels the review asked for', () => {
     expect(page).toContain('incomplete: 54 of 55 attempts counted');
     expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
     expect(page).toContain('data-figure="verdict-reasons"');
-    expect(page).toMatch(/descriptive only: incomplete: lonca has 54 of 55/);
+    expect(page).toMatch(/descriptive only: incomplete: Lonca 12\.5\.7 \+ Claude has 54 of 55/);
     expect(renderRun(plain, f)).toContain('! incomplete: 54 of 55 attempts counted');
   });
 
@@ -300,7 +300,7 @@ describe('labels the review asked for', () => {
     expect(f.leak).toBe(true);
     expect(page).toContain('data-flag="leak"');
     expect(page.indexOf('data-flag="leak"')).toBeLessThan(page.indexOf('data-figure="score"'));
-    expect(renderRun(plain, f).split('\n')[2]).toMatch(/^✗ LEAK: the canary was found in lonca dev-5#5/);
+    expect(renderRun(plain, f).split('\n')[2]).toMatch(/^✗ LEAK: the canary was found in Lonca 12\.5\.7 \+ Claude dev-5#5/);
     expect(full).not.toContain('data-flag="leak"');
   });
 
@@ -309,7 +309,7 @@ describe('labels the review asked for', () => {
     expect(full).toContain('Infra tries');
     expect(full).toContain('data-figure="usage-sources"');
     expect(full).toContain('data-flag="usage-sources"');
-    expect(full).toMatch(/lonca: transcripts; claude-code\/prompted: modelUsage/);
+    expect(full).toMatch(/Lonca 12\.5\.7 \+ Claude: transcripts; claude-code\/prompted: modelUsage/);
   });
 
   it('shows the profile the adapter reported, or that it reported none', () => {
@@ -451,7 +451,7 @@ describe('the repeatable and verifiable figures in the reports', () => {
     const f = figures({}, { noHeldOut: true });
     expect(f.ceiling).toMatchObject({ baseline: 'claude-code', tasks: 18 });
     const line = ceilingLine(f.ceiling!);
-    expect(line).toMatch(/^claude-code solved all repeats on \d+ of 18 scoring tasks: on those a harness can only match or lose; \d+ leave room$/);
+    expect(line).toMatch(/^Claude, one hand-over solved all repeats on \d+ of 18 scoring tasks: on those a harness can only match or lose; \d+ leave room$/);
     expect(renderRun(plain, f)).toContain(`ceiling  ${line}`);
     expect(renderRunHtml(f)).toContain('data-figure="ceiling"');
     const { meta, records } = fixture({ arms: ['lonca', 'claude-code/prompted'] }, { noHeldOut: true });
@@ -564,11 +564,12 @@ describe('retired measurements', () => {
     for (const [where, text] of Object.entries(outputs())) for (const re of RETIRED) expect(re.exec(text)?.[0], `${where}: ${re}`).toBeUndefined();
   });
 
-  it('the human-effort line is printed only when there was a reply', () => {
+  it('person effort stands beside every score, an arm that asked for none included', () => {
     const [none, some] = [outputs(), outputs(true)];
-    expect(none.terminal).not.toMatch(/human effort/i);
-    expect(none.page).not.toContain('data-figure="human-effort"');
-    expect(some.terminal).toMatch(/human effort {2}0\.\d\d standing replies per scoring attempt/);
-    expect(some.page).toContain('data-figure="human-effort"');
+    expect(none.terminal.match(/person effort {2}0\.00 messages and 0\.00 looks at the app per scoring attempt after the hand-over/g)).toHaveLength(3);
+    expect(some.terminal).toMatch(/person effort {2}0\.02 messages and 0\.00 looks at the app/);
+    expect(none.page.match(/data-figure="human-effort"/g)).toHaveLength(3);
+    expect(none.compare).toMatch(/person effort {2}A 0\.00 messages[^\n]*\n +B 0\.00 messages/);
+    expect(none.comparePage).toContain('Person effort: A 0.00 messages');
   });
 });

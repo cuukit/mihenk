@@ -20,6 +20,8 @@ export type Tradeoffs = {
   durationMs: Delta | null;
   costUsd: Delta | null;
   replies: Delta | null;
+  /** Times the person looked at the app; null where nobody's effort was measured. */
+  looks: Delta | null;
 };
 
 type Pair = [AttemptRecord[], AttemptRecord[]];
@@ -97,5 +99,6 @@ export function tradeoffs(meta: RunMeta, records: AttemptRecord[], a: string, b:
     costUsd,
     withinBudget: costUsd && sharedCaps ? rate((r) => solved(r) && r.costUsd! <= r.budgetUsd!) : null,
     replies: measured ? perAttempt((r) => r.replies?.length ?? 0) : null,
+    looks: measured ? perAttempt((r) => r.person?.looks ?? 0) : null,
   };
 }

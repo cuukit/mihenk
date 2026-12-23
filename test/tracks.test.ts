@@ -132,7 +132,7 @@ describe('dev and held-out figures, apart', () => {
     const personal = recs.map((r, i) => (i === 0 ? { ...r, details: { profile: { kind: 'personal' } } } : r));
     expect(runFigures({ ...m, tier: 'pilot' }, personal, { resamples: 50 }).public.reasons).toEqual([
       'the pilot tier: a public figure comes from the full tier',
-      "lonca ran on the person's own Claude profile, not a dedicated one",
+      "Lonca + Claude ran on the person's own Claude profile, not a dedicated one",
     ]);
   });
 
@@ -143,7 +143,7 @@ describe('dev and held-out figures, apart', () => {
     const out = renderRun(painter('none'), fig);
     expect(out).not.toMatch(/task score \d/);
     expect(out).toContain('task score withheld: the run is interrupted');
-    expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code: false-done/);
+    expect(out).toMatch(/per-task results[\s\S]*r1 {2}Lonca \+ Claude: solved · Claude, one hand-over: false-done/);
     expect(renderRunHtml(fig)).toContain('data-flag="withheld"');
   });
 
@@ -174,7 +174,7 @@ describe('sources and licences', () => {
     expect(doc).toContain('https://github.com/acme/secret');
     expect(doc).not.toMatch(/held-x|secret\/pull/);
     expect(doc).toContain('data-figure="task-source"');
-    expect(doc).toMatch(/Task score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
+    expect(doc).toMatch(/Task score of Lonca \+ Claude on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
     expect(doc).toContain('data-figure="other-set"');
   });
 

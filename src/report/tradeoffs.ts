@@ -11,15 +11,16 @@ export function comparisonRows(l: LiftFigure) {
     return [name, number(d.a) + unit, number(d.b) + unit,
       (d.delta > 0 ? '+' : '') + number(d.delta) + (unit === '%' ? ' pp' : unit)];
   };
-  // with no standing reply on either side these two only repeat the solve rate
-  const replied = !!t.replies && t.replies.a + t.replies.b > 0;
+  // with no message on either side these two only repeat the solve rate
+  const some = (d: Delta | null) => !!d && d.a + d.b > 0;
   return [
-    ...(replied ? [row('Solved without standing replies', t.autonomous)] : []),
+    ...(some(t.replies) ? [row('Solved with no message from the person', t.autonomous)] : []),
     row('Solved within USD cap', t.withinBudget),
     row('Solved every repeat', t.reliable),
     row('False done', t.falseDone),
     row('Broke existing', t.brokeExisting),
-    ...(replied ? [row('Standing replies per attempt', t.replies, 2, '')] : []),
+    ...(some(t.replies) ? [row('Messages from the person per attempt', t.replies, 2, '')] : []),
+    ...(some(t.looks) ? [row('Times the person looked at the app per attempt', t.looks, 2, '')] : []),
     row('USD per attempt', t.costUsd, 4, ''),
     row('Tool time per attempt', t.durationMs, 1, ' s', 1000),
   ];

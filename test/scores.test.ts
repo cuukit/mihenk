@@ -476,9 +476,10 @@ describe('the review fixes', () => {
     const b = meta('run-b');
     // Act
     const c = compareRuns({ meta: a, records: recs(a, 0), arm: 'x' }, { meta: b, records: recs(b, 1), arm: 'x' }, { margin: 10, resamples: 300, seed: 5 });
-    const text = renderComparison(none, c).replace(/^task score {2}A /m, 'score  A ');
+    const text = renderComparison(none, c).replace(/^task score {2}A /m, 'score  A ').replace(/^person effort .*\n +B .*\n/m, '');
     const json = JSON.parse(JSON.stringify(c));
-    for (const side of [json.a, json.b]) for (const k of ['measurementScore', 'trapScore']) delete side[k];
+    for (const side of [json.a, json.b]) for (const k of ['measurementScore', 'trapScore', 'name', 'effort']) delete side[k];
+    for (const h of [json.headers.a, json.headers.b]) delete h.names;
     delete json.trapRefused;
     // Assert
     const dir = path.join(ROOT, 'test', 'fixtures', 'compare-main');

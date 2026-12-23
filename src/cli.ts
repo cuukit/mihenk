@@ -59,7 +59,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>] | --shared-budget-usd <amount>] [--offline]
-             arms: lonca, claude-code (the headline baseline), claude-code/prompted (a reference, never public)
+             arms: lonca, claude-code/vibe (Claude vibe coding: a session with a person who looks at the app; the
+             headline baseline; only where a browser can open the app), claude-code (one hand-over: the headline
+             baseline of a run without vibe coding), claude-code/prompted (a reference, never public)
              --shared-budget-usd asks every arm to use this USD limit per attempt or the lower task limit
              --match-budget caps the arms that honour a cap (claude-code/prompted) at <arm>'s median cost
              per complexity tier (default lonca) in an earlier run
@@ -71,7 +73,8 @@ const USAGE = `mihenk: a benchmark for AI coding tools
              [--repeats k] [--runs <dir>] [--offline]
              hands N issues of ONE repository over at t0 against a remote that merges every clean
              pull request at once, and grades the final main (docs/merge-batch.md)
-             arms: lonca, claude-code (one session in one clone), claude-code/fanout (a reference)
+             arms: lonca, claude-code/vibe (one session, a person giving the issues one at a time), claude-code (one
+             session, every issue at once), claude-code/fanout (a reference)
   mihenk report <run> [--json] [--runs <dir>]       the terminal summary, or every figure as JSON
   mihenk report <run> --html [--out file] [--history <runs-dir>]
                                                     one self-contained HTML page (stdout without --out)

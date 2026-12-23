@@ -117,6 +117,8 @@ export function evidenceFigure(scoring: AttemptRecord[]): EvidenceFigure {
  */
 export type CeilingNote = {
   baseline: string;
+  /** The baseline's name for a reader; absent in figures made before it was recorded. */
+  name?: string;
   /** Scoring tasks the baseline solved in every repeat (held-out ones by their opaque id). */
   saturated: string[];
   tasks: number;
@@ -135,5 +137,5 @@ export function ceilingNote(baseline: string, outcomes: TaskOutcomes, repeats: n
 
 /** The ceiling note in one sentence. */
 export function ceilingLine(c: CeilingNote): string {
-  return `${c.baseline} solved all repeats on ${c.saturated.length} of ${c.tasks} scoring tasks: on those a harness can only match or lose; ${c.room} leave room${c.repeats < 2 ? ' (one repeat: "every repeat" is a single attempt)' : ''}${c.incomplete ? ` (${c.incomplete})` : ''}`;
+  return `${c.name ?? c.baseline} solved all repeats on ${c.saturated.length} of ${c.tasks} scoring tasks: on those a harness can only match or lose; ${c.room} leave room${c.repeats < 2 ? ' (one repeat: "every repeat" is a single attempt)' : ''}${c.incomplete ? ` (${c.incomplete})` : ''}`;
 }

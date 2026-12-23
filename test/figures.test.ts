@@ -387,7 +387,7 @@ describe('denominators and completeness (C1)', () => {
     const meta = fakeMeta({ arms: ['lonca', 'claude-code/prompted'], plan: [...plan('lonca'), ...plan('claude-code/prompted')], taskset: { version: '1', fingerprint: 'f', tasks } });
     const f = runFigures(meta, [...recs('lonca', 'infra'), ...recs('claude-code/prompted', 'stuck')], { resamples: 200 });
     expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
-    expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: lonca has 5 of 10'))).toBe(true);
+    expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: Lonca + Claude has 5 of 10'))).toBe(true);
   });
 
   it('a leak counts as a failure in the score and flags the run (abuse case)', () => {
@@ -534,7 +534,7 @@ describe('gates, cost and the profile', () => {
     ];
     const f = runFigures(meta, recs, { resamples: 10 });
     expect(f.arms.map((a) => a.cost.usageSources)).toEqual([['transcripts'], ['modelUsage']]);
-    expect(f.costSourceNote).toMatch(/lonca: transcripts; claude-code\/prompted: modelUsage/);
+    expect(f.costSourceNote).toMatch(/Lonca \+ Claude: transcripts; claude-code\/prompted: modelUsage/);
     const same = runFigures(meta, recs.map((r) => ({ ...r, details: { usageSource: 'transcripts' } })), { resamples: 10 });
     expect(same.costSourceNote).toBeNull();
   });
@@ -693,7 +693,7 @@ describe('repeatable and verifiable figures', () => {
     expect(c).toMatchObject({ baseline: 'claude-code', tasks: 1, room: 0, repeats: 2, incomplete: null });
     expect(c.saturated).toEqual([expect.stringMatching(/^h-[0-9a-f]{10}$/)]);
     expect(devOnly).toMatchObject({ saturated: ['a'], tasks: 2, room: 1 });
-    expect(ceilingLine(devOnly)).toBe('claude-code solved all repeats on 1 of 2 scoring tasks: on those a harness can only match or lose; 1 leave room');
+    expect(ceilingLine(devOnly)).toBe('Claude, one hand-over solved all repeats on 1 of 2 scoring tasks: on those a harness can only match or lose; 1 leave room');
     expect(ceilingOf({ ...meta, arms: ['lonca'] }, recs)).toBeNull();
   });
 

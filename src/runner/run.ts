@@ -542,7 +542,7 @@ async function keepTry(dir: string): Promise<void> {
   for (const e of await readdir(dir)) if (!e.startsWith('infra-try-')) await rename(path.join(dir, e), path.join(keep, e));
 }
 
-const triesOf = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd }];
+const triesOf = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd, ...(r.person ? { personCostUsd: r.person.costUsd } : {}) }];
 
 /**
  * One try waiting to run. A first try whose outcome is infra is retried once,
