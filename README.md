@@ -20,6 +20,7 @@ tool's.
 ## Contents
 
 - [Status](#status)
+- [The 1.0 candidate](#the-10-candidate)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
 - [Reading a report](#reading-a-report)
@@ -31,7 +32,6 @@ tool's.
 - [Fairness and isolation](#fairness-and-isolation)
 - [Limits](#limits)
 - [Retired measurements](#retired-measurements)
-- [The 1.0 candidate](#the-10-candidate)
 
 ## Status
 
@@ -53,6 +53,16 @@ What is not there yet, said plainly:
   takes hours or spans repositories is not measured.
 - **Only macOS has been used.** The read sandbox for the Claude Code arms uses
   `sandbox-exec`; elsewhere those arms run without it and the report says so.
+
+## The 1.0 candidate
+
+[docs/standard.md](docs/standard.md) describes a separate, experimental
+candidate, `mihenk standard`: any executable can take part through a JSON
+interface and is scored on six tracks by outcomes only. Every result is
+`publishable: false`, there is no leaderboard, and no official result has been
+issued. Results of its first revision are not valid. Its local mode isolates
+nothing and is for trusted scripts only; so far only scripted participants
+have been run ([what was and was not reviewed](docs/standard.md#reviewed-and-not-reviewed)).
 
 ## How it works
 
@@ -129,6 +139,17 @@ node dist/cli.js report <run-id> --html --out report.html
 
 Every command explains itself with `--help`.
 
+![The report of a run](assets/screenshots/example-report.svg)
+
+The same run as a page:
+
+![The HTML report](assets/screenshots/example-report-html.png)
+
+The screenshots here are one real run of the two example tasks with Claude
+Haiku (13 December 2026), printed by the current version. It ran under
+protocol 3, so the report says that its figures are superseded. They show what
+a report looks like, not how good a tool is.
+
 ## Reading a report
 
 A report answers five questions:
@@ -176,6 +197,8 @@ paired tasks give no verdict, and a wide interval is never read as "no
 difference". Two runs that differ in the Mihenk build, the protocol, the
 prompts, the prices, the infra rule or the task set are refused; `--force`
 shows them, marked and without a verdict.
+
+![A comparison](assets/screenshots/example-compare.svg)
 
 For a page across several tools, versions and tiers, fill the summary template
 from a data file ([docs/summary-report.md](docs/summary-report.md)). The sample
@@ -350,16 +373,6 @@ Commit `8376f55` is the last that has them, and still reads the runs made with
 
 Task repositories may still hold checklist tasks: they load, are graded by
 their whole hidden suite, and run when named with `--task`.
-
-## The 1.0 candidate
-
-[docs/standard.md](docs/standard.md) describes a separate, experimental
-candidate, `mihenk standard`: any executable can take part through a JSON
-interface and is scored on six tracks by outcomes only. Every result is
-`publishable: false`, there is no leaderboard, and no official result has been
-issued. Results of its first revision are not valid. Its local mode isolates
-nothing and is for trusted scripts only; so far only scripted participants
-have been run ([what was and was not reviewed](docs/standard.md#reviewed-and-not-reviewed)).
 
 ## Licence
 
