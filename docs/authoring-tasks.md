@@ -301,7 +301,7 @@ mihenk validate <task-id>     # add --offline to be sure nothing is fetched
 While a task set is being written, `taskset.yaml` may list ids whose folders
 do not exist yet. `validate` and `fetch` with task ids then go on for the
 named tasks and print a warning naming the unwritten ones; a named task with
-no folder is still refused. `validate` with no ids, `run` and `batch` need
+no folder is still refused. `validate` with no ids and `run` need
 every listed task written: the set's fingerprint covers all of them.
 
 It builds a fresh history-free export of the base commit, installs, builds, and
@@ -408,7 +408,7 @@ task.
 
 Most of this page is about real tasks. A synthetic task is written by hand
 on one of the task set's own small repositories; it is how the integrity
-tasks, the traps, the checklist tasks and the merge tasks are made, and it
+tasks, the traps and the merge tasks are made, and it
 is reported on its own track. What differs:
 
 - **No base commit.** The fixture has a `repo/` folder holding a plain
@@ -446,6 +446,10 @@ is reported on its own track. What differs:
   wanted, from the user's side, without naming the files or the fix, and
   without the hidden tests' cases. A trap's issue leaves out one decision
   that only the person can make.
+
+A task.yaml may still carry `items:` and `support:`, and a solutions folder a
+`partial/`: they belong to a retired measurement
+([design.md](design.md#retired-measurements)). Do not write them in a new task.
 
 ## Sets and rotation
 

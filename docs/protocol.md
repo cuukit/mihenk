@@ -6,8 +6,8 @@ would use it, and no arm is handed what another tool sells. The protocol is
 frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`,
 `src/adapters/repo-facts.ts`.
 
-The batch measurement, N tasks handed over at once, runs under this
-protocol. It adds its own frozen rules (batch rules 2, docs/batch.md).
+The merge batch, N issues of one repository handed over at once, runs under
+this protocol. It adds its own frozen rules (docs/merge-batch.md).
 
 ## What changed from protocol 3
 

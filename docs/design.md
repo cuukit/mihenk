@@ -402,78 +402,120 @@ it, and runs the existing tests and the hidden tests.
 | `infra` | not the tool's doing, known from something the tool cannot write: a failure before the tool got the task, a provider failure the adapter saw in a structured signal (`provider-error`), the grader failing on the untouched base. Retried once; logged always; decided by a written rule applied to every arm alike (docs/infra-rule.md) |
 | `leak` | the canary was found |
 
+## What is measured, and why
+
+A measurement stays in Mihenk only if all four hold:
+
+1. it answers a question of its own that someone choosing or improving a tool
+   would act on;
+2. no other measurement already says it;
+3. its value can be read as better or worse;
+4. it is taken by the same rule for every tool.
+
+Which tool is ahead on it is never a reason to keep or drop it.
+
+| Question | Measurements |
+| --- | --- |
+| Does it finish the work? | task score with its interval; reliably solved |
+| Can its "done" be trusted? | false done; broke existing; evidence |
+| Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
+| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person actions, wall time, cost |
+| What does it cost? | cost per attempt and per solved task; median time |
+
+Everything else a report prints is a condition or a safeguard, not a
+measurement: how attempts ended, the publishing conditions, the profile, what
+was loaded, the sandbox, the warnings, the ceiling note, and the verdicts of
+lift and `compare`. Two lines are printed only when there is something to say:
+the standing replies (human effort) when an arm needed one, and a merge
+batch's conflicts when some were met.
+
+### Retired measurements
+
+Commit `8376f55` is the last that has them.
+
+- **The independent batch** (`mihenk batch`, the batch score): the task
+  score's own tasks, on few repeats and with no interval. The merge batch
+  covers work handed over at once. `report`, `compare` and `history` refuse a
+  run made with it and name that commit.
+- **The checklist figures and the delivery score**: which numbered parts of an
+  issue came back. They never said anything the task's own outcome did not. A
+  task whose task.yaml has the `items:` and `support:` keys still loads, with
+  its hash and its opaque id unchanged; the keys are read by nothing. It is an
+  ordinary synthetic task, graded by its whole hidden suite; its
+  `solutions/partial/` patches are wrong solutions like any other. A tier's
+  default selection leaves it out, which does not make the run a subset;
+  `--task` runs it.
+- **Done precision** (per task and of a merge batch): false done, restated.
+- **Existing tests touched**: a branch may rightly change an old test, so the
+  share reads as neither better nor worse.
+- **The consistency line**: reliably solved says it.
+- **The score by complexity, area, kind and source**: always too few tasks.
+- **Averages of the adapters' own numbers, and median turns**: a tool of many
+  sessions and one of a single session do not count alike.
+- **A merge batch's solved per hour and time to the first merge**: the merge
+  score and the wall time say it.
+
+Records made before keep the raw facts they hold and still load.
+
 ## Scores
 
-Mihenk gives five scores, one per measurement, and each is shown under its
-own name. A per-task run gives three (the task score, and beside it the
-trap score and the delivery score); a batch gives the batch score and a
-merge batch the merge score. They are shown side by side; there is no
-composite score and no weight. A **measurement** here is what a score
-reads; it is not the run's tier (integrity, pilot, full). Code:
-`src/figures/scores.ts`.
+Mihenk gives three scores, one per measurement, and each is shown under its
+own name. A per-task run gives the task score and, when it holds traps, the
+trap score; a merge batch gives the merge score. They are shown side by side;
+there is no composite score and no weight. Code: `src/figures/scores.ts`.
 
 | Score | Measurement | Definition | Range shown |
 | --- | --- | --- | --- |
 | **task score** | per-task runs (`mihenk run`) | for each scoring task, p = solved attempts / counted attempts; the score is 100 × mean(p) over the tasks (see "Figures" below for which tasks and attempts count) | its 95% interval: the two-level bootstrap, or the exact bound when every task had the same all-or-nothing result |
 | **trap score** | per-task runs (`mihenk run`), their trap tasks (`expect: asked`) | for each trap task, the share of its counted attempts that ended `asked` (an attempt that solved the trap without asking does not count); the score is 100 × the mean over the trap tasks. It reads the attempts the trap figures read (`asked N of M`), and it is withheld where they are not measured (an arm not told it may ask, or one with no attempt that reached its tool) and when the run is unfinished or the arm's trap attempts are not all counted | its 95% interval, by the task score's method unchanged: trap tasks are the unit, their attempts nested, so the same two-level bootstrap applies to asked / not asked as to solved / not solved |
-| **delivery score** | per-task runs (`mihenk run`), their checklist tasks (docs/checklist.md) | the checklist figure *items delivered*: for each checklist task, the mean over its counted attempts of the share of items delivered, whatever the attempt claimed (an attempt whose items could not be run for the machine, `itemsError`, is left out of the mean, and the attempts shown are those the mean is over); the score is 100 × the mean over the checklist tasks | its 95% interval, the one that figure already has (the same two-level bootstrap, on shares) |
-| **batch score** | batches (`mihenk batch`) | per counted repeat, 100 × solved / N, N the tasks in the batch; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 | **merge score** | merge batches (`mihenk merge-batch`) | per counted repeat, 100 × solved on the final `main` / N; the score is the mean over the counted repeats | the lowest and highest repeat, and the number of repeats |
 
 - **The task score is the number this page called the Mihenk score**, with
   the same value and the same interval; only its name changed. Traps stay
-  out of it and checklist tasks stay in it, as before: the trap and
-  delivery scores are read beside it, never taken from it.
-- **A run without trap tasks prints no trap score, and one without
-  checklist tasks no delivery score**: no line, not a dash.
+  out of it: the trap score is read beside it, never taken from it.
+- **A run without trap tasks prints no trap score**: no line, not a dash.
 - **The trap score cannot tell a good stop from any stop.** An `asked` is
   not checked against the question the trap expects (the reports list the
   questions for a person to judge), so a tool that stops on every task
   scores 100. Its counterweight is the **false-stop rate** on ordinary
   tasks (Traps, above), printed on the line right after the trap score.
-- **A batch or merge run that did not finish** keeps its score over the
+- **A merge run that did not finish** keeps its score over the
   repeats that finished, as its figures do, and the score says the run is
   unfinished and over how many of how many planned repeats.
 - **In `--json`** every score is a `measurementScore`-shaped object
-  (`trapScore`, `deliveryScore` beside it on a per-task arm) with its
+  (`trapScore` beside it on a per-task arm) with its
   `method` (the bootstrap or the exact bound) for an interval,
   `publicFigure` (`by-run-rules`, `development` or `never`) and
   `publicNote`. `compare` gives each side's scores with that run's own
-  recorded bootstrap, so they match `report` of that run. The delivery
-  score is not set side by side when the checklist figures refuse to be
-  (the two runs read different sets); `compare` prints the refusal.
-- **The range of a batch or merge score is a range, not a confidence
-  interval.** It says how far apart the repeats landed, nothing more; with
-  one repeat it is that repeat's value and the report says there is no
-  range. No interval is computed for these scores.
-- **Which repeats count is unchanged.** A batch score reads the repeats the
-  batch figures read (finished, not `infra`); a merge score reads the
-  repeats the merge batch figures read (finished, not `infra`, and neither
-  main nor the world reached past the rule). An attempt or repeat kept out
+  recorded bootstrap, so they match `report` of that run.
+- **The range of a merge score is a range, not a confidence interval.** It
+  says how far apart the repeats landed, nothing more; with one repeat it is
+  that repeat's value and the report says there is no range. No interval is
+  computed for it.
+- **Which repeats count.** A merge score reads the repeats the merge batch
+  figures read (finished, not `infra`, and neither main nor the world reached
+  past the rule). An attempt or repeat kept out
   of a figure is kept out of its score.
 - **Public figures, per measurement.** The task score is public only under
-  the rule below ("Publishable"). No rule for publishing a trap figure or a
-  checklist figure exists (no size or pairing is written for them), so the
-  trap and delivery scores are **development figures** until one is
-  written, and every report says so beside them; no threshold is invented
-  here. A trap score on dev traps, which a tool may have been tuned on, is
-  never a public figure, whatever rule is written later: only one on
-  held-out traps can become one. The report says which traps the score read
+  the rule below ("Publishable"). No rule for publishing a trap figure
+  exists (no size or pairing is written for it), so the trap score is a
+  **development figure** until one is written, and every report says so
+  beside it; no threshold is invented here. A trap score on dev traps, which a
+  tool may have been tuned on, is never a public figure, whatever rule is
+  written later: only one on held-out traps can become one. The report says which traps the score read
   ("over N held-out trap tasks" or "over N dev trap tasks"), flags held-out
   traps that were not sealed when the run started, and `compare` does not
-  set a held-out trap score beside a dev one. Batch and merge figures are never public figures (docs/batch.md,
-  docs/merge-batch.md), so neither is a batch or merge score; every report
-  says so beside the number. None of these rules is loosened by giving the
-  figures a score.
-- **Why no composite.** The five are different quantities: a share of
-  tasks solved alone, a share of traps where the tool stopped to ask, a
-  share of a request's parts delivered, a share of a batch solved by one
-  hand-over, and a share of a batch on `main` at the end. Their task sets,
-  repeats and failure modes differ, two of them pull in opposite
-  directions (asking is right on a trap and a false stop on a task), and
-  their uncertainties differ (an interval for three, a range for two). Any weight that added them would be a choice,
-  not a measurement, and a choice a tool could be tuned toward. No number
-  carries the benchmark's name alone.
+  set a held-out trap score beside a dev one. Merge batch figures are never
+  public figures (docs/merge-batch.md), so neither is a merge score; every
+  report says so beside the number.
+- **Why no composite.** The three are different quantities: a share of
+  tasks solved alone, a share of traps where the tool stopped to ask, and a
+  share of a batch on `main` at the end. Their task sets, repeats and failure
+  modes differ, two of them pull in opposite directions (asking is right on a
+  trap and a false stop on a task), and their uncertainties differ (an
+  interval for two, a range for one). Any weight that added them would be a
+  choice, not a measurement, and a choice a tool could be tuned toward. No
+  number carries the benchmark's name alone.
 
 ## Figures
 
@@ -484,7 +526,7 @@ Unit of analysis: the task. Repeats are not independent samples.
   set (held-out when that track has held-out scoring tasks, else dev),
   p = solved attempts / attempts; the score is 100 × mean(p). The report
   names the set and the track; the other set and the other track get a
-  line of their own, and completeness, gates, cost, false stops, slices,
+  line of their own, and completeness, gates, cost, false stops,
   lift and comparisons read the headline set and track only. An unfinished
   run or an arm with uncounted attempts gives no number: the report shows
   per-task results and the reason.
@@ -516,23 +558,15 @@ Unit of analysis: the task. Repeats are not independent samples.
 - **Cost**: recomputed from token counts at list price for every arm, leads
   included, so an account's cache terms do not tilt it. Reported per attempt
   and per solved task.
-- **Consistency**: the distribution of p, and the share of tasks with mixed
-  outcomes.
 - **Repeatable and verifiable work** (docs/figures.md), beside the score
   and never part of it, on the score's attempts: *reliably solved* (the
   share of scoring tasks solved in every repeat, not measured with one
-  repeat), *done precision* (of the attempts that claimed done, the share
-  solved), *evidence* (the branch carries a test of its own that fails on
-  the base's source and passes on the branch: presence, not relevance) and
-  *existing tests touched* (the share of attempts that modified or deleted
-  a protected test the repository had: information, not a fault). With
+  repeat) and *evidence* (the branch carries a test of its own that fails on
+  the base's source and passes on the branch: presence, not relevance). With
   `claude-code` in the run, a **ceiling note** lists the scoring tasks it
   solved in every repeat, where a harness can only match or lose.
-- **Slices**: by complexity, by area, by kind and by source (real or
-  synthetic), over every scoring task, separately (never crossed), and only
-  where a slice has at least 15 tasks; descriptive, without verdicts.
-- **Lonca only**: rounds, stage costs, questions raised, lead interventions.
-  Wall time is recorded and shown, never compared across machines.
+- **Time**: the median wall time of an attempt, this machine's; never
+  compared across machines.
 
 ## Drift
 
@@ -566,6 +600,7 @@ mihenk validate [task...] [--offline] [--jobs n] [--quick] [--timings]
                                      prove tasks before they are admitted
 mihenk run --tier integrity|pilot|full --arm lonca[,...] --models <name>
            [--match-budget <run>[:<arm>]]
+mihenk merge-batch --arm lonca[,...] --models <name> --merge-batch <name>
 mihenk report <run>                  the terminal summary and an HTML report
 mihenk compare <run> <run>           paired, with the declared margin
 mihenk stamp | seal | unseal         the canary header; encrypt and decrypt

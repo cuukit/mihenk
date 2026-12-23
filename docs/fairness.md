@@ -236,7 +236,7 @@ that fails to start counts against the tool in every arm alike.
 Every figure is computed per set: the held-out set's figure and the dev
 set's are never pooled. The headline is the held-out set when the run has
 held-out scoring tasks on the headline track, else the dev set, and it says
-which. Gates, cost, false stops, slices and the outcome row sit on the
+which. Gates, cost, false stops and the outcome row sit on the
 headline's set and track; trap outcomes have their own row. An unfinished
 run, or an arm with attempts not counted, prints no headline number, only
 per-task results and the reason.

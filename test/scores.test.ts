@@ -64,8 +64,8 @@ const tags = { complexity: 'low', area: 'backend', kind: 'bugfix' } as const;
 
 /**
  * A per-task run of six synthetic dev tasks × 3 repeats with mixed outcomes:
- * the fixture the task score is pinned on. `extra` adds trap and checklist
- * tasks and their attempts beside them.
+ * the fixture the task score is pinned on. `extra` adds trap tasks
+ * and their attempts beside them.
  */
 function pinnedRun(extra: { tasks?: Record<string, TaskMeta>; records?: (n: number) => ReturnType<typeof fakeRecord>[]; mayAsk?: boolean } = {}) {
   const ids = ['t1', 't2', 't3', 't4', 't5', 't6'];

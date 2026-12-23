@@ -67,7 +67,7 @@ and every report says so in its footer.
   them when they end, so two gradings of an ESLint task that shared one
   `TMPDIR` (`validate --jobs 2`, two Mihenk processes at once) removed each
   other's fixtures and a correct branch was graded as failing. Within a
-  grading, the hidden tests, each checklist item and each side of the
+  grading, the hidden tests and each side of the
   evidence step get a fresh one again, so nothing the branch's code left
   there in one step reaches the next. The directory lies under the system
   temp dir, never in the clone being graded (it is no change to the tree),
