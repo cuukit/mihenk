@@ -170,7 +170,7 @@ export type HumanEffort = {
  * played them and what that cost, earlier infra tries included. It is
  * Mihenk's cost, in no other figure.
  */
-export type PersonCost = { model: string; effort: string; limit: number; attempts: number; total: number | null; perAttempt: number | null; unknownAttempts: number };
+export type PersonCost = { model: string; effort: string; limit: number; attempts: number; /** Talks (one per issue) and how many of them the person ended content. */ talks: number; content: number; total: number | null; perAttempt: number | null; unknownAttempts: number };
 
 export type ArmFigures = {
   arm: string;
@@ -697,7 +697,7 @@ function personCost(finished: AttemptRecord[]): PersonCost | null {
   const costs = finished.flatMap((r) => [...(r.person ? [r.person.costUsd] : []), ...(r.infraTries ?? []).flatMap((t) => (t.personCostUsd !== undefined ? [t.personCostUsd] : []))]);
   const known = costs.filter((x): x is number => x !== null);
   const total = known.length ? known.reduce((a, b) => a + b, 0) : null;
-  return { model: who.model, effort: who.effort, limit: who.limit, attempts: played.length, total, perAttempt: total === null ? null : total / played.length, unknownAttempts: costs.length - known.length };
+  return { model: who.model, effort: who.effort, limit: who.limit, attempts: played.length, talks: played.flatMap((r) => r.person!.ends).length, content: played.flatMap((r) => r.person!.ends).filter((e) => e.content).length, total, perAttempt: total === null ? null : total / played.length, unknownAttempts: costs.length - known.length };
 }
 
 /** The repeatable and verifiable figures on the headline's scoring attempts: the score's population, its withholding. */

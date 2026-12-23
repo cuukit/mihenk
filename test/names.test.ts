@@ -26,7 +26,7 @@ const VERSIONS = { lonca: { lonca: '12.6.0', claude: '2.3.1' }, 'claude-code': {
 /** Two messages and three looks per attempt; $2 at the price the record carries. */
 const PERSON: PersonReport & { costUsd: number | null } = {
   rules: 1, hash: 'h', model: 'claude-sonnet-5-5', effort: 'medium', limit: 5, messages: 2, looks: 3, usage: [{ model: 'claude-sonnet-5-5', input: 1_000_000, output: 0, cacheCreate: 0, cacheRead: 0 }],
-  ms: 1, log: [], ends: [], sandbox: { kind: 'none', reason: 'test' }, costUsd: 2,
+  ms: 1, log: [], ends: [{ about: 'x', content: true, stop: 'content' }], sandbox: { kind: 'none', reason: 'test' }, costUsd: 2,
 };
 const said = { question: 'Done.', answer: 'The page still says "Hello".' };
 
@@ -137,6 +137,7 @@ describe('what a person did, and what playing them cost', () => {
     expect(text).toContain('0.10 messages and 0.00 looks at the app per scoring attempt after the hand-over · 1/20 attempts needed a message (5%) · 1 question left waiting for them · effort, not failure');
     expect(text).toContain('2.00 messages and 3.00 looks at the app');
     expect(renderRunHtml(fig).match(/data-figure="human-effort"/g)).toHaveLength(3);
+    expect(fig.lift.map((l) => l.conditions.warnings.filter((w) => /person/.test(w)))).toEqual([['Only A had a person who looked at the app and wrote to the agent. Read person effort beside the difference.'], []]);
     // the pair says it too, with no message on Lonca's side counted as solved without help
     expect(text).toMatch(/Messages from the person per attempt {2}2\.00 → 0\.10/);
     expect(text).toMatch(/Times the person looked at the app per attempt {2}3\.00 → 0\.00/);
@@ -148,20 +149,20 @@ describe('what a person did, and what playing them cost', () => {
     const tried = records.map((r) => (r.arm === 'claude-code/vibe' && r.task === 'h0' ? { ...r, infraTries: [{ reason: 'x', costUsd: 0.5, personCostUsd: 2 }] } : r));
     const fig = runFigures(meta, tried, BOOT);
     const vibe = fig.arms[1]!;
-    expect(vibe.person).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium', limit: 5, attempts: 20, total: 42, perAttempt: 2.1, unknownAttempts: 0 });
+    expect(vibe.person).toEqual({ model: 'claude-sonnet-5-5', effort: 'medium', limit: 5, attempts: 20, talks: 20, content: 20, total: 42, perAttempt: 2.1, unknownAttempts: 0 });
     expect(vibe.cost.scoring).toMatchObject({ total: 10, perAttempt: 0.5, perSolvedTask: 0.5 });
     expect(vibe.cost.all.total).toBe(10.5);
     expect(JSON.stringify([vibe.usage, fig.models.ran, fig.models.stray])).not.toContain('sonnet');
     expect(fig.arms[0]!.person).toBeNull();
     const text = renderRun(none, fig);
-    expect(text.match(/^ {2}person's cost .*$/gm)).toEqual(["  person's cost  played by claude-sonnet-5-5 (medium), at most 5 messages an issue: $2.10 per attempt · $42.00 in 20 attempts · Mihenk's cost of playing them, in no figure of the arm's"]);
+    expect(text.match(/^ {2}person's cost .*$/gm)).toEqual(["  person's cost  played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 20 of 20 talks: $2.10 per attempt · $42.00 in 20 attempts · Mihenk's cost of playing them, in no figure of the arm's"]);
     expect(renderRunHtml(fig).match(/data-figure="person-cost"/g)).toHaveLength(1);
     // a merge batch keeps them apart in the same way
     const m = mergeRun(meta.arms);
     const mf = mergeBatchFigures(m.meta, m.records);
     expect(mf.arms[1]).toMatchObject({ person: { costUsd: [2] }, figures: { costUsd: { values: [1] }, personReplies: { values: [2] }, personLooks: { values: [3] } } });
     expect(mf.arms[0]!.figures.personLooks.values).toEqual([0]);
-    expect(renderMergeBatch(none, mf)).toContain("the person: played by claude-sonnet-5-5 (medium), at most 5 messages an issue: $2.00 · Mihenk's cost");
+    expect(renderMergeBatch(none, mf)).toContain("the person: played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 1 of 1 talks: $2.00 · Mihenk's cost");
     expect(renderMergeBatchHtml(mf).match(/data-figure="person-cost"/g)).toHaveLength(1);
   });
 });

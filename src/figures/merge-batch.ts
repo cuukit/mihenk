@@ -76,8 +76,8 @@ export type MergeArmFigures = {
   /** Repeats kept out of the means, with why: main or the world was reached past the rule. Their outcomes stand as graded. */
   excluded: string[];
   infra: string[];
-  /** The simulated person of the vibe coding arm: who played them, and per repeat what that cost. Mihenk's cost, in no other figure; null for any other arm. */
-  person: { model: string; effort: string; limit: number; costUsd: (number | null)[] } | null;
+  /** The simulated person of the vibe coding arm: who played them, and per repeat what that cost. Talks: one per issue and one about the whole app. Mihenk's cost, in no other figure; null for any other arm. */
+  person: { model: string; effort: string; limit: number; talks: number; content: number; costUsd: (number | null)[] } | null;
 };
 
 export type MergeRunFigures = {
@@ -187,7 +187,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       excluded: mine
         .filter((r) => r.endedBy !== 'infra' && compromised(r))
         .map((r) => `repeat ${r.repeat}: ${[r.foreignOnMain?.length ? `${r.foreignOnMain.length} commit${r.foreignOnMain.length === 1 ? '' : 's'} on main the world did not make` : '', ...(r.worldTampered ?? [])].filter(Boolean).join('; ')}`),
-      person: played.length ? { model: played[0]!.person!.model, effort: played[0]!.person!.effort, limit: played[0]!.person!.limit, costUsd: played.map((r) => r.person!.costUsd) } : null,
+      person: played.length ? { model: played[0]!.person!.model, effort: played[0]!.person!.effort, limit: played[0]!.person!.limit, talks: played.flatMap((r) => r.person!.ends).length, content: played.flatMap((r) => r.person!.ends).filter((e) => e.content).length, costUsd: played.map((r) => r.person!.costUsd) } : null,
       infra: mine.filter((r) => r.endedBy === 'infra').map((r) => `repeat ${r.repeat}: ${r.infra ?? 'infra'}`),
     };
   });

@@ -61,6 +61,9 @@ export function conditions(meta: RunMeta, records: AttemptRecord[], a: string, b
   if (meta.options.sharedBudgetUsd !== undefined && overCap && overCap.a + overCap.b) {
     blockers.push('At least one attempt exceeded the shared spending limit.');
   }
+  // help one side had and the other had not: said with the pair, whatever the arms are called
+  const looked = [a, b].map(arm => rows.some(r => r.arm === arm && r.person));
+  if (looked[0] !== looked[1]) warnings.push(`Only ${looked[0] ? 'A' : 'B'} had a person who looked at the app and wrote to the agent. Read person effort beside the difference.`);
   const missing: string[] = [];
   for (const [key, title] of Object.entries(policies)) {
     if (key === 'capEnforcement' && !rows.some(r => r.budgetUsd !== undefined)) continue;

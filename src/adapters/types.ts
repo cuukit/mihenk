@@ -80,7 +80,7 @@ export type AttemptResult = {
   usage: ModelUsage[];
   turns: number | null;
   question?: string;         // when claim is 'asked': the full text, for a person to judge
-  /** Every message sent after the hand-over, in order, with what it answered: the standing replies, or what the simulated person wrote (counted as human effort, docs/protocol.md). */
+  /** Every message sent after the hand-over, in order, with what it answered: the standing replies, or what the simulated person wrote (counted as person effort, docs/fairness.md). */
   replies?: AttemptReply[];
   /** The simulated person of an arm that has one, their usage apart: never in `usage`, never the tool's cost. */
   person?: PersonReport;

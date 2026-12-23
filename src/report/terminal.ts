@@ -161,7 +161,7 @@ export function humanEffortLine(h: HumanEffort): string {
 
 /** Who played the person and what that cost: Mihenk's own expense, on its own line (docs/vibe-coding.md). */
 export function personCostLine(c: PersonCost): string {
-  return `played by ${c.model} (${c.effort}), at most ${c.limit} messages an issue: ${usd(c.perAttempt)} per attempt · ${usd(c.total)} in ${times(c.attempts, 'attempt')}${c.unknownAttempts ? ` · ${c.unknownAttempts} with an unknown price` : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
+  return `played by ${c.model} (${c.effort}), at most ${c.limit} messages an issue, content at the end of ${c.content} of ${times(c.talks, 'talk')}: ${usd(c.perAttempt)} per attempt · ${usd(c.total)} in ${times(c.attempts, 'attempt')}${c.unknownAttempts ? ` · ${c.unknownAttempts} with an unknown price` : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
 }
 
 function n0(p: Paint, n: number): string {
