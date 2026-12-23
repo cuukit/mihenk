@@ -32,7 +32,8 @@ login-shell wrapper.
    does not start.
 2. **The story.** The issue becomes `issues/local/MH-1/MH-1.md`: the bullets
    under an "Acceptance criteria" heading become the author's criteria
-   (`e2e: false`), the rest is the story's text.
+   (`e2e: false`, or `true` on a fixture with a browser, see "The E2E
+   stage"), the rest is the story's text.
 3. **Launch.** `open -n -g -a <app> --env … --args --remote-debugging-port=<free port> --use-mock-keychain`,
    hidden (`LONCA_E2E_HIDDEN=1` with an absolute `LONCA_E2E_TMP`). Not the
    binary as a child of Mihenk: Lonca's seat check would then refuse the MCP
@@ -84,14 +85,23 @@ login-shell wrapper.
 | `repos[0].gate.rerun_spec` | `fixture.test_file`, unchanged; only when the fixture has one (below) |
 | `repos[0].gate.rerun_prepare` | `fixture.test_prepare`, unchanged; only when the fixture has one, which it may only beside `test_file` (below) |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
-| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
+| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run`. In a merge batch on a fixture with a browser the pool is 5 free ports, since Lonca works on several issues at once and each task's app needs its own |
+| `repos[0].e2e` | `{}`: every setting at Lonca's default; only when the fixture has `browser` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
 | `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
 | `orchestration.stage_agents.*` | model and effort from `models.roles.<role>`, else `models.default` |
 | `orchestration.workspace_lead` | `claude-lead`, `models.roles.lead`, transport `cli`; the task leads take the same |
 | `orchestration.concurrency` | 1 |
 
-No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
+**The E2E stage.** On a fixture that says `browser: playwright` the config
+has an empty `e2e` block, which with `run` and `run_ports` turns Lonca's E2E
+stage on: Lonca starts the app on a port of the pool, and its own runner
+opens scenarios its `test_scenario` role writes in the Chromium of
+Playwright's cache. No routine, no scenario and no sign-in is written for
+it. A criterion's E2E switch is what a person gets who leaves the story form
+as it opens: on where the repository has an `e2e` block, off elsewhere. The
+criteria Lonca infers itself are its own to mark. A fixture without
+`browser` has no `e2e` block, so no E2E stage.
 
 **`rerun_spec`.** The frozen config carries the fixture's `test_file`, the
 repository's own command for one test file (`{{file}}`: its path from the

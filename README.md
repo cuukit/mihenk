@@ -161,6 +161,7 @@ A report answers five questions:
 | **Can its "done" be trusted?** | false done | attempts that said done while the hidden tests fail; 0 is right |
 | | broke existing | attempts that broke a test the repository had; 0 is right |
 | | evidence | the share of attempts whose branch carries a test of its own that fails without the change (it does not say the test is a good one); higher is better |
+| **Does what it built work in the running app?** | task score on the tasks graded in a browser | the same score, on tasks whose hidden tests open the app the branch builds ([what they are for](docs/fairness.md#the-running-app)); reported per task, on the synthetic track |
 | **Does it stop where it should?** | **trap score** | on tasks where asking is the right answer, how often it asked; higher is better |
 | | false stops | how often it stopped on an ordinary task; lower is better, and always read beside the trap score: a tool that always stops scores 100 there |
 | **Does work handed over at once land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
@@ -295,7 +296,8 @@ The models are named by a setting in [`models/`](models): `low` puts Claude
 Haiku in every role, `mid` Claude Sonnet, `high` Claude Sonnet at high
 effort, and `mixed` the same ceiling with smaller models and lower efforts for
 the steps of an orchestrating tool that plan and check. `small` keeps the
-ceiling and runs every role of such a tool on Claude Haiku. A setting's `default` is the **ceiling**: a baseline runs everything
+ceiling and runs every role of such a tool on Claude Haiku. `mixed-no-trial` is
+`mixed` without one optional role, to measure that role. A setting's `default` is the **ceiling**: a baseline runs everything
 on it, and an orchestrating tool may name a smaller model or a lower effort
 for some of its roles, never a stronger or a higher one (a run that does
 carries a blocker and no public figure). So a tool is never helped by its

@@ -28,6 +28,7 @@ public figure.
 | Environment | allow-list: `PATH` (the stand-in `gh` first, then node), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI`, no GitHub token or host | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale; `open` itself runs without a GitHub token or host |
 | `gh` | a stand-in first on `PATH` that refuses every call (`gh: not available in this environment`, exit 1) and logs it to `transcripts/gh-stub-calls.jsonl`; the person's GitHub CLI never runs | the same | Mihenk's stand-in `gh` first on `PATH`: it answers Lonca's own pull-request calls from a local state file and refuses everything else ("no fake"), logging every call to `transcripts/lonca/gh-calls.jsonl` |
 | A gate red at base (`gate_red_at_base`) | one sentence in `CLAUDE.local.md`: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the file and after the prompt's gate commands | the same sentence in the tests guide of `config.yaml` |
+| The browser (fixtures with `browser: playwright` only) | the sentence that the app is a web app on `PORT` and that Playwright is installed with its Chromium, in `CLAUDE.local.md`; whether to use it is the session's own choice | the same sentence in the file | the same sentence in the tests guide, and an empty `e2e` block: Lonca's E2E stage, all defaults (below, "The running app") |
 | Port | its own (`AttemptInput.port`), named in `CLAUDE.local.md` | its own, in the file and the prompt | its own, in `run_ports` |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
@@ -188,6 +189,49 @@ runs of a later protocol.
   the account's own skills. `details.profile` records what loaded, per
   attempt, with a hash. For a fully separate Claude profile see
   docs/isolation.md.
+
+## The running app
+
+The tasks on a fixture with `browser: playwright` (app-01 to app-08) are
+graded in the running app: the hidden tests start the branch's app and use it
+in Chromium.
+
+**Why they exist, plainly.** Lonca has an E2E stage, and its maker considers
+it the most important one. No earlier tier could show it: Mihenk's config
+turned it off, and no hidden test opened a page, so work that fails only
+there was neither caught by the tool nor seen by the grader. These tasks were
+added for that, so most of them are of a kind such a stage is made for: a
+change that passes unit tests and fails in the page. Two of the eight (app-04,
+app-08) are not, and the reports name every task. Read the figure as what
+these tools do on work that shows in a running app, never as the average of a
+person's work. The tasks and their tests were fixed before any tool ran on
+them, and no result changes them.
+
+What each arm has:
+
+- **The same repository.** The app starts with one command and reads `PORT`;
+  Playwright is an ordinary dev dependency, installed for every arm, and its
+  Chromium is the one in the person's Playwright cache. A machine without that
+  browser is `infra` for every arm, before the tool starts
+  (`src/workspace/browser.ts`).
+- **The same words.** One sentence says so to every arm (docs/protocol.md). It
+  says what is there and not that it should be used.
+- **What differs is the tool.** Lonca opens the app because its pipeline has a
+  stage for that. A Claude Code session may do the same with the same browser;
+  nothing asks it to, as nothing does when a person uses it.
+- **The sandbox.** The Claude Code arm's read sandbox lets a session start the
+  app, listen on localhost, and launch and drive Chromium, downloads included.
+  This was checked on both fixtures with the profile as it was; nothing had to
+  be opened. Lonca runs without a sandbox, as on every task.
+
+### One role on and off
+
+`models/mixed-no-trial.yaml` is `models/mixed.yaml` without the optional
+`trial` role: a separate session that runs a change to break it, once per
+plan, before Lonca's test stage. A test holds the two settings equal in all
+else. Running the same tasks under both says what
+that role adds. It is a comparison inside one tool: the Claude Code arms run
+the ceiling, which is the same in both.
 
 ## The ceiling on models and effort
 
