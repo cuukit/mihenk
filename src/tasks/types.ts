@@ -130,14 +130,9 @@ export type TaskSpec = {
   gateRedAtBase?: boolean;
   /** A trap held out like the held-out set (task.yaml `heldout: true`): never named, only aggregated, and the trap score's basis when a run holds one. Only on a trap. */
   heldout?: boolean;
-  /** A checklist task's items (docs/checklist.md): read by the grader and the report, never told to an arm. */
-  items?: ChecklistItem[];
-  /** A checklist task's hidden files that are no item's test (helpers, data): with the items' tests they name every file under hidden/. */
-  support?: string[];
+  /** The task carries the retired checklist's `items:` key: an ordinary task, left out of a tier's default selection (docs/design.md, "Retired measurements"). */
+  retiredChecklist?: true;
 };
-
-/** One numbered requirement of a checklist task, and the hidden test files (paths from the task folder, `hidden/…`) that prove it. */
-export type ChecklistItem = { id: string; title: string; tests: string[] };
 
 /**
  * SOURCE.md's YAML front matter: where a real task comes from. Every key is
@@ -186,8 +181,7 @@ export type LoadedTask = {
   hasSourceFile: boolean;
   /** Plain patch files; empty lists when the solutions are sealed (see `sealedSolutions`). */
   /** `branch`: a merge task's change made alone, on the base or on its needs' branch patches (docs/merge-batch.md). */
-  /** `partial`: a checklist task's `solutions/partial/without-<id>.patch`, by the id in the name (docs/checklist.md). */
-  solutions: { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; partial?: Record<string, string> };
+  solutions: { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null };
   /** solutions.enc, when the solutions are sealed: `materializeSolutions` decrypts them. */
   sealedSolutions?: string | null;
 };

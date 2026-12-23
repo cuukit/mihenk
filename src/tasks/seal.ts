@@ -5,7 +5,6 @@ import path from 'node:path';
 import { exec, execOk } from '../util/exec.js';
 import { copyTree, exists, hashTree, isDir } from '../util/fs.js';
 import { privateDir, registerSensitive, removeSensitive } from '../util/private.js';
-import { partialPatches, PARTIAL_DIR } from './checklist.js';
 import type { HiddenSource, LoadedTask } from './types.js';
 
 export const SEALED_FILE = 'hidden.enc';
@@ -106,7 +105,6 @@ export function patchHasCanary(patch: string, canary: string): boolean {
 export async function stampSolutionCanary(dir: string, canary: string): Promise<string[]> {
   if (!(await isDir(dir))) return [];
   const changed: string[] = [];
-  // a checklist task's partial solutions sit one folder down (docs/checklist.md)
   for (const sub of ['', PARTIAL_DIR]) {
     const d = path.join(dir, sub);
     if (!(await isDir(d))) continue;
@@ -230,7 +228,26 @@ export async function materializeHidden(src: HiddenSource): Promise<{ dir: strin
   }
 }
 
-export type SolutionFiles = { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; partial?: Record<string, string>; cleanup: () => Promise<void> };
+export type SolutionFiles = LoadedTask['solutions'] & { cleanup: () => Promise<void> };
+
+/** Where a retired checklist task keeps solutions that each leave a part of the change out: wrong solutions like any other. */
+const PARTIAL_DIR = 'partial';
+
+/** The patches of a solutions/ folder by their names; empty when there is no such folder. */
+export async function listSolutions(dir: string): Promise<LoadedTask['solutions']> {
+  const out: LoadedTask['solutions'] = { reference: null, alt: [], wrong: [] };
+  if (!(await isDir(dir))) return out;
+  for (const f of (await readdir(dir)).sort()) {
+    const p = path.join(dir, f);
+    if (f === 'reference.patch') out.reference = p;
+    else if (f === 'branch.patch') out.branch = p;
+    else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
+    else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
+  }
+  const partial = path.join(dir, PARTIAL_DIR);
+  if (await isDir(partial)) for (const f of (await readdir(partial)).sort()) if (f.endsWith('.patch')) out.wrong.push(path.join(partial, f));
+  return out;
+}
 
 /** A task's solutions as patch files: the plain ones, or the sealed ones decrypted into a private folder the caller removes. */
 export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 'sealedSolutions'>): Promise<SolutionFiles> {
@@ -245,17 +262,7 @@ export async function materializeSolutions(task: Pick<LoadedTask, 'solutions' | 
     if (exists(hashFile) && (await readFile(hashFile, 'utf8')).trim() !== (await hashTree(dir))) {
       throw new Error(`${task.sealedSolutions} does not match ${SEALED_SOLUTIONS_HASH_FILE}`);
     }
-    const out: SolutionFiles = { reference: null, alt: [], wrong: [], cleanup };
-    for (const f of (await readdir(dir)).sort()) {
-      const p = path.join(dir, f);
-      if (f === 'reference.patch') out.reference = p;
-      else if (f === 'branch.patch') out.branch = p;
-      else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
-      else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
-    }
-    const partial = await partialPatches(path.join(dir, PARTIAL_DIR));
-    if (partial) out.partial = partial;
-    return out;
+    return { ...(await listSolutions(dir)), cleanup };
   } catch (e) {
     await cleanup();
     throw e;

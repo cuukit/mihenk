@@ -100,19 +100,6 @@ export function outcomeLegend(): Raw {
   })}</ul>`;
 }
 
-/** Tasks per bin of p; the bins are the figures' own. */
-export function histogram(bins: { p: string; tasks: number }[], label: string): Raw {
-  const max = Math.max(1, ...bins.map((b) => b.tasks));
-  const H = 64;
-  const w = 100 / bins.length;
-  const bars = bins.map((b, i) => {
-    const bh = b.tasks ? Math.max(3, (b.tasks / max) * H) : 0;
-    const cx = `${(i * w + w / 2).toFixed(3)}%`;
-    return html`${b.tasks ? html`<rect class="hbar" x="${(i * w + w * 0.18).toFixed(3)}%" width="${(w * 0.64).toFixed(3)}%" y="${14 + H - bh}" height="${bh}" rx="3"><title>p ${b.p}: ${b.tasks} task(s)</title></rect>` : ''}<text class="val" x="${cx}" y="${10 + H - bh}" text-anchor="middle">${b.tasks}</text><text class="tick" x="${cx}" y="${H + 30}" text-anchor="middle">${b.p}</text>`;
-  });
-  return html`<svg class="hist" width="100%" height="${H + 36}" role="img" aria-label="${label}"><line class="axis" x1="0%" x2="100%" y1="${14 + H}" y2="${14 + H}"/>${bars}</svg>`;
-}
-
 /** One arm's score per run over time; x is run order, y the fixed 0–100 score. */
 export function historyChart(points: { score: number | null; interval: Interval | null; label: string; current: boolean }[], label: string): Raw {
   const H = 150;

@@ -35,7 +35,7 @@ const CSS = `
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --bg: #F3F4F2; --surface: #FFFFFF; --text: #2C2E33; --quiet: #6B6F76; --rule: #DCDEE3; --rule-strong: #B9BCC4;
   --brand: #5B34D9; --ok: #2F7D4F; --bad: #B91C1C; --warn: #B45309;
-  --band: rgba(91, 52, 217, 0.26); --hbar: #8C73E6;
+  --band: rgba(91, 52, 217, 0.26);
   --indigo-1: #754CFF; --indigo-2: #5B34D9; --pearl: #FFFCF5; --pearl-2: #D8E3EF;
   --stone: #211D2E; --stone-text: #F1F0F6; --stone-quiet: #B7B3C7;
 }
@@ -43,7 +43,7 @@ const CSS = `
   :root {
     --bg: #131218; --surface: #1C1B23; --text: #E7E5EE; --quiet: #8B9098; --rule: #2E2C38; --rule-strong: #45424F;
     --brand: #9D82FA; --ok: #5CB87A; --bad: #F87171; --warn: #E0A33C;
-    --band: rgba(157, 130, 250, 0.32); --hbar: #9D82FA;
+    --band: rgba(157, 130, 250, 0.32);
     --stone: #0C0B10; --stone-text: #F1F0F6; --stone-quiet: #A9A5B9;
   }
 }
@@ -123,17 +123,14 @@ svg text { font-family: var(--font); }
 .strip { display: block; overflow: visible; }
 .strip .axis { stroke: var(--rule-strong); stroke-width: 1; }
 .strip .grid { stroke: var(--rule); stroke-width: 1; }
-.strip .tick, .hist .tick, .histchart .tick { fill: var(--quiet); font-size: 11px; }
+.strip .tick, .histchart .tick { fill: var(--quiet); font-size: 11px; }
 .strip .band { fill: var(--band); }
 .strip .pt, .histchart .pt { fill: var(--brand); stroke: var(--surface); stroke-width: 2; }
 .histchart .pt.current { stroke: var(--text); stroke-width: 2; }
 .strip .ref { stroke: var(--text); stroke-width: 1.5; }
 .strip .ref.dashed { stroke: var(--warn); stroke-dasharray: 4 3; }
 .strip .reflabel { fill: var(--quiet); font-size: 11px; }
-.hist, .histchart { display: block; overflow: visible; }
-.hist .axis { stroke: var(--rule-strong); }
-.hist .hbar { fill: var(--hbar); }
-.hist .val { fill: var(--text); font-size: 11px; }
+.histchart { display: block; overflow: visible; }
 .histchart .grid { stroke: var(--rule); }
 .histchart .hci { stroke: var(--brand); stroke-width: 2; stroke-linecap: round; opacity: 0.55; }
 .histchart-wrap { padding-left: 2rem; padding-right: 0.5rem; }

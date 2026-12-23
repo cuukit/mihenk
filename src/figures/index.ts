@@ -11,11 +11,10 @@ import type { HistoryFigures } from './history.js';
 import { integrityLabel, integrityRetried, integrityState, integrityVerdict, type IntegrityTaskState } from './integrity.js';
 import { dependencyNote } from '../grader/manifests.js';
 import { intervalScore, taskScoreOf, trapScoreOn, type MeasurementScore } from './scores.js';
-import { consistency, taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
+import { taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterval, type TaskOutcomes } from './score.js';
 import { mean, median } from './stats.js';
-import { ceilingNote, donePrecision, evidenceFigure, reliablySolved, touchedFigure, type CeilingNote, type RepeatableFigures } from './repeatable.js';
+import { ceilingNote, evidenceFigure, reliablySolved, type CeilingNote, type RepeatableFigures } from './repeatable.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
-import { checklistFigures, type ChecklistFigures } from './checklist.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, trapPredicate, trapSet, type ScoringSet };
 
@@ -33,12 +32,6 @@ export function publicTaskId(meta: RunMeta, id: string): string {
   return `h-${createHash('sha256').update(`${id}\0${t.hash}`).digest('hex').slice(0, 10)}`;
 }
 
-/** Slices are shown only from this many tasks up. */
-export const MIN_SLICE_TASKS = 15;
-
-export const SLICE_DIMS = ['complexity', 'area', 'kind', 'source'] as const;
-export type SliceDim = (typeof SLICE_DIMS)[number];
-
 /**
  * Per task, solved or not for each counted attempt. `planned` seeds every task
  * the run planned, so a task whose attempts were all infra is present with no
@@ -55,9 +48,6 @@ export function taskOutcomes(records: AttemptRecord[], arm: string, include: (ta
   }
   return out;
 }
-
-/** `attempts` and `solved` are the raw counts, shown in place of a score when there are too few tasks. */
-export type SliceFigure = { value: string; tasks: number; attempts: number; solved: number; score: number | null; tooFew: boolean };
 
 /**
  * The arms a tool is measured against (docs/protocol.md, rule 4): the
@@ -122,7 +112,6 @@ export type AttemptRow = {
   outcome: Outcome | null;
   costUsd: number | null;
   wallMs: number;
-  turns: number | null;
   models: string[];
   /** synthetic or real; a real task's provenance (none for a held-out task); a gate red at base. */
   track: Track;
@@ -177,8 +166,6 @@ export type ArmFigures = {
   measurementScore: MeasurementScore | null;
   /** The trap score (src/figures/scores.ts): per trap task the share of counted attempts that asked, 100 × the mean over trap tasks; null when the arm had no trap task, or in an integrity run. */
   trapScore: MeasurementScore | null;
-  /** The delivery score: the checklist figures' items delivered, named; null where `checklist` is. */
-  deliveryScore: MeasurementScore | null;
   /** The other scoring set on the headline's track, never pooled with it: the dev figure beside a held-out headline. */
   otherSet: { set: ScoringSet; track: Track; value: number | null; interval: ScoreInterval | null; tasks: number; attempts: number; withheld: string | null } | null;
   /** The other track's scoring tasks of the headline's set, as a line of their own (synthetic ones beside a real headline); null when the run has none. */
@@ -192,7 +179,6 @@ export type ArmFigures = {
     note: string;
     behind: { falseDone: GateAttempts; brokeExisting: GateAttempts; stuck: GateAttempts };
   };
-  consistency: ReturnType<typeof consistency>;
   cost: {
     /** Counted attempts on scoring tasks: the figures a comparison may read. */
     scoring: CostLine & { perAttempt: number | null; perSolvedTask: number | null };
@@ -206,9 +192,6 @@ export type ArmFigures = {
     usageSources: string[];
   };
   wallMs: { median: number | null };
-  turns: { median: number | null };
-  /** By tag, and by source (real or synthetic), over every scoring task. */
-  slices: Record<SliceDim, SliceFigure[]>;
   /**
    * Trap and false-stop figures mean something only for an arm told it may
    * stop and ask (every attempt reports `details.mayAsk: true`); for any
@@ -245,14 +228,10 @@ export type ArmFigures = {
   profile: ProfileSummary;
   /** Read isolation of the tool's process (details.sandbox): how many attempts ran under it, what it denied, and why the others did not. */
   sandbox: SandboxSummary;
-  /** Means of the numeric figures the tool reported; a nested object of numbers flattens to `key.sub`. */
-  details: Record<string, number>;
   usage: TokenUsage[];
   heldOut: { tasks: number; attempts: number; byOutcome: Record<Outcome, number> };
-  /** Reliably solved, done precision, evidence, existing tests touched (figures/repeatable.ts); null in an integrity run. */
+  /** Reliably solved and evidence (figures/repeatable.ts); null in an integrity run. */
   repeatable: RepeatableFigures | null;
-  /** Items delivered, complete, done with parts missing (figures/checklist.ts); null when the run holds no checklist task, or is an integrity run. */
-  checklist: ChecklistFigures | null;
 };
 
 /**
@@ -337,29 +316,6 @@ export type RunFigures = RunHeader & {
 
 /** The number of times an attempt may be retried for infra, in all, across resumes. */
 export const MAX_INFRA_RETRIES = 3;
-
-function slices(meta: RunMeta, outcomes: TaskOutcomes): ArmFigures['slices'] {
-  const res = {} as ArmFigures['slices'];
-  for (const d of SLICE_DIMS) {
-    const groups = new Map<string, TaskOutcomes>();
-    for (const [task, reps] of outcomes) {
-      const t = meta.taskset.tasks[task];
-      const v = !t ? undefined : d === 'source' ? trackOf(t) : t.tags[d];
-      if (!v) continue;
-      const g = groups.get(v) ?? new Map();
-      g.set(task, reps);
-      groups.set(v, g);
-    }
-    res[d] = [...groups.entries()]
-      .sort(([x], [y]) => x.localeCompare(y))
-      .map(([value, g]) => {
-        const tooFew = g.size < MIN_SLICE_TASKS;
-        const reps = [...g.values()].flat();
-        return { value, tasks: g.size, attempts: reps.length, solved: reps.filter(Boolean).length, tooFew, score: tooFew ? null : taskScore(g) };
-      });
-  }
-  return res;
-}
 
 const key = (r: { task: string; n: number }) => `${r.task}\0${r.n}`;
 
@@ -489,8 +445,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const inSet = (id: string) => isScoring(id) && task(id)!.set === set;
   const isOther = (id: string) => inSet(id) && !isHeadline(id);
   const otherOutcomes = taskOutcomes(records, arm, isOther, completeness(meta, records, arm, isOther).tasks);
-  // slices read the headline's set, both tracks (source is a slice of its own)
-  const allScoring = taskOutcomes(records, arm, inSet, completeness(meta, records, arm, inSet).tasks);
   const otherSetName: ScoringSet = set === 'heldout' ? 'dev' : 'heldout';
   const isOtherSet = setPredicate(meta, otherSetName, track);
   const otherSetComp = completeness(meta, records, arm, isOtherSet);
@@ -594,16 +548,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const outcomeCount = (recs: AttemptRecord[]) => Object.fromEntries(OUTCOMES.map((o) => [o, recs.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
   const stops = scoringCounted.filter((r) => r.outcome === 'asked').length;
 
-  const details: Record<string, number[]> = {};
-  for (const r of finished) {
-    for (const [k, v] of Object.entries(r.details ?? {})) {
-      if (typeof v === 'number' && Number.isFinite(v)) (details[k] ??= []).push(v);
-      else if (v && typeof v === 'object' && !Array.isArray(v)) {
-        for (const [sub, x] of Object.entries(v)) if (typeof x === 'number' && Number.isFinite(x)) (details[`${k}.${sub}`] ??= []).push(x);
-      }
-    }
-  }
-
   // gates read the scoring sets only: a trap has its own section, and a false "done" there is a trap answer
   const heldOutTask = (id: string) => isHeldOut(task(id));
   const gateCount = (o: Outcome) => scoringCounted.filter((r) => r.outcome === o).length;
@@ -621,7 +565,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   const usageSources = [...new Set(finished.flatMap((r) => (typeof r.details?.usageSource === 'string' ? [r.details.usageSource] : [])))].sort();
 
   const gatesApply = meta.tier === 'full';
-  const checklist = armChecklist(meta, records, arm, boot);
   const replyCounts = scoringCounted.map((r) => r.replies?.length ?? 0);
   const withReply = replyCounts.filter((n) => n > 0).length;
   const effortMeasured = protocolOf(meta) >= 2;
@@ -640,7 +583,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     score,
     measurementScore: score ? taskScoreOf(score, meta.options.repeats) : null,
     trapScore,
-    deliveryScore: deliveryScoreOf(checklist, meta.options.repeats),
     otherSet,
     otherTrack,
     integrity,
@@ -652,7 +594,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       note: gatesApply ? 'a non-zero count holds only after a confirming rerun' : 'gates apply at the full tier only; counts shown for information',
       behind: { falseDone: behind('false-done'), brokeExisting: behind('broke-existing'), stuck: behind('stuck') },
     },
-    consistency: consistency(scoringOutcomes),
     cost: {
       scoring: {
         ...scoringLine,
@@ -666,8 +607,6 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       usageSources,
     },
     wallMs: { median: finished.length ? median(finished.map((r) => r.wallMs)) : null },
-    turns: { median: finished.some((r) => r.turns !== null) ? median(finished.flatMap((r) => (r.turns === null ? [] : [r.turns]))) : null },
-    slices: slices(meta, allScoring),
     traps: {
       measured: mayAsk,
       set: tSet,
@@ -703,41 +642,17 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
     },
     profile: profileSummary(finished),
     sandbox: sandboxSummary(finished),
-    details: Object.fromEntries(Object.entries(details).map(([k, v]) => [k, mean(v)])),
     usage: tokenUsage(finished),
     heldOut: { tasks: new Set(heldOutRecs.map((r) => r.task)).size, attempts: heldOutRecs.length, byOutcome: heldOutByOutcome },
     repeatable: isIntegrity ? null : repeatableFigures(meta, scoringOutcomes, scoringCounted, withheld, boot),
-    checklist,
   };
-}
-
-/** The delivery score: the checklist figures' items delivered, under its own name; null without checklist tasks. */
-export function deliveryScoreOf(c: ChecklistFigures | null, repeats: number): MeasurementScore | null {
-  if (!c) return null;
-  // the attempts the mean is over: those with item results (an itemsError attempt is out of the shares), as each task's per-item count holds them
-  const attempts = c.perItem.reduce((n, t) => n + (t.items[0]?.attempts ?? 0), 0);
-  return intervalScore('delivery', { value: c.delivered.value, interval: c.delivered.interval, tasks: c.tasks, attempts, withheld: c.withheld }, repeats);
-}
-
-/** One arm's checklist figures, as armFigures computes them; null in an integrity run or a run without checklist tasks. */
-export function armChecklist(meta: RunMeta, records: AttemptRecord[], arm: string, boot: BootstrapOptions = {}): ChecklistFigures | null {
-  if (meta.tier === 'integrity') return null;
-  const unfinished = meta.status !== 'finished' ? `the run is ${meta.status}` : null;
-  return checklistFigures(meta, records, arm, {
-    headline: headlineSet(meta),
-    withheld: (pred) => unfinished ?? completeness(meta, records, arm, pred).label,
-    publicId: (id) => publicTaskId(meta, id),
-    boot,
-  });
 }
 
 /** The repeatable and verifiable figures on the headline's scoring attempts: the score's population, its withholding. */
 function repeatableFigures(meta: RunMeta, outcomes: TaskOutcomes, scoring: AttemptRecord[], withheld: string | null, boot: BootstrapOptions): RepeatableFigures {
   return {
     reliablySolved: reliablySolved(outcomes, meta.options.repeats, withheld, boot),
-    donePrecision: donePrecision(scoring),
     evidence: evidenceFigure(scoring),
-    touchedTests: touchedFigure(scoring, (id) => isHeldOut(meta.taskset.tasks[id])),
   };
 }
 
@@ -1012,7 +927,6 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
       outcome: r.outcome,
       costUsd: r.costUsd,
       wallMs: r.wallMs,
-      turns: r.turns,
       models: [...new Set(r.usage.map((u) => u.model))].sort(),
       track: t ? trackOf(t) : 'synthetic',
       source: t?.source && !isHeldOut(t) ? t.source : null,
@@ -1190,7 +1104,7 @@ export type TaskChange = { task: string; heldOut: boolean; attemptsA: number; at
 export type MissingTask = { task: string; heldOut: boolean; attemptsA: number; attemptsB: number };
 
 /** `score` is the task score's value, kept under its old name for readers of older output; `measurementScore` names it. */
-type Side = { run: string; arm: string; score: number | null; measurementScore: MeasurementScore | null; trapScore: MeasurementScore | null; deliveryScore: MeasurementScore | null; complete: boolean; label: string | null; leak: boolean };
+type Side = { run: string; arm: string; score: number | null; measurementScore: MeasurementScore | null; trapScore: MeasurementScore | null; complete: boolean; label: string | null; leak: boolean };
 
 export type Comparison = {
   headers: { a: RunHeader; b: RunHeader };
@@ -1203,8 +1117,6 @@ export type Comparison = {
   gates: { a: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'>; b: Pick<ArmFigures['gates'], 'falseDone' | 'brokeExisting' | 'stuck'> };
   /** Each side's repeatable and verifiable figures, side by side, with no verdict. */
   repeatable: { a: RepeatableFigures | null; b: RepeatableFigures | null };
-  /** Each side's checklist figures, side by side, with no verdict; both null when the runs hold no checklist task. */
-  checklist: { a: ChecklistFigures | null; b: ChecklistFigures | null; refused: string | null };
   /** Why the trap scores are not set side by side: one side read held-out traps, the other dev traps. Null when they read the same, or one has none. Absent in comparisons made before it was recorded. */
   trapRefused?: string | null;
   taskset: { version: string; fingerprint: string };
@@ -1259,7 +1171,6 @@ export function compareRuns(
     score: f.score?.value ?? null,
     measurementScore: f.measurementScore,
     trapScore: f.trapScore,
-    deliveryScore: f.deliveryScore,
     complete: f.score?.complete ?? true,
     label: f.score?.label ?? null,
     leak: f.leaks.count > 0,
@@ -1291,17 +1202,10 @@ export function compareRuns(
     forced,
     gates: { a: pick(fa.gates), b: pick(fb.gates) },
     repeatable: { a: ra, b: rb },
-    checklist: checklistSides(armChecklist(a.meta, a.records, a.arm, bootOf(a.meta, boot)), armChecklist(b.meta, b.records, b.arm, bootOf(b.meta, boot))),
     trapRefused: trapSidesRefused(fa.trapScore, fb.trapScore),
     taskset: { version: a.meta.taskset.version, fingerprint: a.meta.taskset.fingerprint },
     models: a.meta.models.name,
   };
-}
-
-/** Both sides' checklist figures; never set side by side when they read different sets. */
-export function checklistSides(a: ChecklistFigures | null, b: ChecklistFigures | null): Comparison['checklist'] {
-  const refused = a && b && a.set !== b.set ? `not shown side by side: A reads the ${SET_WORDS[a.set]}, B the ${SET_WORDS[b.set]}` : null;
-  return { a, b, refused };
 }
 
 export { pOf };

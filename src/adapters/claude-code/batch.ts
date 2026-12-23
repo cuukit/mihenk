@@ -16,7 +16,7 @@ import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcr
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit } from '../profile.js';
 import { renderRepoFacts, repoFacts } from '../repo-facts.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
-import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, ModelUsage } from '../types.js';
+import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskResult, Claim, ModelUsage } from '../types.js';
 import { ClaudeCodeAdapter, committedBranchIn, copySessionTranscripts, hasWorkIn, MEMORY_FILE, memoryFileProblem, writeMemoryFile, type ClaudeCodeOptions } from './adapter.js';
 import { ASK_RULE, asksQuestion, callUsage, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 

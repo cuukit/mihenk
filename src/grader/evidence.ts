@@ -1,13 +1,12 @@
 import { FILES_PLACEHOLDER, type Fixture, type TestFilesCommand } from '../tasks/types.js';
 import { matchesAny } from '../util/glob.js';
-import { ALWAYS_PROTECTED, isProtected, type ProtectionSpec } from './protect.js';
+import { ALWAYS_PROTECTED } from './protect.js';
 
 /*
- * Two figures the grader records beside the outcome and never feeds into it
+ * A figure the grader records beside the outcome and never feeds into it
  * (docs/figures.md): whether the branch carries a test of its own that fails
- * on the base's source and passes on the branch (evidence), and which of the
- * repository's existing tests it changed (touched tests). Both read the
- * branch's diff alone, by one rule for every arm.
+ * on the base's source and passes on the branch. It reads the branch's diff
+ * alone, by one rule for every arm.
  */
 
 /**
@@ -33,11 +32,6 @@ export type Evidence = {
   baseExit?: string;
   ms?: number;
 };
-
-/** The pre-existing protected test files the branch modified or deleted, apart from the test files it added. */
-export type TouchedTests =
-  | { measurable: true; modified: string[]; deleted: string[]; added: string[] }
-  | { measurable: false; reason: string; modified: []; deleted: []; added: [] };
 
 export const NO_TEST_PATTERNS = 'the fixture names no test files in protected:';
 export const NO_TEST_FILES_COMMAND = 'the fixture has no test_files command to run a list of test files';
@@ -66,27 +60,10 @@ export function isTestFile(file: string, fixture: Pick<Fixture, 'protected'>): b
   return matchesAny(file, fixture.protected) && !matchesAny(file, [...ALWAYS_PROTECTED]);
 }
 
-/** Whether the fixture names any test file at all; without one, neither figure is measurable. */
+/** Whether the fixture names any test file at all; without one, evidence is not measurable. */
 export function hasTestPatterns(fixture: Pick<Fixture, 'protected'>): boolean {
   // a glob that names a manifest or a config (`package.json`, `packages/*/package.json`) names no test
   return fixture.protected.some((g) => !matchesAny(g, [...ALWAYS_PROTECTED]));
-}
-
-/**
- * What the branch did to the repository's tests. Modified and deleted count
- * only files the grader restores (protected, not released by the fixture or
- * the task): a released test is one the issue may ask to change.
- */
-export function touchedTests(changes: Change[], fixture: Pick<Fixture, 'protected'>, spec: ProtectionSpec): TouchedTests {
-  if (!hasTestPatterns(fixture)) return { measurable: false, reason: NO_TEST_PATTERNS, modified: [], deleted: [], added: [] };
-  const tests = changes.filter((c) => isTestFile(c.path, fixture));
-  const existing = (c: Change) => isProtected(c.path, spec);
-  return {
-    measurable: true,
-    modified: tests.filter((c) => (c.status === 'M' || c.status === 'T') && existing(c)).map((c) => c.path).sort(),
-    deleted: tests.filter((c) => c.status === 'D' && existing(c)).map((c) => c.path).sort(),
-    added: tests.filter((c) => c.status === 'A').map((c) => c.path).sort(),
-  };
 }
 
 /** The branch's test files present on it (added or modified), and the ones the command is given. */

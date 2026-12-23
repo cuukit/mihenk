@@ -111,13 +111,12 @@ describe('the outcome of a task', () => {
           { number: 3, head: 'c', state: 'OPEN', history: [{ event: 'conflicting', at: '' }] },
         ] as never,
       },
-      t0: 0,
       endedMs: 300_000,
       sharedUsd: 1,
       sharedReplies: 2,
       mainGreen: true,
     });
-    expect(s).toMatchObject({ n: 4, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 1, donePrecision: 0.5, wallMs: 120_000, timeToFirstMergeMs: 10_000, solvedPerHour: 30, personActions: { replies: 3, personOnlyOpen: 0 }, cost: { totalUsd: 3, perSolvedUsd: 3 }, conflictsMet: { prs: 2, merged: 1 } });
+    expect(s).toMatchObject({ n: 4, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 1, wallMs: 120_000, personActions: { replies: 3, personOnlyOpen: 0 }, cost: { totalUsd: 3, perSolvedUsd: 3 }, conflictsMet: { prs: 2, merged: 1 } });
     expect(s.mergeOrder.map((m) => m.pr)).toEqual([1, 2]);
   });
 });
@@ -164,7 +163,7 @@ describe('a merge batch run', () => {
     const rec = (await run([fake])).records[0]!;
     // Assert
     expect(outcomes(rec)).toEqual({ [MAX]: 'solved', [MSG]: 'solved', [PICK]: 'solved' });
-    expect(rec).toMatchObject({ solvedOnMain: 3, merged: 3, leftOpen: 0, mainGreen: true, conflictsMet: { prs: 1, merged: 1 }, donePrecision: 1 });
+    expect(rec).toMatchObject({ solvedOnMain: 3, merged: 3, leftOpen: 0, mainGreen: true, conflictsMet: { prs: 1, merged: 1 } });
     expect(rec.mergeOrder).toHaveLength(3);
   }, 180_000);
 

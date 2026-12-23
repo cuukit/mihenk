@@ -1,4 +1,4 @@
-import { MERGE_FIGURE_WORDS, MERGE_FIGURES, type MergeArmFigures, type MergeFigure, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
+import { MERGE_FIGURE_WORDS, shownFigures, type MergeArmFigures, type MergeFigure, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
 import type { MergeValidation } from '../merge/validate.js';
 import type { Paint } from '../ui/ansi.js';
 import { wrapText } from '../ui/wrap.js';
@@ -18,13 +18,8 @@ export function mergeValue(k: MergeFigureKey, x: number | null, n: number): stri
       return `${Number.isInteger(x) ? x : x.toFixed(1)} of ${n}`;
     case 'mainGreen':
       return x === 1 ? 'yes' : x === 0 ? 'no' : `${Math.round(100 * x)}% of repeats`;
-    case 'donePrecision':
-      return `${Math.round(100 * x)}%`;
     case 'wallMs':
-    case 'timeToFirstMergeMs':
       return x < 60_000 ? `${Math.round(x / 1000)}s` : `${(x / 60_000).toFixed(1)}m`;
-    case 'solvedPerHour':
-      return x.toFixed(2);
     case 'costUsd':
     case 'costPerSolvedUsd':
       return `$${x.toFixed(x < 1 ? 4 : 2)}`;
@@ -62,7 +57,7 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
     L.push(`  ${p('brand', scoreText(a.measurementScore))}  ${p('quiet', repeatScoreNote(a.measurementScore))}`);
     for (const x of a.excluded) L.push(p('failed', `  ! kept out of the means, outcomes as graded: ${x}`));
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
-    for (const k of MERGE_FIGURES) {
+    for (const k of shownFigures(a)) {
       const line = `  ${MERGE_FIGURE_WORDS[k]}: ${mergeFigureText(k, a.figures[k], a.n)}`;
       L.push(k === 'solvedOnMain' ? p('brand', line) : line);
     }
@@ -82,7 +77,7 @@ ${a.excluded.length ? html`<ul class="plain">${a.excluded.map((x) => html`<li><s
 <p data-figure="merge-score"><strong>${SCORE_TITLES.merge} ${scoreValueText(a.measurementScore)}</strong> <span class="quiet">(${repeatScoreNote(a.measurementScore)})</span></p>
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
 ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
-<div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${MERGE_FIGURES.map(
+<div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${shownFigures(a).map(
     (k) => html`<tr${k === 'solvedOnMain' ? html` class="headline"` : ''}><th scope="row">${MERGE_FIGURE_WORDS[k]}</th><td>${mergeFigureText(k, a.figures[k], a.n)}</td></tr>`,
   )}</tbody></table></div>
 <ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${a.integrity.filter(flagged).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;

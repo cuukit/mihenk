@@ -120,14 +120,6 @@ describe('the figures object for the report', () => {
     expect(figures().lift[0]!.paired).toMatchObject({ tasks: 2 });
   });
 
-  it('keeps raw counts on a slice too small for a figure', () => {
-    const lonca = figures({}, { noHeldOut: true }).arms.find((a) => a.arm === 'lonca')!;
-    const high = lonca.slices.complexity.find((s) => s.value === 'high')!;
-    expect(high).toMatchObject({ tasks: 2, attempts: 6, tooFew: true, score: null });
-    expect(high.solved).toBeGreaterThanOrEqual(0);
-    expect(lonca.slices.complexity.find((s) => s.value === 'low')).toMatchObject({ tasks: 16, tooFew: false });
-  });
-
   it('counts held-out attempts behind a gate without naming them, and gives their rows no detail', () => {
     const f = figures();
     for (const a of f.arms) {
@@ -138,15 +130,6 @@ describe('the figures object for the report', () => {
     expect(held.every((r) => r.detail === null)).toBe(true);
     expect(f.arms[0]!.heldOut).toMatchObject({ tasks: 2, attempts: 6 });
   });
-
-  it('flattens nested numeric figures the tool reported', () => {
-    const d = figures().arms[0]!.details;
-    expect(Object.keys(d).sort()).toEqual(['loncaCostUsd', 'rounds', 'stageCosts.implement', 'stageCosts.plan']);
-    expect(d.rounds).toBe(2);
-    expect(d['stageCosts.plan']).toBeCloseTo(0.002);
-    expect(d['stageCosts.implement']).toBeCloseTo(0.01);
-    expect(d.loncaCostUsd).toBeCloseTo(0.013);
-  });
 });
 
 describe('the HTML report', () => {
@@ -154,13 +137,10 @@ describe('the HTML report', () => {
 
   it('has every section, in order', () => {
     const ids = [...full.matchAll(/<section[^>]* id="([^"]+)"/g)].map((m) => m[1]);
-    expect(ids).toEqual(['conditions', 'repeatable', 'gates', 'arms', 'outcomes', 'slices', 'consistency', 'traps', 'cost', 'tasks', 'limits']);
+    expect(ids).toEqual(['conditions', 'repeatable', 'gates', 'arms', 'outcomes', 'traps', 'cost', 'tasks', 'limits']);
     expect(full).toContain('data-figure="score"');
     expect(full).toContain('Task score of');
     expect(full).not.toContain('Mihenk score');
-    expect(full).toContain('too few tasks for a figure');
-    expect(full).toContain('loncaCostUsd');
-    expect(full).toContain('Mihenk’s recomputed cost, list price');
     expect(full).toContain('provider overloaded: API Error: 529');
     expect(full.indexOf('id="limits"')).toBeGreaterThan(full.indexOf('id="tasks"'));
   });
@@ -269,7 +249,7 @@ describe('traps and the questions asked', () => {
     expect(fig.arms[2]!.traps.askedRate).toBeNull();
     expect(page.match(/data-figure="not-measured"/g)).toHaveLength(2);
     expect(page).toContain('not measured: this arm is not told it may ask');
-    expect(text).toMatch(/traps, false stops {2}not measured: this arm is not told it may ask/);
+    expect(text).toMatch(/false stops {2}not measured: this arm is not told it may ask/);
   });
 
   it('lists every question for a person to judge, escaped, with held-out ones only counted (abuse case)', () => {
@@ -431,7 +411,6 @@ describe('the repeatable and verifiable figures in the reports', () => {
         grader: {
           ...grader,
           evidence: { result: r.n === 1 ? ('yes' as const) : ('no' as const), reason: '', files: [], ran: [] },
-          touchedTests: { measurable: true as const, modified: r.n === 2 ? ['test/cart.test.js'] : [], deleted: [], added: [] },
         },
       };
     });
@@ -448,23 +427,18 @@ describe('the repeatable and verifiable figures in the reports', () => {
     expect(page.indexOf('id="repeatable"')).toBeGreaterThan(page.indexOf('data-figure="score"'));
     expect(page.indexOf('id="repeatable"')).toBeLessThan(page.indexOf('id="gates"'));
     expect(page).toContain('Repeatable and verifiable work');
-    for (const k of ['reliablySolved', 'donePrecision', 'evidence', 'touchedTests'] as const) {
+    for (const k of ['reliablySolved', 'evidence'] as const) {
       expect(page).toContain(`data-figure="${k}"`);
       expect(text).toContain(REPEATABLE_WORDS[k]);
     }
     expect(text).toContain(`${REPEATABLE_WORDS.title}  ${REPEATABLE_WORDS.intro}`);
-    expect(text).toMatch(/existing tests touched {2}1 of 3 attempts \(33%\): dev-1#2 · \d+ not measured/);
     expect(text).toContain('it measures presence, not relevance');
-    expect(text).toContain('information, not a fault');
   });
 
-  it('shows the figures in report --json with old records as not measured', () => {
+  it('shows the figures in report --json', () => {
     const lonca = figures({}, { noHeldOut: true }).arms.find((a) => a.arm === 'lonca')!;
     const json = JSON.parse(JSON.stringify(lonca)) as typeof lonca;
-    expect(json.repeatable!.touchedTests).toMatchObject({ of: 0, share: null });
-    expect(json.repeatable!.touchedTests.notMeasured).toBeGreaterThan(0);
     expect(json.repeatable!.reliablySolved).toMatchObject({ measured: true, repeats: 3 });
-    expect(renderRun(plain, figures({}, { noHeldOut: true }))).toContain('existing tests touched  none measured');
   });
 
   it('says "not measured (one repeat)" for a run of one repeat', () => {
@@ -566,5 +540,35 @@ describe('the terminal report at a width', () => {
     const narrow = reports().run(80);
     expect(narrow).not.toMatch(/\x1b\[[0-9;]*\n/);
     expect(narrow).not.toMatch(/\x1b(?!\[[0-9;]*m)/);
+  });
+});
+
+describe('retired measurements', () => {
+  const RETIRED = [/done precision/i, /existing tests touched/i, /touchedTests/, /consistency/i, /histogram/i, /by (complexity|area|kind|source)/i, /too few tasks for a figure/i, /\bturns\b/i, /delivery score/i, /checklist/i, /items delivered/i, /stageCosts|loncaCostUsd/];
+  // records of before the retirement: checklist items, touched tests, turns and the adapter's own numbers
+  const old = (id: string, reply = false) => {
+    const { meta, records } = fixture({ id }, { noHeldOut: true });
+    const items = [{ id: 'i1', passed: true, exit: 'exit 0' }];
+    const grader = { installOk: true, existingPassed: true, hiddenPassed: true, existingExit: 'exit 0', hiddenExit: 'exit 0', items, suitePassed: true, touchedTests: { measurable: true, modified: ['test/a.test.js'], deleted: [], added: [] } };
+    return { meta, records: records.map((r, i) => ({ ...r, turns: 12, items, grader, ...(i === 0 && reply ? { replies: [{ question: 'Which one?', answer: 'You decide.' }] } : {}) }) as AttemptRecord) };
+  };
+  const outputs = (reply = false) => {
+    const a = old('run-a', reply);
+    const b = old('run-b', reply);
+    const fig = runFigures(a.meta, a.records, BOOT);
+    const cmp = compareRuns({ ...a, arm: 'lonca' }, { ...b, arm: 'lonca' }, { margin: 10, resamples: 200 });
+    return { terminal: renderRun(painter('none'), fig), page: renderRunHtml(fig), json: JSON.stringify(fig), compare: renderComparison(painter('none'), cmp), comparePage: renderComparisonHtml(cmp), compareJson: JSON.stringify(cmp) };
+  };
+
+  it('are in no report, page, comparison or JSON, though old records still hold what they were read from', () => {
+    for (const [where, text] of Object.entries(outputs())) for (const re of RETIRED) expect(re.exec(text)?.[0], `${where}: ${re}`).toBeUndefined();
+  });
+
+  it('the human-effort line is printed only when there was a reply', () => {
+    const [none, some] = [outputs(), outputs(true)];
+    expect(none.terminal).not.toMatch(/human effort/i);
+    expect(none.page).not.toContain('data-figure="human-effort"');
+    expect(some.terminal).toMatch(/human effort {2}0\.\d\d standing replies per scoring attempt/);
+    expect(some.page).toContain('data-figure="human-effort"');
   });
 });

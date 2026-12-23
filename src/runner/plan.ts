@@ -16,7 +16,8 @@ export function selectTasks(repo: TaskRepo, sets: TaskSet[], ids: string[] | nul
     if (merge.length) throw new Error(`merge tasks run only in their merge batch (\`mihenk merge-batch\`, docs/merge-batch.md): ${merge.join(', ')}`);
     return ids;
   }
-  return repo.taskIds.filter((id) => sets.includes(repo.tasks.get(id)!.spec.set));
+  // a retired checklist task runs only when it is named (docs/design.md, "Retired measurements")
+  return repo.taskIds.filter((id) => sets.includes(repo.tasks.get(id)!.spec.set) && !repo.tasks.get(id)!.spec.retiredChecklist);
 }
 
 /**

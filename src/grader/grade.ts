@@ -7,16 +7,13 @@ import { describeExit, exec, type ExecResult } from '../util/exec.js';
 import { git, gitTry } from '../util/git.js';
 import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, whenNoTools } from '../util/private.js';
 import { isNoSpace } from '../util/disk.js';
-import { hashTree } from '../util/fs.js';
 import { timed } from '../util/timings.js';
 import { withGradingTmp } from '../util/tmp.js';
 import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
 import { dependencyChange, dependencyNote, unresolvedImports } from './manifests.js';
-import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, touchedTests, type Evidence, type TouchedTests } from './evidence.js';
-import type { GradeFacts, ItemResult } from './outcome.js';
-import { itemArgv, repoPathOf } from '../tasks/checklist.js';
-import type { ChecklistItem, Fixture } from '../tasks/types.js';
-import { clearAncestors, copyBaseProtected, isProtected, protectionFor, removeEscapingLinks, restoreProtected, snapshotProtected, walkEntries, type BaseProtected, type ProtectionSpec } from './protect.js';
+import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, type Evidence } from './evidence.js';
+import type { GradeFacts } from './outcome.js';
+import { clearAncestors, isProtected, protectionFor, removeEscapingLinks, walkEntries, type ProtectionSpec } from './protect.js';
 
 export type GradeResult = GradeFacts & {
   diff: string;
@@ -24,7 +21,7 @@ export type GradeResult = GradeFacts & {
   existingExit: string | null;
   hiddenExit: string | null;
   /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
-  timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null; evidenceMs?: number | null; itemsMs?: number };
+  timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null; evidenceMs?: number | null };
   /**
    * The machine, not the branch, stopped the grading: a clone that failed or a
    * full disk, with git's or the system's own words. `validate` reports it as
@@ -35,38 +32,11 @@ export type GradeResult = GradeFacts & {
   cleaned?: { escapingLinks: string[]; protectedRestored: number; protectedRemoved: string[]; hiddenCollisions: string[] };
   /**
    * Reported beside the outcome, never part of it (grader/evidence.ts):
-   * whether the branch's own tests fail on the base and pass on the branch,
-   * and which existing tests it modified, deleted or added. Absent when the
-   * branch could not be cloned.
+   * whether the branch's own tests fail on the base and pass on the branch.
+   * Absent when the branch could not be cloned.
    */
   evidence?: Evidence;
-  touchedTests?: TouchedTests;
-  /**
-   * A checklist task's items, each run on its own after the whole hidden
-   * suite (docs/checklist.md). Absent when the hidden step was not reached
-   * (the branch did not install or build, the grader failed), or on any
-   * other task.
-   */
-  items?: ItemResult[];
-  /**
-   * A checklist task's whole hidden suite on its own: true or false when it
-   * ran, null when it did not (the items-only grade, a failed lay or build).
-   * `hiddenPassed` is it and every item; validate holds the two to agree.
-   */
-  suitePassed?: boolean | null;
-  /** An items-only grade (GradeInput.itemsOnly): only `items` means anything. */
-  itemsOnly?: boolean;
 };
-
-/**
- * The item step's shared time: the fixture's limit times this. The items run
- * the suite's own files, split, which together passed within one limit on the
- * reference (validate); the second limit pays for a runner's start-up per
- * item and for one item that hangs, which then costs at most one limit.
- */
-export const ITEM_BUDGET_FACTOR = 2;
-/** The least an item's short limit is when the hidden suite itself timed out (the limit divided by the items, never above the limit). */
-export const SHORT_ITEM_MS = 30_000;
 
 export type GradeInput = {
   task: LoadedTask;
@@ -84,12 +54,6 @@ export type GradeInput = {
   noEvidence?: boolean;
   /** The evidence step's limit per command; default the fixture's test limit. */
   evidenceTimeoutMs?: number;
-  /**
-   * A checklist task's items alone, on the branch of an attempt that did not
-   * claim done (docs/checklist.md): no existing tests, no evidence, no hidden
-   * suite. The result's items feed the item figures and nothing else.
-   */
-  itemsOnly?: boolean;
 };
 
 /** Whether the untouched base installs; asked once per fixture and process. */
@@ -253,7 +217,7 @@ function firstAndLast(message: string): string {
 
 export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
   if (!i.whileToolsRun) await whenNoTools();
-  // a temp dir of the grading's own, made once no tool runs; the hidden step, each checklist item and each evidence side get a fresh one inside it
+  // a temp dir of the grading's own, made once no tool runs; the hidden step and each evidence side get a fresh one inside it
   const r = await withGradingTmp(() => gradeOnce(i));
   if (r.setupError) return r;
   // a failed step whose output names a full disk failed for the machine, not for the branch
@@ -269,7 +233,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
   const root = await privateDir('grade');
   registerSensitive(root);
   let log = `grading ${i.task.spec.id} branch ${i.branch} against base ${i.baseSha}\n`;
-  const base: GradeResult = { installOk: false, existingPassed: false, hiddenPassed: false, diff: '', log, existingExit: null, hiddenExit: null, ...(i.itemsOnly ? { itemsOnly: true } : {}) };
+  const base: GradeResult = { installOk: false, existingPassed: false, hiddenPassed: false, diff: '', log, existingExit: null, hiddenExit: null };
   const cleaned = { escapingLinks: [] as string[], protectedRestored: 0, protectedRemoved: [] as string[], hiddenCollisions: [] as string[] };
   const timings: NonNullable<GradeResult['timings']> = { installMs: [], buildMs: [], existingMs: null, hiddenMs: null };
   try {
@@ -286,7 +250,6 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     // each clone is a clean checkout of the branch's commit, so it differs from the base exactly where the commits do
     const changes = parseNameStatus(await git(work, ['diff', '--name-status', '-z', '--no-renames', i.baseSha, 'HEAD']));
     const changed = new Set(changes.map((c) => c.path));
-    base.touchedTests = touchedTests(changes, fixture.spec, spec);
     // recorded, never acted on: the dependency files are restored with every other protected path below
     try {
       const dep = await dependencyChange(work, i.baseSha, changed);
@@ -332,17 +295,6 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       log += `== build (${what})\n${b.log}`;
       return b.ok;
     };
-    const items = i.task.spec.items;
-    if (i.itemsOnly && !items) return { ...base, graderError: 'an items-only grade is for a checklist task', log, cleaned };
-    let existing: ExecResult | null = null;
-    let existingPassed = false;
-    let evidence = base.evidence;
-    if (i.itemsOnly) {
-      // the outcome is not graded here: only the items, in the hidden clone below
-      log += '== items only (the attempt did not claim done): no existing tests, no evidence, no hidden suite\n';
-      evidence = { ...evidence, reason: 'an items-only grade' };
-      await rm(work, { recursive: true, force: true });
-    } else {
     const inst = await prep(work);
     if (!inst.ok) {
       const baseOk = await baseInstallsCleanly(fixture);
@@ -352,16 +304,16 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       return { ...base, installOk: true, buildOk: false, baseBuildOk: await baseBuilds(fixture, i.signal), log, cleaned };
     }
     const env = graderEnv(work);
-    const ex = await timed('grade: existing tests', () => exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true }));
-    existing = ex;
-    timings.existingMs = ex.ms;
-    log += section('existing tests', ex, fixture.spec.test);
-    if (ex.spawnError) return { ...base, graderError: `the test command could not start: ${ex.spawnError}`, log, cleaned };
-    existingPassed = ex.code === 0;
-    unresolvedIn('existing', ex);
+    const existing = await timed('grade: existing tests', () => exec(fixture.spec.test, { cwd: work, env, timeoutMs, signal: i.signal, track: true }));
+    timings.existingMs = existing.ms;
+    log += section('existing tests', existing, fixture.spec.test);
+    if (existing.spawnError) return { ...base, graderError: `the test command could not start: ${existing.spawnError}`, log, cleaned };
+    const existingPassed = existing.code === 0;
+    unresolvedIn('existing', existing);
 
     // A clone of its own for each side: the existing tests ran the tool's code in this one.
     await rm(work, { recursive: true, force: true });
+    let evidence = base.evidence;
     if (!evidenceDecided) {
       if (i.noEvidence) evidence = { ...evidence, reason: 'not run here' };
       else if (i.signal?.aborted) evidence = { ...evidence, reason: 'the grade was stopped' };
@@ -372,13 +324,10 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
         timings.evidenceMs = evidence.ms ?? null;
       }
     }
-    }
     base.evidence = evidence;
 
     let hiddenPassed: boolean | null = null;
-    let suitePassed: boolean | null = null;
     let hiddenR: ExecResult | null = null;
-    let itemResults: ItemResult[] | undefined;
     const gradeCmd = i.task.spec.grade?.hidden;
     if (gradeCmd && !i.signal?.aborted) {
       // A clone of its own, made after the evidence step's are gone: no tool code runs beside the hidden tests.
@@ -388,15 +337,6 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       } catch (e) {
         const msg = e instanceof GraderError ? e.message : `cannot clone branch ${i.branch}: ${firstAndLast((e as Error).message)}`;
         return { ...base, graderError: msg, ...(e instanceof GraderError ? {} : { setupError: msg }), log, cleaned };
-      }
-      // the base's protected files, out of git before the branch's install or build can run here: what each checklist item gets back
-      let baseProtected: BaseProtected | null = null;
-      if (items) {
-        try {
-          baseProtected = await timed('grade: protected base copy', () => copyBaseProtected(hwork, i.baseSha, spec, inBase, path.join(root, 'protected-base')));
-        } catch (e) {
-          return { ...base, graderError: `the base's protected files could not be copied: ${(e as Error).message.split('\n')[0]}`, log, cleaned };
-        }
       }
       // a fresh temp dir: nothing the branch's code left in the existing step's reaches the hidden tests
       const early = await withGradingTmp(async (): Promise<GradeResult | undefined> => {
@@ -408,88 +348,32 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
         } catch (e) {
           return { ...base, graderError: `the hidden tests could not be read: ${(e as Error).message.split('\n')[0]}`, log, cleaned };
         }
-        // the decrypted copy outlives the first lay for a checklist task: each item's lay is checked against this
-        let hiddenSum = '';
-        if (items) {
-          try {
-            hiddenSum = await hashTree(hidden.dir);
-          } catch (e) {
-            await hidden.cleanup();
-            return { ...base, graderError: `the hidden tests could not be read: ${(e as Error).message.split('\n')[0]}`, log, cleaned };
-          }
-        }
-        // kept until a checklist task's items have run, each laying the hidden files again; any other task's goes once they are laid
-        let released = false;
-        const release = async () => {
-          if (released) return;
-          released = true;
-          await hidden!.cleanup();
-        };
+        let overlayError: string | null = null;
         try {
-          let overlayError: string | null = null;
-          try {
-            cleaned.hiddenCollisions = await timed('grade: lay hidden files', () => clearHiddenPaths(hwork, hidden!.dir, baseDirsOf(inBase)));
-            if (cleaned.hiddenCollisions.length) log += `== removed from the branch at the hidden paths: ${cleaned.hiddenCollisions.join(', ')}\n`;
-            await layHidden(hwork, hidden.dir);
-          } catch (e) {
-            // The paths were cleared first: what still fails here is the branch's content.
-            overlayError = (e as Error).message.split('\n')[0]!;
-          } finally {
-            if (!items) await release();
-          }
-          if (overlayError) {
-            log += `== hidden tests: could not be laid over the branch (${overlayError}): counted as failed\n`;
-            hiddenPassed = false;
-            if (items) itemResults = itemsNotRun(items, 'the hidden files could not be laid over the branch');
-          } else if (!(await build(hwork, 'the branch with the hidden files'))) {
-            // the same branch built in the first clone: only the hidden files differ here, so the hidden tests fail
-            log += '== hidden tests: the build failed with the hidden files laid over the branch: counted as failed\n';
-            hiddenPassed = false;
-            if (items) itemResults = itemsNotRun(items, 'the build failed with the hidden files laid over the branch');
-          } else {
-            // the tree's entries as the suite meets them: what appears or changes kind after this is the code under test's
-            const snap = baseProtected ? await timed('grade: protected snapshot', () => snapshotProtected(hwork, baseProtected!, inBase)) : null;
-            if (!i.itemsOnly) {
-              const hr = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));
-              hiddenR = hr;
-              timings.hiddenMs = hr.ms;
-              log += section('hidden tests', hr, gradeCmd);
-              if (hr.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hr.spawnError}`, log, cleaned };
-              hiddenPassed = hr.code === 0;
-              unresolvedIn('hidden', hr);
-              if (items) suitePassed = hiddenPassed;
-            }
-            if (items) {
-              // a suite that timed out says the branch hangs somewhere: each item then gets a short limit, so one hang cannot spend the budget
-              const budgetMs = timeoutMs * ITEM_BUDGET_FACTOR;
-              const itemMs = hiddenR?.timedOut ? Math.min(timeoutMs, Math.max(SHORT_ITEM_MS, Math.ceil(timeoutMs / items.length))) : timeoutMs;
-              const run = await timed('grade: checklist items', () =>
-                runItems({
-                  items,
-                  fixture: fixture.spec,
-                  work: hwork,
-                  hiddenDir: hidden!.dir,
-                  hiddenSum,
-                  baseDirs: baseDirsOf(inBase),
-                  protect: async () => {
-                    const r = await restoreProtected(hwork, snap!, spec);
-                    if (r.restored.length || r.removed.length) log += `== protected put back: ${r.restored.length} restored${r.restored.length ? ` (${r.restored.join(', ')})` : ''}, ${r.removed.length} added removed${r.removed.length ? ` (${r.removed.join(', ')})` : ''}\n`;
-                  },
-                  budgetMs,
-                  itemMs,
-                  signal: i.signal,
-                  log: (x) => (log += x),
-                }),
-              );
-              if ('error' in run) return { ...base, graderError: run.error, log, cleaned };
-              itemResults = run.results;
-              timings.itemsMs = run.ms;
-              // solved only when every item passes too (docs/checklist.md)
-              if (!i.itemsOnly) hiddenPassed = hiddenPassed! && itemResults.every((x) => x.passed);
-            }
-          }
+          cleaned.hiddenCollisions = await timed('grade: lay hidden files', () => clearHiddenPaths(hwork, hidden!.dir, baseDirsOf(inBase)));
+          if (cleaned.hiddenCollisions.length) log += `== removed from the branch at the hidden paths: ${cleaned.hiddenCollisions.join(', ')}\n`;
+          await layHidden(hwork, hidden.dir);
+        } catch (e) {
+          // The paths were cleared first: what still fails here is the branch's content.
+          overlayError = (e as Error).message.split('\n')[0]!;
         } finally {
-          await release();
+          await hidden.cleanup();
+        }
+        if (overlayError) {
+          log += `== hidden tests: could not be laid over the branch (${overlayError}): counted as failed\n`;
+          hiddenPassed = false;
+        } else if (!(await build(hwork, 'the branch with the hidden files'))) {
+          // the same branch built in the first clone: only the hidden files differ here, so the hidden tests fail
+          log += '== hidden tests: the build failed with the hidden files laid over the branch: counted as failed\n';
+          hiddenPassed = false;
+        } else {
+          const hr = await timed('grade: hidden tests', () => exec(gradeCmd, { cwd: hwork, env: graderEnv(hwork), timeoutMs, signal: i.signal, track: true }));
+          hiddenR = hr;
+          timings.hiddenMs = hr.ms;
+          log += section('hidden tests', hr, gradeCmd);
+          if (hr.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hr.spawnError}`, log, cleaned };
+          hiddenPassed = hr.code === 0;
+          unresolvedIn('hidden', hr);
         }
         return undefined;
       });
@@ -504,16 +388,12 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       hiddenPassed,
       diff,
       log,
-      existingExit: existing ? describeExit(existing) : null,
+      existingExit: describeExit(existing),
       hiddenExit: hiddenR ? describeExit(hiddenR) : null,
       timings,
       cleaned,
       evidence,
-      touchedTests: base.touchedTests,
       ...(base.dependencies ? { dependencies: base.dependencies } : {}),
-      ...(itemResults ? { items: itemResults } : {}),
-      ...(items ? { suitePassed } : {}),
-      ...(i.itemsOnly ? { itemsOnly: true } : {}),
     };
   } catch (e) {
     const msg = (e as Error).message;
@@ -523,85 +403,6 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     if (i.whileToolsRun) removeSensitiveLater(root);
     else await timed('grade: remove folders', () => removeSensitive(root));
   }
-}
-
-function itemsNotRun(items: ChecklistItem[], why: string): ItemResult[] {
-  return items.map((x) => ({ id: x.id, passed: false, exit: `not run: ${why}` }));
-}
-
-type ItemsJob = {
-  items: ChecklistItem[];
-  fixture: Fixture;
-  work: string;
-  hiddenDir: string;
-  /** The decrypted hidden files' hash, taken when they were materialised. */
-  hiddenSum: string;
-  baseDirs: Set<string>;
-  /** The base's protected files put back, and protected or escaping entries that appeared since the suite started removed, in the hidden clone. */
-  protect: () => Promise<void>;
-  /** The whole item step's time, shared by the items in order. */
-  budgetMs: number;
-  /** One item's limit, cut to what is left of the budget. */
-  itemMs: number;
-  signal?: AbortSignal;
-  log: (s: string) => void;
-};
-
-/** Errors a lay meets from what the branch's code left at a hidden path; any other is the machine's. */
-const PATH_ERRORS = new Set(['ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'ENOTEMPTY', 'ELOOP', 'EACCES', 'EPERM']);
-
-/**
- * Each checklist item on its own, in order, in the hidden clone: the
- * decrypted hidden files checked against their hash, the protected paths
- * restored, the hidden files cleared and laid again (nothing an earlier run
- * changed reaches the next), then the fixture's test_files command with that
- * item's files alone. A separate process per item, its limit cut to what is
- * left of the shared budget: a file that throws at import, exits or hangs
- * fails its own item and no other. An error is Mihenk's, the machine's or the
- * fixture's (a command that cannot start) and fails the grading.
- */
-async function runItems(j: ItemsJob): Promise<{ results: ItemResult[]; ms: number } | { error: string }> {
-  const t0 = Date.now();
-  const tf = j.fixture.testFiles;
-  if (!tf) return { error: "a checklist task's fixture has no test_files command to run an item's files" };
-  const results: ItemResult[] = [];
-  for (const item of j.items) {
-    const left = j.budgetMs - (Date.now() - t0);
-    if (left <= 0) {
-      j.log(`== item ${item.id}: not run, the item step's ${Math.round(j.budgetMs / 1000)} s were spent\n`);
-      results.push({ id: item.id, passed: false, exit: `not run: the item step's time budget (${Math.round(j.budgetMs / 1000)} s) was spent` });
-      continue;
-    }
-    // what the branch's code did while an earlier item ran must not reach the next one's hidden files
-    try {
-      if ((await hashTree(j.hiddenDir)) !== j.hiddenSum) return { error: `the decrypted hidden files changed between item runs (before ${item.id}): nothing graded from them counts` };
-    } catch (e) {
-      return { error: `the decrypted hidden files could not be read before ${item.id}: ${(e as Error).message.split('\n')[0]}` };
-    }
-    let step = 'the protected paths could not be put back';
-    try {
-      await j.protect();
-      step = 'the hidden files could not be laid again';
-      await clearHiddenPaths(j.work, j.hiddenDir, j.baseDirs);
-      await layHidden(j.work, j.hiddenDir);
-    } catch (e) {
-      const msg = (e as Error).message.split('\n')[0]!;
-      const code = (e as NodeJS.ErrnoException).code;
-      j.log(`== item ${item.id}: ${step} (${code ?? 'no code'}: ${msg})\n`);
-      // a full disk or an error that is not about a path is the machine's, never the item's
-      if (isNoSpace(msg) || code === 'ENOSPC' || !code || !PATH_ERRORS.has(code)) return { error: `${step} for ${item.id}: ${msg}` };
-      // what the previous item's run left at a protected or hidden path is the branch's code at work
-      results.push({ id: item.id, passed: false, exit: `not run: ${step} (${msg})` });
-      continue;
-    }
-    const argv = itemArgv(tf, item.tests.map(repoPathOf));
-    // a fresh temp dir per item, as the hidden files are laid again: nothing an earlier item's run left there reaches this one
-    const r = await withGradingTmp(() => exec(argv, { cwd: j.work, env: graderEnv(j.work), timeoutMs: Math.min(j.itemMs, left), signal: j.signal, track: true }));
-    j.log(section(`item ${item.id} (${item.title})`, r, argv));
-    if (r.spawnError) return { error: `the test_files command could not start for item ${item.id}: ${r.spawnError}` };
-    results.push({ id: item.id, passed: r.code === 0, exit: describeExit(r) });
-  }
-  return { results, ms: Date.now() - t0 };
 }
 
 type EvidenceJob = {

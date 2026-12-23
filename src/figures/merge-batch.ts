@@ -20,10 +20,7 @@ export const MERGE_FIGURES = [
   'merged',
   'leftOpen',
   'undelivered',
-  'donePrecision',
   'wallMs',
-  'timeToFirstMergeMs',
-  'solvedPerHour',
   'personReplies',
   'personOnlyOpen',
   'costUsd',
@@ -39,10 +36,7 @@ export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
   merged: 'merged, of N: pull requests merged',
   leftOpen: 'left open, of N: pull requests open at the end',
   undelivered: 'undelivered, of N: no pull request',
-  donePrecision: 'done precision: of the merged pull requests, the share solved',
   wallMs: 'wall time from t0',
-  timeToFirstMergeMs: 'time to the first merge',
-  solvedPerHour: 'solved per hour of wall time',
   personReplies: 'person actions: standing replies given',
   personOnlyOpen: 'person actions: person-only questions left open',
   costUsd: 'cost of the batch',
@@ -105,6 +99,12 @@ export const MERGE_LIMITS = [
   "The fanout reference hands the baseline Mihenk's own orchestration (N sessions at once): a script, not a product, never a headline.",
 ];
 
+/** The figures a report shows for an arm: conflicts only when some repeat met one. */
+export function shownFigures(a: MergeArmFigures): MergeFigureKey[] {
+  const met = a.figures.conflictsMet.values.some((x) => !!x);
+  return MERGE_FIGURES.filter((k) => met || (k !== 'conflictsMet' && k !== 'conflictsMerged'));
+}
+
 function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
   switch (k) {
     case 'solvedOnMain':
@@ -117,14 +117,8 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
       return r.leftOpen;
     case 'undelivered':
       return r.undelivered;
-    case 'donePrecision':
-      return r.donePrecision;
     case 'wallMs':
       return r.wallMs;
-    case 'timeToFirstMergeMs':
-      return r.timeToFirstMergeMs;
-    case 'solvedPerHour':
-      return r.solvedPerHour;
     case 'personReplies':
       return r.personActions.replies;
     case 'personOnlyOpen':

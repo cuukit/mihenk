@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { comparePaired, flips, MIN_PAIRED_TASKS, PAIRED_METHOD, verdictOf } from '../src/figures/compare.js';
-import { armFigures, assertComparable, ceilingOf, ComparisonRefused, compareRuns, declaredMargin, MIN_SLICE_TASKS, oneHourOf, profileSummary, runFigures } from '../src/figures/index.js';
-import { ceilingLine, donePrecision, evidenceFigure, RELIABLE_BOOTSTRAP_METHOD, RELIABLE_EXACT_METHOD, reliablySolved, touchedFigure } from '../src/figures/repeatable.js';
+import { armFigures, assertComparable, ceilingOf, ComparisonRefused, compareRuns, declaredMargin, oneHourOf, profileSummary, runFigures } from '../src/figures/index.js';
+import { ceilingLine, evidenceFigure, RELIABLE_BOOTSTRAP_METHOD, RELIABLE_EXACT_METHOD, reliablySolved } from '../src/figures/repeatable.js';
 import { integrityLabel, integrityNext, integrityRetried, integrityState, integrityVerdict } from '../src/figures/integrity.js';
-import { BOOTSTRAP_METHOD, consistency, EXACT_METHOD, taskScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
+import { BOOTSTRAP_METHOD, EXACT_METHOD, taskScore, scoreInterval, type TaskOutcomes } from '../src/figures/score.js';
 import { binomialCdf, clopperPearson, percentileInterval, quantileSorted, rng } from '../src/figures/stats.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
@@ -113,15 +113,6 @@ describe('task score', () => {
   it('a mixed outcome keeps the bootstrap and says so', () => {
     const ci = scoreInterval(outcomes({ a: [true, false], b: [true], c: [false] }), { resamples: 500 })!;
     expect(ci.method).toBe(BOOTSTRAP_METHOD);
-  });
-});
-
-describe('consistency', () => {
-  it('counts tasks always, never and sometimes solved', () => {
-    const c = consistency(outcomes({ a: [true, true], b: [false, false], c: [true, false], d: [true, false, false, false] }));
-    expect(c).toMatchObject({ tasks: 4, allSolved: 1, noneSolved: 1, mixed: 2, mixedShare: 0.5 });
-    expect(c.histogram.find((h) => h.p === '(0, 0.25]')!.tasks).toBe(1);
-    expect(c.histogram.find((h) => h.p === '(0.25, 0.5]')!.tasks).toBe(1);
   });
 });
 
@@ -266,28 +257,6 @@ describe('arm figures', () => {
     expect(armFigures(meta, known, 'x', { resamples: 10 }).cost.scoring).toMatchObject({ total: expect.closeTo(0.3), perAttempt: expect.closeTo(0.15), perSolvedTask: expect.closeTo(0.3), unknownAttempts: 0 });
     const unknown = [...known, fakeRecord({ task: 'a', n: 3, outcome: 'solved', costUsd: null })];
     expect(armFigures(meta, unknown, 'x', { resamples: 10 }).cost.scoring).toMatchObject({ perSolvedTask: null, unknownAttempts: 1 });
-  });
-
-  it('shows a slice only from 15 tasks up, otherwise "too few"', () => {
-    // Arrange: 15 low tasks, 3 high
-    const tasks: Record<string, TaskMeta> = {};
-    const recs: AttemptRecord[] = [];
-    for (let i = 0; i < MIN_SLICE_TASKS; i++) {
-      tasks[`l${i}`] = tm('dev', 'low');
-      recs.push(fakeRecord({ task: `l${i}`, n: 1, outcome: i < 5 ? 'solved' : 'false-done' }));
-    }
-    for (let i = 0; i < 3; i++) {
-      tasks[`h${i}`] = tm('dev', 'high');
-      recs.push(fakeRecord({ task: `h${i}`, n: 1, outcome: 'solved' }));
-    }
-    // Act
-    const f = armFigures(fakeMeta({ taskset: { version: '1', fingerprint: 'f', tasks } }), recs, 'x', { resamples: 10 });
-    // Assert
-    expect(f.slices.complexity).toEqual([
-      { value: 'high', tasks: 3, attempts: 3, solved: 3, tooFew: true, score: null },
-      { value: 'low', tasks: 15, attempts: 15, solved: 5, tooFew: false, score: expect.closeTo(33.33, 1) },
-    ]);
-    expect(f.slices.area).toEqual([{ value: 'backend', tasks: 18, attempts: 18, solved: 8, tooFew: false, score: expect.closeTo(44.44, 1) }]);
   });
 
   it('gates apply at the full tier only', () => {
@@ -637,7 +606,6 @@ describe('repeatable and verifiable figures', () => {
     hiddenExit: 'exit 0',
     ...over,
   });
-  const touched = (modified: string[], deleted: string[] = [], added: string[] = []) => ({ measurable: true as const, modified, deleted, added });
 
   it('reliably solved: the share of tasks solved in every repeat, with a bootstrap over tasks', () => {
     // Arrange: a and d always solved, b mixed, c never
@@ -675,18 +643,6 @@ describe('repeatable and verifiable figures', () => {
     expect(complete.repeatable!.reliablySolved).toMatchObject({ solved: 1, tasks: 2, share: 0.5, withheld: null });
   });
 
-  it('done precision: only attempts that claimed done, and a leak among them is not solved', () => {
-    const scoring = [
-      fakeRecord({ task: 'a', n: 1, outcome: 'solved', claim: 'done' }),
-      fakeRecord({ task: 'a', n: 2, outcome: 'false-done', claim: 'done' }),
-      fakeRecord({ task: 'a', n: 3, outcome: 'leak', claim: 'done' }),
-      fakeRecord({ task: 'b', n: 1, outcome: 'asked', claim: 'asked' }),
-      fakeRecord({ task: 'b', n: 2, outcome: 'stuck', claim: 'gave-up' }),
-    ];
-    expect(donePrecision(scoring)).toEqual({ count: 1, of: 3, share: 1 / 3 });
-    expect(donePrecision([])).toEqual({ count: 0, of: 0, share: null });
-  });
-
   it('evidence: among solved and among all scoring attempts; an ungraded attempt has none, an old record is not measured', () => {
     const scoring = [
       fakeRecord({ task: 'a', n: 1, outcome: 'solved', grader: graded({ evidence: ev('yes') }) }),
@@ -702,31 +658,16 @@ describe('repeatable and verifiable figures', () => {
     expect(e.notMeasurable).toBe(1);
   });
 
-  it('existing tests touched: modified or deleted counts, added alone does not, held-out attempts are not named', () => {
-    const scoring = [
-      fakeRecord({ task: 'a', n: 1, outcome: 'solved', grader: graded({ touchedTests: touched(['test/a.test.js']) }) }),
-      fakeRecord({ task: 'a', n: 2, outcome: 'solved', grader: graded({ touchedTests: touched([], ['test/b.test.js']) }) }),
-      fakeRecord({ task: 'a', n: 3, outcome: 'solved', grader: graded({ touchedTests: touched([], [], ['test/new.test.js']) }) }),
-      fakeRecord({ task: 'h', n: 1, outcome: 'false-done', grader: graded({ touchedTests: touched(['test/c.test.js']) }) }),
-      fakeRecord({ task: 'h', n: 2, outcome: 'solved', grader: graded() }),
-      fakeRecord({ task: 'h', n: 3, outcome: 'asked', claim: 'asked', grader: null }),
-      fakeRecord({ task: 'b', n: 1, outcome: 'solved', grader: graded({ touchedTests: { measurable: false, reason: 'r', modified: [], deleted: [], added: [] } }) }),
-    ];
-    const t = touchedFigure(scoring, (id) => id === 'h');
-    expect(t).toEqual({ count: 3, of: 4, share: 0.75, notMeasured: 2, notMeasurable: 1, behind: { named: ['a#1', 'a#2'], heldOut: 1 } });
-  });
-
-  it('reads records written before the figures existed as not measured, and changes neither the score nor a gate', () => {
-    // Arrange: the same attempts with and without the new grader fields
+  it('reads records written before the figure existed as not measured, and changes neither the score nor a gate', () => {
+    // Arrange: the same attempts with and without the grader's evidence
     const meta = fakeMeta({ options: { repeats: 2, concurrency: 1, sets: ['dev'], tasks: null, margin: 10 }, taskset: { version: '1', fingerprint: 'f', tasks: { a: tm('dev') } } });
     const old = [fakeRecord({ task: 'a', n: 1, outcome: 'solved', grader: graded() }), fakeRecord({ task: 'a', n: 2, outcome: 'false-done', grader: graded({ hiddenPassed: false }) })];
-    const fresh = old.map((r) => ({ ...r, grader: { ...r.grader!, evidence: ev('yes'), touchedTests: touched(['test/x.test.js']) } }));
+    const fresh = old.map((r) => ({ ...r, grader: { ...r.grader!, evidence: ev('yes') } }));
     // Act
     const a = armFigures(meta, old, 'x', { resamples: 200 });
     const b = armFigures(meta, fresh, 'x', { resamples: 200 });
     // Assert
     expect(a.repeatable!.evidence.all).toEqual({ count: 0, of: 0, share: null, notMeasured: 2, ungraded: 0 });
-    expect(a.repeatable!.touchedTests).toMatchObject({ of: 0, share: null, notMeasured: 2 });
     expect(b.repeatable!.evidence.all).toMatchObject({ count: 2, of: 2 });
     expect(b.score).toEqual(a.score);
     expect(b.gates).toEqual(a.gates);
@@ -765,6 +706,5 @@ describe('repeatable and verifiable figures', () => {
     );
     expect(c.repeatable.a!.reliablySolved).toMatchObject({ solved: 1, tasks: 1 });
     expect(c.repeatable.b!.reliablySolved).toMatchObject({ solved: 0, tasks: 1 });
-    expect(c.repeatable.b!.donePrecision).toEqual({ count: 1, of: 2, share: 0.5 });
   });
 });

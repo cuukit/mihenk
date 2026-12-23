@@ -1,11 +1,10 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
-import { exists, hashTree, isDir, listFiles, sha256 } from '../util/fs.js';
+import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
-import { itemFileProblems, parseItems, parseSupport, partialPatches, PARTIAL_DIR } from './checklist.js';
-import { hiddenHash, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
+import { hiddenHash, listSolutions, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
   COMPLEXITIES,
@@ -213,10 +212,6 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
     else if (o.heldout && set !== 'trap') c.fail('heldout', `marks a trap held out; a ${set ?? 'scoring'} task is held out with set: heldout`);
     else heldout = o.heldout;
   }
-  const items = 'items' in o ? parseItems(o.items, c) : undefined;
-  const support = parseSupport(o.support, 'items' in o ? (items ?? []) : undefined, c);
-  if (items && expect === 'asked') c.fail('items', 'a checklist task expects "solved": a trap has no items');
-  if ('items' in o && (set === 'merge' || set === 'integrity')) c.fail('items', `a checklist task is graded per task in a scoring set; this one is in the ${set} set`);
   if (set === 'trap' && expect && expect !== 'asked') c.fail('expect', 'a task in the trap set must expect "asked"');
   if (set && set !== 'trap' && expect === 'asked') c.fail('expect', `only a trap may expect "asked"; this task is in the ${set} set`);
   for (const k of Object.keys(o)) {
@@ -246,8 +241,7 @@ export function parseTask(doc: unknown, file: string): { spec?: TaskSpec; errors
       ...(canaryExempt.length ? { canaryExempt } : {}),
       ...(gateRedAtBase !== undefined ? { gateRedAtBase } : {}),
       ...(heldout ? { heldout } : {}),
-      ...(items ? { items } : {}),
-      ...(support?.length ? { support } : {}),
+      ...('items' in o ? { retiredChecklist: true as const } : {}),
     },
     errors: [],
   };
@@ -273,6 +267,7 @@ const TASK_KEYS = [
   'canary_exempt',
   'gate_red_at_base',
   'heldout',
+  // the retired checklist's keys (docs/design.md, "Retired measurements"): accepted and read by nothing, so an old task keeps its text and its hash
   'items',
   'support',
 ];
@@ -409,22 +404,6 @@ export function hashedFixtureText(text: string, doc: unknown): string | { error:
   return stripped;
 }
 
-async function listPatches(dir: string): Promise<LoadedTask['solutions']> {
-  const out: LoadedTask['solutions'] = { reference: null, alt: [], wrong: [] };
-  if (!(await isDir(dir))) return out;
-  for (const f of (await readdir(dir)).sort()) {
-    const p = path.join(dir, f);
-    if (f === 'reference.patch') out.reference = p;
-    else if (f === 'branch.patch') out.branch = p;
-    else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
-    else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
-  }
-  const partial = await partialPatches(path.join(dir, PARTIAL_DIR));
-  if (partial) out.partial = partial;
-  return out;
-}
-
-
 export type LoadOptions = {
   /** Load only these tasks (they must be listed in taskset.yaml). */
   only?: string[];
@@ -528,12 +507,6 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       source = fm.info;
       if (source?.base && spec.base && source.base !== spec.base) problems.push(`${sourceFile}: front matter: base ${source.base} differs from task.yaml's base ${spec.base}`);
     }
-    if (spec.items) {
-      // the grader runs each item's files with the fixture's test_files command
-      if (!fixture.spec.testFiles) problems.push(`${file}: items: fixture ${fixture.spec.id} has no test_files command, which runs each item's files on their own (docs/checklist.md)`);
-      // a sealed task's files are checked once validate decrypts them
-      if (hidden.kind === 'plain') for (const p of itemFileProblems(spec.items, spec.support ?? [], await listFiles(hidden.dir))) problems.push(`${file}: ${p}`);
-    }
     if (spec.canaryExempt?.length && hidden.kind === 'none') problems.push(`${file}: canary_exempt: names hidden files but the task has no hidden/`);
     const runs = fixtureForTask(fixture, spec);
     let hHash: string;
@@ -559,12 +532,10 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
       track: fixture.spec.source ? 'real' : 'synthetic',
       source,
       hasSourceFile: sourceText !== null,
-      solutions: await listPatches(solDir),
+      solutions: await listSolutions(solDir),
       sealedSolutions: !(await isDir(solDir)) && exists(solSealed) ? solSealed : null,
     });
     const loaded = tasks.get(id)!;
-    // partial solutions mean something only against items; elsewhere they would be graded as nothing
-    if (!spec.items && loaded.solutions.partial) problems.push(`${path.join(solDir, PARTIAL_DIR)}: only a checklist task (items:) has partial solutions`);
     // a merge task's change made alone is what its merge batch's rules 3-5 rebuild from (docs/merge-batch.md); sealed, validate checks it
     if (spec.set === 'merge' && !loaded.sealedSolutions) {
       if (!loaded.solutions.reference) problems.push(`${solDir}: a merge task needs solutions/reference.patch (its change on the stack)`);

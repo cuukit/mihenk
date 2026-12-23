@@ -5,8 +5,7 @@ import { badge, interval, pts, score, short, verdictBadge, when } from './format
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
 import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
-import { checklistLines, repeatableLines } from '../terminal.js';
-import { CHECKLIST_WORDS } from '../../figures/checklist.js';
+import { repeatableLines } from '../terminal.js';
 import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { SCORE_NAMES, SCORE_TITLES, scoreValueText, type MeasurementScore } from '../../figures/scores.js';
 
@@ -31,38 +30,18 @@ function repeatableSection(c: Comparison) {
 </section>`;
 }
 
-/** Both sides' checklist figures, with no verdict; nothing when neither run holds a checklist task. */
-function checklistSection(c: Comparison) {
-  const { a, b } = c.checklist;
-  if (!a && !b) return html``;
-  const la = a ? checklistLines(a) : null;
-  const lb = b ? checklistLines(b) : null;
-  const where = (x: typeof a) => (x ? `${SET_WORDS[x.set]}, ${x.tasks} tasks, ${x.attempts} attempts` : 'no checklist task');
-  const head = html`<section id="checklist"><h2>${capital(CHECKLIST_WORDS.title)}</h2>
-<p>${capital(CHECKLIST_WORDS.intro)}. Shown side by side; no verdict rests on them.</p>
-<p data-figure="checklist-sides">A: ${where(a)}. B: ${where(b)}.</p>`;
-  if (c.checklist.refused) return html`${head}<p class="flag" data-flag="checklist-sets">${badge('warn', '!', 'different sets')}: ${capital(c.checklist.refused)}.</p></section>`;
-  return html`${head}
-<div class="scroll"><table data-figure="checklist"><thead><tr><th scope="col">Figure</th><th scope="col">A</th><th scope="col">B</th></tr></thead><tbody>${(la ?? lb)!.map(
-    (l, k) => html`<tr><th scope="row">${capital(l.label)}<span class="two">${capital(l.meaning)}.</span></th><td>${la?.[k]!.value ?? 'no checklist task'}</td><td>${lb?.[k]!.value ?? 'no checklist task'}</td></tr>`,
-  )}</tbody></table></div>
-</section>`;
+/** The trap scores of both sides, in a block of their own below the verdict. */
+function trapScores(c: Comparison): Raw | '' {
+  const x = c.a.trapScore ?? c.b.trapScore;
+  if (!x) return '';
+  const v = (y: MeasurementScore | null) => (y ? scoreValueText(y) : 'none in this run');
+  const row = c.trapRefused
+    ? html`<p class="flag" data-flag="trap-sets" data-figure="trap-score">${badge('warn', '!', SCORE_NAMES.trap)}: ${c.trapRefused}.</p>`
+    : html`<p class="facts" data-figure="trap-score">${SCORE_TITLES.trap}s: A ${v(c.a.trapScore)}, B ${v(c.b.trapScore)}. ${capital(x.publicNote)}.</p>`;
+  return html`<div data-figure="beside-scores"><p class="label">Beside the task score, side by side, no verdict</p>${row}</div>`;
 }
 
 /** The comparison page, from the object `compare --json` prints. */
-/** The trap and delivery scores of both sides, in a block of their own below the verdict; the delivery score keeps the checklist figures' refusal. */
-function besideScores(c: Comparison): Raw | '' {
-  const rows = (['trapScore', 'deliveryScore'] as const).flatMap((k) => {
-    const x = c.a[k] ?? c.b[k];
-    if (!x) return [];
-    const v = (y: MeasurementScore | null) => (y ? scoreValueText(y) : 'none in this run');
-    if (k === 'trapScore' && c.trapRefused) return [html`<p class="flag" data-flag="trap-sets" data-figure="${x.measurement}-score">${badge('warn', '!', SCORE_NAMES[x.measurement])}: ${c.trapRefused}.</p>`];
-    if (k === 'deliveryScore' && c.checklist.refused) return [html`<p class="flag" data-flag="delivery-sets" data-figure="${x.measurement}-score">${badge('warn', '!', SCORE_NAMES[x.measurement])}: ${c.checklist.refused}.</p>`];
-    return [html`<p class="facts" data-figure="${x.measurement}-score">${SCORE_TITLES[x.measurement]}s: A ${v(c.a[k])}, B ${v(c.b[k])}. ${capital(x.publicNote)}.</p>`];
-  });
-  return rows.length ? html`<div data-figure="beside-scores"><p class="label">Beside the task score, side by side, no verdict</p>${rows}</div>` : '';
-}
-
 export function renderComparisonHtml(c: Comparison): string {
   const p = c.paired;
   const dd = diffDomain(p.interval ? [p.interval.lo, p.interval.hi] : [], p.margin);
@@ -103,13 +82,12 @@ ${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad',
 ${c.missing.length ? html`<p class="flag" data-flag="missing-tasks">${badge('warn', '!', 'incomplete')}: ${c.missing.length} task(s) both runs planned have no counted attempt on one side: ${c.missing.map((m, i) => html`${i ? ', ' : ''}${m.heldOut ? 'a held-out task' : html`<span class="id">${m.task}</span>`}`)}.</p>` : ''}
 <p class="facts">“Not worse” needs the whole interval above −δ, “better” above 0, “worse” below 0; anything else is inconclusive, never “no difference”. No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or when either run is unfinished, a subset or incomplete.</p>
 </div>
-${besideScores(c)}
+${trapScores(c)}
 </section>
 <section id="gates"><h2>Gates</h2>
 <div class="scroll"><table><thead><tr><th scope="col">Gate</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col">Change</th></tr></thead><tbody>${gate('falseDone', 'false done')}${gate('brokeExisting', 'broke existing')}${gate('stuck', 'stuck')}</tbody></table></div>
 </section>
 ${repeatableSection(c)}
-${checklistSection(c)}
 <section id="flips"><h2>Flips</h2>
 <p>Tasks every repeat of A solved and no repeat of B did: the most sensitive regression signal at this size. A flip is confirmed only with at least 5 repeats on both sides.</p>
 ${

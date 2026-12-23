@@ -9,7 +9,7 @@ import { FIXED_ENV } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { SandboxReport } from '../sandbox.js';
-import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch, type WorldPr } from '../../merge/world.js';
+import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch } from '../../merge/world.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage } from '../types.js';
 import {
   gapsNamedBy,

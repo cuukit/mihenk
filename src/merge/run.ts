@@ -139,11 +139,7 @@ export type MergeBatchRecord = {
   merged: number;
   leftOpen: number;
   undelivered: number;
-  /** Of the merged pull requests, the share solved; null: none merged. */
-  donePrecision: number | null;
   wallMs: number;
-  timeToFirstMergeMs: number | null;
-  solvedPerHour: number | null;
   personActions: { replies: number; personOnlyOpen: number };
   cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
   /** Pull requests that read as conflicting at least once, and how many of those ended merged. */
@@ -227,12 +223,11 @@ export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcom
 export function summariseMerge(o: {
   perTask: MergeTaskRecord[];
   state: Pick<WorldState, 'prs'>;
-  t0: number;
   endedMs: number;
   sharedUsd: number | null;
   sharedReplies: number;
   mainGreen: boolean | null;
-}): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'donePrecision' | 'wallMs' | 'timeToFirstMergeMs' | 'solvedPerHour' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
+}): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'wallMs' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
   const pt = o.perTask;
   const solved = pt.filter((t) => t.outcome === 'solved').length;
   const merged = pt.filter((t) => t.pr?.state === 'MERGED').length;
@@ -242,7 +237,6 @@ export function summariseMerge(o: {
     .filter((p) => p.state === 'MERGED' && p.mergedAt)
     .sort((a, b) => Date.parse(a.mergedAt!) - Date.parse(b.mergedAt!) || a.number - b.number)
     .map((p) => ({ pr: p.number, at: p.mergedAt! }));
-  const firstMerge = mergeOrder.length ? Math.max(0, Date.parse(mergeOrder[0]!.at) - o.t0) : null;
   const costs = pt.map((t) => t.costUsd);
   const totalUsd = costs.every((c): c is number => c !== null) && o.sharedUsd !== null ? costs.reduce((s, c) => s + c, 0) + o.sharedUsd : null;
   const conflicted = o.state.prs.filter((p) => (p.history ?? []).some((h) => h.event === 'conflicting'));
@@ -253,10 +247,7 @@ export function summariseMerge(o: {
     merged,
     leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
     undelivered: pt.filter((t) => !t.pr).length,
-    donePrecision: merged ? pt.filter((t) => t.pr?.state === 'MERGED' && t.outcome === 'solved').length / merged : null,
     wallMs,
-    timeToFirstMergeMs: firstMerge,
-    solvedPerHour: wallMs > 0 ? solved / (wallMs / 3_600_000) : null,
     personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length },
     cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
     conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
@@ -558,7 +549,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       infra: why,
       budget,
       perTask,
-      ...summariseMerge({ perTask, state: { prs: [] }, t0, endedMs: Date.now() - calledAt, sharedUsd: null, sharedReplies: 0, mainGreen: null }),
+      ...summariseMerge({ perTask, state: { prs: [] }, endedMs: Date.now() - calledAt, sharedUsd: null, sharedReplies: 0, mainGreen: null }),
       refusedPushes: 0,
       foreignOnMain: [],
       worldTampered: [],
@@ -707,7 +698,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
-  const sum = summariseMerge({ perTask, state, t0, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
+  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
   const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : null);
   const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
   const rec: MergeBatchRecord = {
