@@ -29,7 +29,7 @@ import {
   type LoncaOptions,
 } from './adapter.js';
 import { readTaskView, verdictOf, type TaskView } from './claim.js';
-import { instantiate, LOCAL_PREFIX, LONCA_DEFAULT_CONCURRENCY, mergeConfigTemplate, QUERY_LABEL, settingsFile, shellQuote, storyFile } from './config.js';
+import { batchPorts, instantiate, LOCAL_PREFIX, LONCA_DEFAULT_CONCURRENCY, mergeConfigTemplate, QUERY_LABEL, settingsFile, shellQuote, storyFile } from './config.js';
 import { copyDb, readLoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import type { Operator } from './mcp.js';
@@ -124,8 +124,10 @@ export class LoncaBatchAdapter implements BatchAdapter {
     const repoDir = path.resolve(input.tasks[0]!.repoDir);
     const worktrees = path.join(path.dirname(repoDir), 'worktrees', path.basename(repoDir));
     const taken = new Set<number>();
-    const port = fixture.run ? (input.tasks[0]!.port ?? (await freePortRange(1, taken))) : 0;
-    if (port) taken.add(port);
+    // one port is the runner's (the same for every arm); a pool is found here, since only Lonca runs an app per task
+    const ports = batchPorts(fixture);
+    const port = fixture.run ? (ports > 1 ? await freePortRange(ports, taken) : (input.tasks[0]!.port ?? (await freePortRange(1, taken)))) : 0;
+    if (port) for (let p = port; p < port + ports; p++) taken.add(p);
     const units: Unit[] = input.tasks.map((t, i) => ({
       t,
       key: `${LOCAL_PREFIX}-${i + 1}`,
@@ -164,7 +166,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
     details.config = { hash: template.hash, install: template.install, frozen: 'transcripts/lonca/config.frozen.yaml' };
     await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads)));
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
-    for (const u of units) await writeFile(path.join(L.issues, 'local', u.key, `${u.key}.md`), storyFile(u.t.issue, u.key));
+    for (const u of units) await writeFile(path.join(L.issues, 'local', u.key, `${u.key}.md`), storyFile(u.t.issue, { key: u.key, e2e: !!fixture.browser }));
     // every call reaches the world's state, wherever it is made
     await writeWorldGh(L.bin, world);
     // every story at once: one pull request is never two stories' (world.ts, assignPrs)

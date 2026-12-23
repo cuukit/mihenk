@@ -17,6 +17,14 @@ export type Fixture = {
   /** The checks a careful developer runs before a PR. */
   gate: Argv[];
   run?: { command: Argv; port: number };
+  /**
+   * The app of `run` is a page a browser can open, and this is the browser
+   * tool the repository itself carries (a devDependency; `playwright` is the
+   * only one so far). Lonca's `e2e:` block is written from it, and every arm
+   * is told of it in the same words. It is in the fixture's hash: it changes
+   * what an arm receives.
+   */
+  browser?: BrowserTool;
   /** Globs restored from the base commit before grading, besides the always-protected list (grader/protect.ts). */
   protected: string[];
   /**
@@ -78,6 +86,9 @@ export type Fixture = {
    */
   gateRedAtBase?: boolean;
 };
+
+export const BROWSER_TOOLS = ['playwright'] as const;
+export type BrowserTool = (typeof BROWSER_TOOLS)[number];
 
 export type FixtureSource = { git: string; license: string };
 

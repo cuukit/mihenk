@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { LoadedFixture } from '../tasks/types.js';
 import { BASE_IDENTITY, git } from '../util/git.js';
 import { privateDir } from '../util/private.js';
+import { browserProblem } from './browser.js';
 import { provideDeps, runBuild } from './deps.js';
 import { materializeBase, SourceError } from './source.js';
 
@@ -84,6 +85,8 @@ export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSig
     // the tool starts from a built base, as a developer would; the grader builds the branch again
     const built = await runBuild(fixture.spec, repoDir, signal);
     if (!built.ok) throw new InfraError(`the build failed on the untouched base of fixture ${fixture.spec.id}`, built.log);
+    const noBrowser = await browserProblem(fixture.spec, repoDir);
+    if (noBrowser) throw new InfraError(noBrowser);
     const installLog = fixture.spec.build?.length ? `${inst.log}== build\n${built.log}` : inst.log;
     return { root, repoDir, remoteDir, attemptDir, baseSha, installLog, installCached: inst.cached, installMs: inst.ms, upstreamSha: fixture.base ?? null, cleanup };
   } catch (e) {

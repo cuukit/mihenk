@@ -64,6 +64,13 @@ it('orders the models as their list prices do', async () => {
   expect(input).toEqual([...input].sort((a, b) => a - b));
   expect(Object.keys(prices).sort()).toEqual([...MODEL_ORDER].sort());
 });
+it('mixed-no-trial is mixed without its trial role, and differs in nothing else that runs', async () => {
+  const strip = ({ id: _id, description: _d, ...rest }: Awaited<ReturnType<typeof loadModelSetting>>) => rest;
+  const mixed = strip(await loadModelSetting('mixed'));
+  const { trial, ...others } = mixed.roles!;
+  expect(trial).toBeTruthy();
+  expect(strip(await loadModelSetting('mixed-no-trial'))).toEqual({ ...mixed, roles: others });
+});
 it('ships no setting with a role above its ceiling', async () => {
-  for (const name of ['low', 'mid', 'high', 'mixed', 'small']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
+  for (const name of ['low', 'mid', 'high', 'mixed', 'mixed-no-trial', 'small']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
 });

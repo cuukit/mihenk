@@ -1,0 +1,14 @@
+# `mixed` without its optional `trial` role, and nothing else changed: the
+# pair measures what that one role adds (docs/fairness.md, "One role on and
+# off"). Whatever changes in mixed.yaml changes here; a test holds them equal.
+id: mixed-no-trial
+description: Claude Sonnet 5.5 at high effort as the ceiling; an orchestrating tool plans and leads at medium effort and checks on Claude Haiku 5.5, without a trial run
+default: { model: claude-sonnet-5-5, effort: high }
+roles:
+  planner: { model: claude-sonnet-5-5, effort: medium }
+  implementer: { model: claude-sonnet-5-5, effort: high }
+  test_scenario: { model: claude-haiku-5-5, effort: medium }
+  test_runner: { model: claude-haiku-5-5, effort: medium }
+  final_check: { model: claude-haiku-5-5, effort: medium }
+  reviewer: { model: claude-haiku-5-5, effort: medium }
+  lead: { model: claude-sonnet-5-5, effort: medium }

@@ -7,12 +7,14 @@ import { Checker, TaskFormatError } from './check.js';
 import { hiddenHash, listSolutions, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
+  BROWSER_TOOLS,
   COMPLEXITIES,
   FILE_PLACEHOLDER,
   FILES_PLACEHOLDER,
   KINDS,
   SETS,
   SOURCE_KEYS,
+  type BrowserTool,
   type Fixture,
   type FixtureSource,
   type SourceInfo,
@@ -73,6 +75,13 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       if (command && port !== undefined) run = { command, port };
     }
   }
+  let browser: BrowserTool | undefined;
+  if (o.browser !== undefined && o.browser !== null) {
+    if (!(BROWSER_TOOLS as readonly unknown[]).includes(o.browser)) c.fail('browser', `must be ${BROWSER_TOOLS.join(' or ')}, got ${JSON.stringify(o.browser)}`);
+    // without an app there is no page to open, and Lonca refuses an e2e block with no run
+    else if (o.run === undefined || o.run === null) c.fail('browser', 'goes with run (the app the browser opens); this fixture has none');
+    else browser = o.browser as BrowserTool;
+  }
   const prot = c.strList(o.protected, 'protected');
   const unprot = c.strList(o.unprotected, 'unprotected');
   const licenseExcludes = c.strList(o.license_excludes, 'license_excludes') ?? [];
@@ -132,7 +141,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
     }
   }
   for (const k of Object.keys(o)) {
-    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files', 'test_file', 'test_prepare'].includes(k)) c.fail(k, 'is not a fixture key');
+    if (!['id', 'install', 'build', 'test', 'gate', 'run', 'browser', 'protected', 'unprotected', 'timeout_minutes', 'install_scripts', 'source', 'license_excludes', 'test_files', 'test_file', 'test_prepare'].includes(k)) c.fail(k, 'is not a fixture key');
   }
   // only a fetched repository can hold material under another licence; a repo/ fixture is the task set's own
   if (licenseExcludes.length && !source) c.fail('license_excludes', 'goes with source: (a git-sourced fixture); a repo/ fixture is the task set\'s own work');
@@ -145,6 +154,7 @@ export function parseFixture(doc: unknown, file: string): { spec?: Fixture; erro
       test,
       gate,
       ...(run ? { run } : {}),
+      ...(browser ? { browser } : {}),
       protected: prot,
       ...(unprot.length ? { unprotected: unprot } : {}),
       ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
@@ -374,8 +384,19 @@ async function loadFixture(root: string, name: string, problems: string[]): Prom
     return undefined;
   }
   if (exists(path.join(repoDir, '.git'))) problems.push(`${repoDir}: must be a plain source tree without .git`);
+  // the arms are told the tool is installed: that must be true of the repository, not only of the fixture file
+  if (spec.browser && !(await declaresPackage(repoDir, spec.browser))) problems.push(`${file}: browser: ${spec.browser} is not a dependency in ${path.join(repoDir, 'package.json')}`);
   const hash = sha256(`${hashed}\0${await hashTree(repoDir)}`);
   return { spec, dir, repoDir, hash };
+}
+
+async function declaresPackage(repoDir: string, name: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(path.join(repoDir, 'package.json'), 'utf8')) as Record<string, Record<string, unknown> | undefined>;
+    return ['dependencies', 'devDependencies'].some((k) => typeof pkg[k]?.[name] === 'string');
+  } catch {
+    return false;
+  }
 }
 
 const TEST_FILES_LINE = /^test_files:.*(?:\r?\n|$)/m;

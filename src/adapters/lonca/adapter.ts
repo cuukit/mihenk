@@ -417,7 +417,7 @@ export class LoncaAdapter implements Adapter {
     details.config = { hash: template.hash, install: template.install, frozen: 'transcripts/lonca/config.frozen.yaml' };
     await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads)));
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
-    await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue));
+    await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue, { e2e: !!input.fixture.browser }));
     await writeFile(path.join(L.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(input.remoteDir), repo: `mihenk/${template.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
     await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(await installFakeGh(L.bin))} "$@"\n`);
     await chmod(path.join(L.bin, 'gh'), 0o755);
