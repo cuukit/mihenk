@@ -73,6 +73,18 @@ describe('the Lonca config for a fixture', () => {
     expect(doc.agents.map((a) => a.id)).toEqual(['claude-stage', 'claude-lead']);
   });
 
+  it('gives Lonca a trial only when the setting names one', () => {
+    // Arrange
+    const trial = { model: 'claude-haiku-5-5', effort: 'high' as const };
+
+    // Act
+    const doc = configTemplate(fixture, { ...low, roles: { ...low.roles!, trial } }).doc as Doc;
+
+    // Assert
+    expect(doc.orchestration.stage_agents.trial).toEqual(trial);
+    expect((configTemplate(fixture, low).doc as Doc).orchestration.stage_agents).not.toHaveProperty('trial');
+  });
+
   it('falls back to the default model where a setting has no roles', () => {
     // Arrange
     const plain: ModelSetting = { id: 'p', description: 'd', default: { model: 'claude-sonnet-5-5', effort: 'medium' } };

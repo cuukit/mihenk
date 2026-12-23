@@ -292,8 +292,13 @@ Every arm gets the same repository facts and the same answer to a question
 `report`.
 
 The models are named by a setting in [`models/`](models): `low` puts Claude
-Haiku in every role, `mid` Claude Sonnet. Arms are compared on the same
-setting, so a difference is the tool's and not the model's.
+Haiku in every role, `mid` Claude Sonnet, `high` Claude Sonnet at high
+effort. A setting's `default` is the **ceiling**: a baseline runs everything
+on it, and an orchestrating tool may name a smaller model or a lower effort
+for some of its roles, never a stronger or a higher one (a run that does
+carries a blocker and no public figure). So a tool is never helped by its
+model, and what it saves by spending less where less is enough shows in its
+cost.
 
 **Adding a tool** is one adapter: a class that implements `Adapter` in
 [`src/adapters/types.ts`](src/adapters/types.ts) and an entry in

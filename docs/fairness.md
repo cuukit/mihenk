@@ -189,6 +189,25 @@ runs of a later protocol.
   attempt, with a hash. For a fully separate Claude profile see
   docs/isolation.md.
 
+## The ceiling on models and effort
+
+A model setting has one `default` and, for a tool that runs several agents,
+a choice per role. The default is the ceiling:
+
+- An arm without roles (`claude-code`) runs everything on the default.
+- No role may run on a stronger model than the default, nor at a higher
+  effort. `rolesAboveCeiling` in `src/models/settings.ts` decides it, from a
+  fixed order of models and of efforts; a model it does not know counts as
+  stronger. A run that breaks the rule carries a blocker, so its comparison is
+  never a public figure.
+- A role below the ceiling is allowed and said: the report warns that the
+  roles differ. Every attempt's cost is recomputed from its tokens at the list
+  price of the model that spent them, so what a tool saves is in its cost.
+
+Until 2026-12-23 any difference between roles was a blocker. That kept
+the model out of the comparison but also hid a choice that belongs to an
+orchestrating tool: which step needs which model.
+
 ## Matching the money
 
 `mihenk run … --match-budget <run>[:<arm>]` (the arm defaults to `lonca`)

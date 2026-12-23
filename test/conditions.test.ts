@@ -4,6 +4,8 @@ import { renderRunHtml } from '../src/report/html/index.js';
 import { renderRun } from '../src/report/terminal.js';
 import { painter } from '../src/ui/ansi.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
+import { loadPrices } from '../src/models/prices.js';
+import { MODEL_ORDER, ROLES, type ModelChoice, type RoleChoices } from '../src/models/settings.js';
 
 function pair() {
   const arms = ['candidate','claude-code'];
@@ -36,4 +38,29 @@ it('blocks mismatched model IDs, versions or unmeasured shared costs', () => {
   records[0]!.usage[0]!.model = 'other';
   records[1]!.usage = [];
   expect(report().lift[0]!.conditions.blockers).toHaveLength(3);
+});
+
+it('lets a role run on less than the default, says so, and blocks one that runs on more', () => {
+  const { meta, records, report } = pair();
+  const sonnet = { model: 'claude-sonnet-5-5', effort: 'high' as const };
+  const roles = Object.fromEntries(ROLES.map(r => [r, sonnet])) as RoleChoices;
+  const set = (final_check: ModelChoice) => {
+    meta.models.setting = { id: 's', description: 'd', default: sonnet, roles: { ...roles, final_check } };
+    for (const r of records) r.usage[0]!.model = 'claude-sonnet-5-5';
+    return report().lift[0]!.conditions;
+  };
+  expect(set(sonnet)).toMatchObject({ blockers: [] });
+  const less = set({ model: 'claude-haiku-5-5', effort: 'medium' });
+  expect(less.blockers).toEqual([]);
+  expect(less.warnings.join()).toContain('smaller model');
+  // abuse cases: a stronger model, a higher effort on a smaller one, a model nobody placed
+  for (const more of [{ model: 'claude-opus-5-5', effort: 'low' }, { model: 'claude-haiku-5-5', effort: 'max' }, { model: 'claude-new-9', effort: 'low' }] as ModelChoice[]) {
+    expect(set(more).blockers.join()).toContain('stronger model or a higher effort than the default: final_check');
+  }
+});
+it('orders the models as their list prices do', async () => {
+  const prices = await loadPrices();
+  const input = MODEL_ORDER.map(m => prices[m]!.input!);
+  expect(input).toEqual([...input].sort((a, b) => a - b));
+  expect(Object.keys(prices).sort()).toEqual([...MODEL_ORDER].sort());
 });

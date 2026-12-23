@@ -211,6 +211,8 @@ function configDoc(repo: Record<string, unknown>, models: ModelSetting, concurre
         test_runner: stage('test_runner', true),
         final_check: stage('final_check', false),
         reviewer: stage('reviewer', false),
+        // Optional in Lonca too: a setting that names no such role runs without it, as Lonca does by default.
+        ...(models.roles?.trial ? { trial: { model: models.roles.trial.model, effort: models.roles.trial.effort } } : {}),
       },
     },
   };

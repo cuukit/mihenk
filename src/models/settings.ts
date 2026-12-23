@@ -10,6 +10,38 @@ export type Effort = (typeof EFFORTS)[number];
 export type ModelChoice = { model: string; effort: Effort };
 export const ROLES = ['planner', 'implementer', 'test_scenario', 'test_runner', 'final_check', 'reviewer', 'lead'] as const;
 export type Role = (typeof ROLES)[number];
+/** Roles a tool may have or not: a setting that leaves one out runs the tool without it. */
+export const OPTIONAL_ROLES = ['trial'] as const;
+export type OptionalRole = (typeof OPTIONAL_ROLES)[number];
+export type RoleChoices = Record<Role, ModelChoice> & Partial<Record<OptionalRole, ModelChoice>>;
+
+/**
+ * The models from the least capable to the most, as Anthropic lists and
+ * prices them. Only for the ceiling below: a model not named here is taken
+ * as stronger than any other, so a new one is placed here before it can be used in a
+ * role beside another.
+ */
+export const MODEL_ORDER = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2'] as const;
+
+/**
+ * The ceiling: `default` is what a baseline runs everything on, and no role
+ * of an orchestrating tool may run on a stronger model or at a higher effort.
+ * A tool that spends less on some of its steps is a property of the tool; one
+ * that spends more would be measured on its model. Returns the roles above it.
+ */
+export function rolesAboveCeiling(s: ModelSetting): string[] {
+  const rank = (m: string): number => (MODEL_ORDER as readonly string[]).indexOf(m);
+  const above = (c: ModelChoice): boolean => {
+    if (EFFORTS.indexOf(c.effort) > EFFORTS.indexOf(s.default.effort)) return true;
+    if (c.model === s.default.model) return false;
+    return rank(c.model) < 0 || rank(s.default.model) < 0 || rank(c.model) > rank(s.default.model);
+  };
+  return Object.entries(s.roles ?? {}).filter(([, c]) => above(c)).map(([role]) => role).sort();
+}
+
+/** Whether some role runs on less than the default. */
+export const rolesDiffer = (s: ModelSetting): boolean =>
+  Object.values(s.roles ?? {}).some((c) => c.model !== s.default.model || c.effort !== s.default.effort);
 
 export type ModelSetting = {
   id: string;
@@ -17,7 +49,7 @@ export type ModelSetting = {
   /** What a baseline adapter uses for everything. */
   default: ModelChoice;
   /** Per-role choices for an orchestrating tool such as Lonca. */
-  roles?: Record<Role, ModelChoice>;
+  roles?: RoleChoices;
 };
 
 /** The repository's own models/ directory (next to dist/ and src/). */
@@ -42,13 +74,18 @@ export function parseModelSetting(doc: unknown, file: string): ModelSetting {
   if (o.roles !== undefined && o.roles !== null) {
     const r = c.obj(o.roles, 'roles');
     if (r) {
-      const out: Partial<Record<Role, ModelChoice>> = {};
+      const out: Partial<Record<Role | OptionalRole, ModelChoice>> = {};
       for (const role of ROLES) {
         const ch = choice(r[role], `roles.${role}`);
         if (ch) out[role] = ch;
       }
-      for (const k of Object.keys(r)) if (!(ROLES as readonly string[]).includes(k)) c.fail(`roles.${k}`, `is not a role; roles are ${ROLES.join(', ')}`);
-      roles = out as Record<Role, ModelChoice>;
+      for (const role of OPTIONAL_ROLES) {
+        const ch = r[role] === undefined ? undefined : choice(r[role], `roles.${role}`);
+        if (ch) out[role] = ch;
+      }
+      const known: readonly string[] = [...ROLES, ...OPTIONAL_ROLES];
+      for (const k of Object.keys(r)) if (!known.includes(k)) c.fail(`roles.${k}`, `is not a role; roles are ${known.join(', ')}`);
+      roles = out as RoleChoices;
     }
   }
   if (c.errors.length || !id || !description || !def) throw new TaskFormatError(c.errors);
