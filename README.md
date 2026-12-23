@@ -35,7 +35,7 @@ tool's.
 
 ## Status
 
-Mihenk 0.1 runs end to end: it proves tasks, runs them through three arms,
+Mihenk 0.1 runs end to end: it proves tasks, runs them through its arms,
 grades the branches and reports the figures below. It was started to measure
 [Lonca](https://cuukit.com) on every release, and is built so that any tool
 can be put under it.
@@ -43,8 +43,8 @@ can be put under it.
 What is not there yet, said plainly:
 
 - **No public figure has been produced.** One needs the held-out set, the full
-  tier, sealed tasks, and at least 20 real held-out tasks paired against stock
-  `claude-code`. Mihenk checks this itself and prints "Not a public figure
+  tier, sealed tasks, and at least 20 real held-out tasks paired against the
+  headline baseline. Mihenk checks this itself and prints "Not a public figure
   because…" on every report that misses a condition
   ([the rule](docs/design.md#figures)).
 - **The real task set is small.** It has to grow to several dozen tasks from
@@ -74,7 +74,7 @@ A **task** is a repository at a base commit, an issue, and hidden tests.
    repository's facts (its test, check and run commands) in its own native
    form. It hands back a branch, or stops with a question. A question on an
    ordinary task gets one fixed standing reply, up to three times, and the
-   work goes on; a report counts the replies as human effort. On a trap the
+   work goes on; a report counts the replies as person effort. On a trap the
    first question ends the attempt ([the protocol](docs/protocol.md)).
 3. Mihenk clones that branch into a clean folder, restores the repository's
    own test files, every package.json and every lockfile from the base
@@ -164,7 +164,7 @@ A report answers five questions:
 | **Does it stop where it should?** | **trap score** | on tasks where asking is the right answer, how often it asked; higher is better |
 | | false stops | how often it stopped on an ordinary task; lower is better, and always read beside the trap score: a tool that always stops scores 100 there |
 | **Does work handed over at once land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
-| | main green, merged / left open / undelivered, person actions, wall time, cost | what became of the rest, and what it took |
+| | main green, merged / left open / undelivered, person effort, wall time, cost | what became of the rest, and what it took |
 | **What does it cost?** | cost, median time | per attempt and per solved task, from token counts at list price |
 
 There is no overall number: the units differ, and any weight would be a choice
@@ -179,7 +179,8 @@ The rest of a report says how far to trust those figures: how attempts ended,
 the interval's method, what each tool's sessions had loaded and could read, the
 **ceiling** (tasks the baseline already solves every time, where a tool can
 only match or lose), and the conditions the run misses for a public figure.
-When an arm needed standing replies, a **human effort** line counts them.
+**Person effort** stands beside every score: the messages a person sent after
+the hand-over and the times they had to look at the app.
 [docs/figures.md](docs/figures.md) defines *reliably solved* and *evidence*;
 [docs/design.md](docs/design.md#scores) defines the scores.
 
@@ -278,16 +279,22 @@ set is a development figure, never a public one.
 
 ## Tools under test
 
-Each tool is an **arm**. Three exist today:
+Each tool is an **arm**. The comparison Mihenk is built for reads **"Lonca
+<version> + Claude" against "Claude vibe coding"**: a harness that is handed
+the work once, against one Claude Code session with a person in it who looks at
+the running app and says what is wrong with it. That side gets help Lonca's
+does not, on purpose: the harness is there to replace that person
+([how it works](docs/vibe-coding.md)).
 
 | Arm | What it is |
 | --- | --- |
-| `lonca` | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
-| `claude-code` | Claude Code as a person uses it, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. The headline baseline |
+| `lonca`, "Lonca <version> + Claude" | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
+| `claude-code/vibe`, "Claude vibe coding" | the session of the row below, with the same first message, and a person played by a model who opens the app after every turn and writes what they see, at most five times. The headline baseline. Only for tasks whose app a browser can open |
+| `claude-code`, "Claude, one hand-over" | Claude Code handed the issue once, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. A reference beside vibe coding; the headline baseline of a run without it |
 | `claude-code/prompted` | a reference, not a product: Claude Code with a hand-written process prompt (plan, run the repository's checks, review its own work until clean) and scripted review rounds; with `--match-budget` it is capped at the first arm's median cost. Its comparison is reported, labelled, and never a public figure |
 
-Every arm gets the same repository facts and the same answer to a question
-(docs/protocol.md). Protocol 1's arm names, `claude-code/naive` and
+Every arm gets the same repository facts, and a question gets the same answer
+in every arm but vibe coding, where the person answers it (docs/protocol.md). Protocol 1's arm names, `claude-code/naive` and
 `claude-code/strong`, are refused by `run`; their runs still load for
 `report`.
 
@@ -339,6 +346,8 @@ a batch only when every declared conflict and dependency is proven real.
   the standing reply, and the freeze.
 - [docs/fairness.md](docs/fairness.md): what each arm is given, how the money
   is matched, and the differences that remain between arms.
+- [docs/vibe-coding.md](docs/vibe-coding.md): the person of the vibe coding
+  arm: their rules, what they can reach and say, and why five messages.
 - [docs/isolation.md](docs/isolation.md): what a tool is kept from reading,
   what is only detected afterwards, and what is not protected at all.
 - [docs/infra-rule.md](docs/infra-rule.md): when a failure is not the tool's.

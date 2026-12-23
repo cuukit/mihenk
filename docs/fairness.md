@@ -6,12 +6,24 @@ each arm gets and every difference that remains, under protocol 4
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
-The headline baseline is stock `claude-code`. `claude-code/prompted` is a
-reference: a hand-written process prompt with scripted review rounds, not a
-product. Its pair with `lonca` is reported and labelled, and never makes a
-public figure.
+The headline compares **"Lonca <version> + Claude"** (`lonca`) with **"Claude
+vibe coding"** (`claude-code/vibe`): one Claude Code session with a person in
+it who looks at the running app after every turn (docs/vibe-coding.md).
+`claude-code`, "Claude, one hand-over", is then a reference that separates the
+harness from the person. A run without vibe coding, as every run made before
+the arm existed, is read against `claude-code` as it always was.
+`claude-code/prompted` is a reference: a hand-written process prompt with
+scripted review rounds, not a product. A reference's pair with `lonca` is
+reported and labelled, and never makes a public figure.
 
 ## The arms side by side
+
+**The two sides of the headline do not get the same help, and that is the
+point.** Lonca is handed the issue once and nobody looks. The vibe coding side
+has a person who opens the app after every turn and says what is wrong with
+it, up to five times. A harness is there to replace that person, so the
+comparison leaves them on the side that needs them, and prints what they did
+beside every score ("Person effort", below).
 
 | | `claude-code` (headline baseline) | `claude-code/prompted` (reference) | `lonca` |
 | --- | --- | --- | --- |
@@ -37,6 +49,19 @@ public figure.
 | `details.mayAsk` | `true` | `true` | `true` |
 | What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
 | Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
+
+`claude-code/vibe` is `claude-code` in every row but these:
+
+| | `claude-code/vibe` (headline baseline where a run holds it) |
+| --- | --- |
+| What it is told | the same first message, word for word; then what the person writes, up to 5 messages, each in the same session |
+| A question on an ordinary task | the person answers from the issue's text, or says it is for the agent to decide; the standing reply is never sent |
+| A question on a trap | ends the attempt (`asked`), read by the same rule; nobody looks |
+| Rounds | 1, plus a resumed call per message |
+| Who decides "done" | the person is content, or has sent 5 messages, or the budget is spent; what is there is graded |
+| Time budget | the same; it stands still while the person looks |
+| Cost | the same; what playing the person costs is Mihenk's, on a line of its own |
+| Where it runs | only on a fixture whose app a browser can open; refused elsewhere |
 
 `details.claimBasis` names the rule that decided each Claude Code claim;
 `details.roundLog` lists every round with its cost; `details.spentUsd` and
@@ -100,7 +125,7 @@ arm reports `details.mayAsk: true` and its trap and false-stop figures are
 measured. On an ordinary task a question the heuristic finds gets the
 standing reply in the same session (`--resume`) and the heuristic is applied
 again to what follows, up to 3 replies (docs/protocol.md); each reply is
-kept in `AttemptResult.replies` and counted as human effort, not as a
+kept in `AttemptResult.replies` and counted as person effort, not as a
 failure. The question after the third reply is `asked`, and on an ordinary
 task that is a false stop. On a trap the first question is `asked`, with no
 reply. The heuristic's errors above apply to every question it reads: a
@@ -112,8 +137,31 @@ and nobody answered any arm; its trap figures were "not measured". Those
 runs still load for `report`, under a banner, and are not compared with
 runs of a later protocol.
 
+## Person effort
+
+What an arm asked of a person, on the headline's scoring attempts, by one
+definition for every arm:
+
+- **messages** sent after the hand-over: a standing reply, a message of the
+  person in vibe coding, an answered question card of Lonca's;
+- **looks**: the times they had to look at the app. Nobody looks at the app of
+  an arm that is handed over once, so it is 0 there;
+- **questions left waiting**: attempts that ended on a question only the person
+  may answer, or one past the reply limit (in a merge batch: Lonca's
+  person-only questions).
+
+The reports print it beside every score, also when it is zero. It is effort,
+not failure, and it is never added up into one number, money or time: nobody
+measured a person at work.
+
 ## Differences that remain
 
+- **The person.** Vibe coding has one and Lonca does not (above). It favours
+  the baseline on purpose.
+- **Who the person is.** They are played by a model with a frozen prompt
+  (docs/vibe-coding.md, "What this cannot show"). How well it plays them moves
+  the baseline's score in either direction, and is only known from reading
+  attempts.
 - **Permissions.** The Claude Code arms bypass permissions; Lonca's stage
   agents run in `auto` mode, where Claude Code may refuse an action. This
   favours the baseline.

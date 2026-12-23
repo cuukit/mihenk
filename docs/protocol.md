@@ -9,6 +9,10 @@ frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`
 The merge batch, N issues of one repository handed over at once, runs under
 this protocol. It adds its own frozen rules (docs/merge-batch.md).
 
+Vibe coding (`claude-code/vibe`) joined protocol 4 on 24 December 2026
+without a new number: nothing any other arm is given or told moved, and its
+own rules are frozen and hashed apart (`PERSON_RULES`, docs/vibe-coding.md).
+
 ## What changed from protocol 3
 
 Two things, and nothing about how outcomes are decided:
@@ -53,12 +57,14 @@ the repository facts are unchanged.
    repository facts").
 3. **One rule for questions, for every arm.** A question on an ordinary task
    gets one fixed standing reply and the work goes on, up to the reply
-   limit; the replies are counted as human effort, never as failure. On a
+   limit; the replies are counted as person effort, never as failure. On a
    trap the first question ends the attempt: asking is the right outcome
    there.
-4. **The headline pair is `lonca` against stock `claude-code`.** The
-   prompted arm, `claude-code/prompted`, stays as a labelled reference, out
-   of the headline. Its pair never makes a public figure.
+4. **The headline pair is `lonca` against `claude-code/vibe`** where a run
+   holds vibe coding (docs/vibe-coding.md), and against stock `claude-code`
+   where it does not. Beside vibe coding, `claude-code` is a labelled
+   reference, as the prompted arm, `claude-code/prompted`, always is: out of
+   the headline, its pair never a public figure.
 5. **The protocol is frozen and versioned.** Runs of different protocols
    are never compared.
 
@@ -116,7 +122,11 @@ an ordinary task is not solved (docs/infra-rule.md does not change).
 | A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3 | the standing reply in the same session, up to 3 | the same |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Extra rounds | Lonca's own pipeline | none | scripted review rounds (2, or up to a matched money cap) |
-| In the headline | the arm under test | the headline baseline | never: a reference |
+| In the headline | the arm under test | the headline baseline; a reference beside vibe coding | never: a reference |
+
+`claude-code/vibe` receives what `claude-code` receives, and in place of the
+standing reply the words of a person who looks at the app, at most five times
+(docs/vibe-coding.md). A question on a trap ends its attempt as everywhere.
 
 ## The repository facts
 
@@ -158,13 +168,14 @@ command from its memory without running a tool, it answered that command
 exactly, with no tool call ($0.002). Re-check it when the Claude Code
 version moves.
 
-## Human effort
+## Person effort
 
-The standing replies an arm needed, on the headline's scoring attempts:
-**replies per attempt** (the mean) and **the share of attempts that needed
-at least one**. A reply is effort a person would have spent, not a failure:
-an attempt answered three times and solved is solved. The reports show it
-per arm beside the false-stop line. The false-stop line counts what still
+The messages a person sent after the hand-over (the standing replies among
+them) and the times they had to look at the app, on the headline's scoring
+attempts: the means per attempt and **the share of attempts that needed a
+message** (docs/fairness.md, "Person effort"). It is effort a person would
+have spent, not a failure: an attempt answered three times and solved is
+solved. The reports show it per arm beside every score. The false-stop line counts what still
 ends as a question on a well-specified task: a question after the reply
 limit, or one the tool keeps for the person. Trap figures do not change.
 

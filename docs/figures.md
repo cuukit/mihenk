@@ -63,9 +63,9 @@ shares.
 ## The ceiling note
 
 A run is only meaningful where the baseline does not saturate. When the
-headline baseline (`claude-code`) is in the run, the report lists the
-scoring tasks it solved in every repeat (held-out ones by their opaque id)
-and says `claude-code solved all repeats on k of m scoring tasks: on those
+headline baseline (`claude-code/vibe`, or `claude-code` in a run without it)
+is in the run, the report lists the scoring tasks it solved in every repeat
+(held-out ones by their opaque id) and says `<its name> solved all repeats on k of m scoring tasks: on those
 a harness can only match or lose; r leave room`. It is reporting only: no
 task is dropped.
 

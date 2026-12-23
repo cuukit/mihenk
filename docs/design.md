@@ -43,8 +43,9 @@ Anti-goals (these make Mihenk a failure even if it runs)
   criteria, hidden acceptance tests, tags. A **real** task is a change merged
   into a public open-source repository; a **synthetic** one runs on a small
   repository written for Mihenk.
-- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code`,
-  `claude-code/prompted`.
+- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code/vibe`,
+  `claude-code`. Commands, records and JSON use these ids; what a person
+  reads uses the arm's name (`src/figures/names.ts`).
 - **Protocol**: what every arm is given and how a question is answered,
   frozen and numbered (docs/protocol.md; protocol 4 today). Runs of
   different protocols are never compared.
@@ -326,7 +327,7 @@ right outcome is `asked`. They are paired with the **false-stop rate**: how
 often a well-specified task still ended on a question, so that always
 asking does not win. On a well-specified task a question first gets the
 protocol's standing reply, up to 3 times (docs/protocol.md); only what is
-left after that is a false stop, and the replies are reported as human
+left after that is a false stop, and the replies are reported as person
 effort. On a trap the first question ends the attempt. Every arm since
 protocol 2 runs under this rule (`details.mayAsk: true`); an arm that does not report
 it shows "not measured". An `asked` is not checked against the question the trap
@@ -346,8 +347,15 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   task reaching `watch` (the PR is open against a stand-in `gh`). Its
   `config.yaml` comes from the fixture's commands and is frozen with the task
   set, never tuned per release. docs/adapters/lonca.md has the details.
-- **claude-code**: the headline baseline, Claude Code as a person uses it.
-  One headless `claude -p` with the issue and nothing else; the repository
+- **claude-code/vibe**, "Claude vibe coding": the headline baseline where a
+  run holds it. One Claude Code session that begins as `claude-code` does,
+  word for word, and a person in it, played by a model, who looks at the
+  running app after every turn and says in plain words what is wrong with it,
+  at most five times. Only for fixtures whose app a browser can open. The
+  rules, what the person can reach and why five: docs/vibe-coding.md.
+- **claude-code**, "Claude, one hand-over": the reference that separates the
+  harness from the person, and the headline baseline of a run without vibe
+  coding. One headless `claude -p` with the issue and nothing else; the repository
   facts (the same as Lonca's config) as `CLAUDE.local.md`; a resumed call
   per standing reply. Bypassed permissions.
 - **claude-code/prompted**: a reference, not a product: a hand-written
@@ -361,8 +369,9 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   the money"). Its
   prompt is published in this repository.
 
-Lift is reported against `claude-code`; only that pair makes a public figure.
-The pair against `claude-code/prompted` is reported beside it, labelled as a
+Lift is reported against the headline baseline; only that pair makes a public
+figure. In a run that holds vibe coding, the pair against `claude-code` is
+reported beside it as a reference. The pair against `claude-code/prompted` is reported beside it, labelled as a
 reference, and shows what a hand-written process adds to the stock tool.
 Protocol 1's arms (`claude-code/naive`, `claude-code/strong`) no longer run;
 their stored runs still load for `report`, under a banner.
@@ -419,15 +428,15 @@ Which tool is ahead on it is never a reason to keep or drop it.
 | Does it finish the work? | task score with its interval; reliably solved |
 | Can its "done" be trusted? | false done; broke existing; evidence |
 | Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
-| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person actions, wall time, cost |
+| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, wall time, cost |
+| What did it take of a person? | person effort: messages after the hand-over, looks at the app, beside every score |
 | What does it cost? | cost per attempt and per solved task; median time |
 
 Everything else a report prints is a condition or a safeguard, not a
 measurement: how attempts ended, the publishing conditions, the profile, what
 was loaded, the sandbox, the warnings, the ceiling note, and the verdicts of
-lift and `compare`. Two lines are printed only when there is something to say:
-the standing replies (human effort) when an arm needed one, and a merge
-batch's conflicts when some were met.
+lift and `compare`. One line is printed only when there is something to say: a
+merge batch's conflicts, when some were met.
 
 ### Retired measurements
 
@@ -537,7 +546,8 @@ Unit of analysis: the task. Repeats are not independent samples.
   scoring task, real held-out tasks alone, so 20 real held-out tasks;
   synthetic held-out tasks never count toward the 20), made
   under the current protocol, and paired against the headline baseline
-  (`claude-code`); the pair against the reference arm never is. Any
+  (`claude-code/vibe` where the run holds it, else `claude-code`); the pair
+  against a reference arm never is. Any
   other figure is listed with each missing condition under "Not a public
   figure because…". Interval: two-level bootstrap (resample tasks, then
   repeats within each task), 10,000 resamples, 95% percentile.
@@ -563,7 +573,7 @@ Unit of analysis: the task. Repeats are not independent samples.
   share of scoring tasks solved in every repeat, not measured with one
   repeat) and *evidence* (the branch carries a test of its own that fails on
   the base's source and passes on the branch: presence, not relevance). With
-  `claude-code` in the run, a **ceiling note** lists the scoring tasks it
+  the headline baseline in the run, a **ceiling note** lists the scoring tasks it
   solved in every repeat, where a harness can only match or lose.
 - **Time**: the median wall time of an attempt, this machine's; never
   compared across machines.
@@ -576,7 +586,7 @@ A release delta means nothing if the model moved underneath it.
   attempt.
 - At the full tier the previous release runs interleaved with the new one, in
   the same window, on a subset.
-- The `claude-code` baseline is rerun every time as a sentinel: if it moved beyond
+- The headline baseline is rerun every time as a sentinel: if it moved beyond
   its own interval, the release comparison is marked void.
 - Every release is also compared with a fixed anchor release, so a chain of
   "not worse" cannot drift.

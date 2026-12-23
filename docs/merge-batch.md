@@ -18,7 +18,8 @@ Every arm works against the same remote, and the remote behaves in one way:
 - A pull request that does not merge cleanly stays open and reads as
   conflicting. It is tried again whenever its head branch is pushed, and
   whenever `main` moves.
-- Nothing else merges, reviews, comments or runs CI. There is no person.
+- Nothing else merges, reviews, comments or runs CI. There is no person at
+  the remote.
 
 The world is the stand-in `gh` and the bare remote Mihenk already gives every
 arm (protocol 3), extended with this one behaviour. `gh pr create`, `gh pr
@@ -53,13 +54,15 @@ own text, as a person would write it ("needs the export from MB-2").
 
 ## The hand-over
 
-One hand-over at t0, then no steering; the standing reply
+One hand-over at t0, then no steering, for every arm but vibe coding, whose
+point is the steering; the standing reply
 ([the protocol](protocol.md)) is the only intervention; the budget is the sum
 of the tasks' budgets; a batch is handed over whole or not at all.
 
 | Arm | What it is |
 | --- | --- |
 | `lonca` | one app, one throwaway profile, one workspace with ONE repository, N stories handed over back to back |
+| `claude-code/vibe` | one stock session in one clone and a person in it, who gives the issues one at a time in the list's order, each in the words of the row below, looks at the app after each and once more on the final `main` ([docs/vibe-coding.md](vibe-coding.md), "A batch"); the headline baseline where a run holds it |
 | `claude-code` | one stock session in one clone of the repository, all N issues in one prompt, each named with its branch `mihenk/<task>`; delivery is a pull request from that branch |
 | `claude-code/fanout` | the reference: N stock sessions, each in its own clone of the same remote, each with one issue |
 
@@ -104,7 +107,7 @@ Per arm and repeat, never blended into one number:
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
 | wall time | from t0 to the last task settled |
-| person actions | standing replies, and person-only questions left open |
+| person effort | messages sent after the hand-over, times they had to look at the app, and person-only questions left open ([docs/fairness.md](fairness.md), "Person effort") |
 | cost | of the batch, and per solved task |
 | conflicts met | pull requests that were conflicting at least once, and how many of those ended merged; printed only when there were any |
 
