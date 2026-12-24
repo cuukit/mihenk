@@ -66,9 +66,10 @@ Exactly three things:
    command gh itself does not have (a typo) is no gap: the stand-in answers
    it as gh does.
 3. **Mihenk's own grader failing**: the base commit not reachable, the hidden
-   tests not decryptable, the untouched base not installing, or the disk full
-   when a step failed. The disk is measured at that moment, never read from
-   what the step printed.
+   tests not decryptable, the untouched base not installing or building, the
+   browser of a fixture whose app is opened in one not starting, or the disk
+   full when a step failed. Disk and browser are tried at that moment, never
+   read from what the step printed.
 
 Never `infra`: anything read from free text. Error messages, question text,
 test output, a dev server's log, a model's reply: a tool or a test can write
@@ -106,7 +107,8 @@ The outcome is decided in this order; the first match wins.
 7. **The grader failed on something not of the branch's making** (3 above):
    the branch could not be cloned, the base commit is not reachable, the
    hidden tests could not be decrypted, a grading command could not be
-   started at all, or the disk was full when a step failed. → `infra`.
+   started at all, or the disk was full or the browser gone when a step
+   failed. → `infra`.
 8. **Install fails on the branch.** The grader installs the untouched base in
    a fresh directory: if that fails too, → `infra`; if the base installs, the
    tool broke the install → `broke-existing`. A branch cannot change what is
@@ -188,8 +190,10 @@ toward a confirmed failure, so a provider outage leaves the check
   batch lost their sign-in before any model answered, and one read `infra`,
   the other 0 of 8. Work already merged is graded even when the provider
   failed after it. A full disk is measured, not read from a command's output,
-  and is `infra` for a single attempt as for a merge batch. A `gh` command
-  that does not exist is no gap of the stand-in.
+  and is `infra` for a single attempt as for a merge batch; so is a browser
+  that went away before the hidden tests ran. A merge batch asks whether the
+  untouched base fails too, as a single attempt did. A `gh` command that does
+  not exist is no gap of the stand-in.
 - Version 3: the adapter's preflight decides what is a setup error; after
   it passes, a failure to start counts against the tool in every arm (a
   Lonca failure before the hand-off was `infra`); a stand-in gh gap is

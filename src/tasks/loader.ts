@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
 import { exists, hashTree, isDir, listFiles, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
+import { needsOf } from '../merge/needs.js';
 import { hiddenHash, listSolutions, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
   AREAS,
@@ -750,6 +751,10 @@ function mergeBatchTaskProblems(file: string, mbs: Record<string, MergeBatch>, t
       if (t.spec.fixture !== mb.fixture) out.push(`${at}: "${id}" runs on fixture ${t.spec.fixture}, the merge batch on ${mb.fixture}: one repository for every task`);
       const want = mb.base === 'repo' ? undefined : mb.base;
       if (t.spec.base !== want) out.push(`${at}: "${id}" starts from ${t.spec.base ?? "the fixture's repo/ folder"}, the merge batch from ${mb.base === 'repo' ? "the fixture's repo/ folder" : mb.base}: one base for every task`);
+      for (const k of Object.keys(t.solutions.without ?? {})) {
+        // a tree without a task the change needs, or without a later one, never asks for it
+        if (!mb.tasks.slice(0, mb.tasks.indexOf(id)).includes(k) || needsOf(mb, id).includes(k)) out.push(`${path.join(t.dir, 'solutions', `without-${k}.patch`)}: names no earlier task of the merge batch that ${id} does without`);
+      }
     }
   }
   // alone a merge task means nothing: it is run only by its merge batch

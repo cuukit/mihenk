@@ -25,7 +25,7 @@ import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { headlineBaseline, LONCA_ARM } from '../figures/names.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
-import { gradeJourneys, type JourneysRecord } from './journeys.js';
+import { gradeJourneys, notGraded, type JourneysRecord } from './journeys.js';
 import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
@@ -671,7 +671,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const grades = gradable ? await gradeDeferred([...toGrade, ...greenOnly].map((t) => ({ task: t, sourceDir: world!.remoteDir, branch: 'main', baseSha: world!.baseSha, noEvidence: true }))) : [];
   const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
   for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
-  const anyGrade = grades.find((g) => !g.graderError && !g.setupError);
+  const anyGrade = grades.find((g) => !notGraded(g));
   // the untouched base passes its own tests (validate's rule): a main nothing reached is green
   const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : gradable && mainSha === world!.baseSha ? true : null;
 
@@ -690,7 +690,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       ...(res ? { claim: res.claim } : {}),
       ...(res?.error ? { error: res.error } : {}),
       pr: x.pr,
-      ...(g ? { grade: { ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}), hiddenPassed: g.hiddenPassed } } : {}),
+      ...(g ? { grade: { ...(notGraded(g) ? { graderError: notGraded(g)! } : {}), hiddenPassed: g.hiddenPassed } } : {}),
     });
     const pr = x.pr;
     const rec: MergeTaskRecord = {
@@ -720,7 +720,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       // in the tool's time, as every other figure: what a person or Mihenk held it up before the merge is not in it
       mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0) - (r?.heldMs ?? 0)) : null,
       settledMs: r?.settledMs ?? null,
-      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}) } : null,
+      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(notGraded(g) ? { graderError: notGraded(g)! } : {}) } : null,
       ...(res?.question ? { question: res.question } : {}),
       ...(res?.error ? { error: res.error } : {}),
       replies: r?.replies?.length ?? 0,

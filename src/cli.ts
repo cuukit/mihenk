@@ -48,8 +48,9 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     a fast check, never an admission
                                                     --timings: where each task's time went
   mihenk validate --merge-batch <name> [--tasks <root>] [--offline] [--json] [--jobs n]
-                                                    admit a merge batch: rules 1-7 of docs/merge-batch.md,
-                                                    each with its verdict and every check under it
+                                                    admit a merge batch: the rules of docs/merge-batch.md
+                                                    (1-7, and 8-11 for one with journeys), each with its
+                                                    verdict and every check under it
   mihenk fetch [task...] [--tasks <root>]           fetch each real task's base commit alone (no history),
                                                     so that runs and validate need no network (named
                                                     tasks, like validate, tolerate unwritten others)

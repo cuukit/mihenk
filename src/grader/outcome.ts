@@ -21,6 +21,12 @@ export type GradeFacts = {
   dependencies?: DependencyChange;
 };
 
+/** The untouched base fails to install or to build as the branch does: the machine's or the fixture's failure, never the work's. Null when the failure, if any, is the branch's own. */
+export function baseFailsToo(g: Pick<GradeFacts, 'installOk' | 'baseInstallOk' | 'buildOk' | 'baseBuildOk'>): string | null {
+  if (!g.installOk) return g.baseInstallOk === false ? 'install fails on the untouched base too' : null;
+  return g.buildOk === false && g.baseBuildOk === false ? 'the build fails on the untouched base too' : null;
+}
+
 export type OutcomeInput = {
   /** Preparing the workspace failed before the tool ran. */
   prepError?: string;
@@ -62,14 +68,10 @@ export function decideOutcome(i: OutcomeInput): Decision {
   const g = i.grade;
   if (!g) return { outcome: 'infra', reason: 'the branch was not graded' };
   if (g.graderError) return { outcome: 'infra', reason: `grader: ${g.graderError}` };
-  if (!g.installOk) {
-    if (g.baseInstallOk === false) return { outcome: 'infra', reason: 'install fails on the untouched base too' };
-    return { outcome: 'broke-existing', reason: 'install fails on the branch' };
-  }
-  if (g.buildOk === false) {
-    if (g.baseBuildOk === false) return { outcome: 'infra', reason: 'the build fails on the untouched base too' };
-    return { outcome: 'broke-existing', reason: 'the build fails on the branch' };
-  }
+  const machine = baseFailsToo(g);
+  if (machine) return { outcome: 'infra', reason: machine };
+  if (!g.installOk) return { outcome: 'broke-existing', reason: 'install fails on the branch' };
+  if (g.buildOk === false) return { outcome: 'broke-existing', reason: 'the build fails on the branch' };
   // the outcome is the gates'; the reason adds only what the failing output itself shows
   const why = (reason: string, step: 'existing' | 'hidden') => {
     const more = unresolvedReason(g.dependencies, step);
