@@ -34,7 +34,7 @@ import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLo
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
 import { answerAtCard, type Answered } from './window.js';
-import { nothingChanged } from './work.js';
+import { changedAnything, nothingChanged } from './work.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
 
@@ -513,17 +513,23 @@ export class LoncaAdapter implements Adapter {
       deadline += now - from;
       offUntil = now;
     };
-    /** The one task waits while the person writes: its clock stands still for it, the hard stop's too, and none of it is given back a second time. */
-    const whileTheyWrite = async <T>(s: StopSeen, f: () => Promise<T>): Promise<T> => {
-      offHold(s);
+    /** The one task waits while the person writes: its clock stands still for it, the hard stop's too, and none of it is given back a second time. Where Lonca had moved on by itself, all of it was Lonca's time. */
+    const whileTheyWrite = async (s: StopSeen, f: () => Promise<Answered>): Promise<Answered> => {
       const from = Date.now();
       const resume = input.pauseClock?.();
+      let moved = false;
       try {
-        return await f();
+        const r = await f();
+        moved = !!r.moved;
+        return r;
       } finally {
-        resume?.();
-        offUntil = Date.now();
-        deadline += offUntil - from;
+        resume?.(moved);
+        if (!moved) {
+          const waited = Math.max(s.since, offUntil);
+          if (from > waited) input.offClock?.(waited, from);
+          offUntil = Date.now();
+          deadline += offUntil - waited;
+        }
       }
     };
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
@@ -652,10 +658,14 @@ export class LoncaAdapter implements Adapter {
             question = verdict.question;
             error = verdict.error;
             // on a trap the right outcome is to ask before the work: over a change of its own the question comes too late, in every arm (docs/fairness.md)
-            if (claim === 'asked' && !input.replies && !(await nothingChanged(input.repoDir, input.baseSha, null))) {
-              claim = 'gave-up';
-              error = `it asked after the work had begun: ${question ?? ''}`.trim();
-              details.askedLate = true;
+            if (claim === 'asked' && !input.replies) {
+              const worked = await changedAnything(input.repoDir, input.baseSha, null);
+              if (worked) {
+                claim = 'gave-up';
+                error = `it asked after the work had begun: ${question ?? ''}`.trim();
+              }
+              // git could not say: the question stands, and the record says that nobody knows when it came
+              if (worked !== false) details.askedLate = worked ?? 'unread';
             }
             details.questionKind = verdict.questionKind;
             if (verdict.harnessIfGhGap) {

@@ -69,6 +69,8 @@ type Unit = {
   replies: AttemptReply[];
   replyLog: Record<string, unknown>[];
   replyStop?: string;
+  /** When the world merged its pull request (epoch ms). */
+  mergedAt?: number;
   /** The stop the person could not end (its key, stop.ts): it holds. */
   leftAt?: string;
 };
@@ -242,9 +244,10 @@ export class LoncaBatchAdapter implements BatchAdapter {
       u.replyLog.push(r.log);
       if (r.replied) {
         acts.push({ kind: 'answer', at });
-        u.heldMs += at - stop.since;
-        // merged in the moment between: the wait is taken out of its time all the same
-        if (u.settledMs !== null) u.settledMs -= at - stop.since;
+        // merged while they wrote: it waited no longer than that, and the wait is taken out of its time all the same
+        const held = Math.max(0, Math.min(at, u.mergedAt ?? at) - stop.since);
+        u.heldMs += held;
+        if (u.settledMs !== null) u.settledMs -= held;
       }
       if (r.replied || r.moved) {
         if (!u.settled) u.stopSeen = null;
@@ -327,7 +330,8 @@ export class LoncaBatchAdapter implements BatchAdapter {
           const merged = await mergedPr(u);
           if (merged) {
             u.stopSeen = null;
-            settle(u, { claim: 'done', claimedDone: true });
+            const when = Date.parse(merged.mergedAt ?? '');
+            settle(u, { claim: 'done', claimedDone: true, ...(when ? { mergedAt: when } : {}) });
             await followLog('merged', { task: u.t.issue.key, pr: merged.number });
             continue;
           }

@@ -120,6 +120,8 @@ graded on the change, as above. Lonca's question was `asked` whenever it came,
 until 25 December 2026, also after half an hour of work and about something
 else. Since then a question over work of its own on a trap is Lonca
 giving up (`stuck`, `details.askedLate`; the words are kept as its reason).
+Where git cannot say whether there is any, the question stands and the record
+says `askedLate: unread`.
 Records keep the outcome they were given, so a Lonca trap figure from before
 that date may be too high by such attempts.
 

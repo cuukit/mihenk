@@ -196,6 +196,11 @@ export class CardPerson {
     if (last) last.sent = false;
   }
 
+  /** How many cards about one issue were put to them, answered in time or not. */
+  asks(about: string): number {
+    return this.log.filter((l) => l.about === about).length;
+  }
+
   /** Whether a card was ever put to them. */
   get asked(): boolean {
     return this.log.length > 0;

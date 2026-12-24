@@ -422,6 +422,59 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MAX]!.details!.heldMs).toBeGreaterThanOrEqual(1200);
   });
 
+  /** Two issues that each wait on a question of their own, and one window for both; `now` is what Lonca shows of each. */
+  async function two(says: Parameters<typeof fakeCardPerson>[1], during?: (now: Record<string, ReturnType<typeof fakeWindow>>, asked: number) => void | Promise<void>, minutes = 1) {
+    const { input } = await mergeInput({ budget: { minutes } });
+    for (const x of input.tasks) x.fixture = { ...x.fixture, browser: 'playwright' };
+    const state: Record<string, unknown> = { 'MH-1': stuckOn('needs-human', 'One?'), 'MH-2': stuckOn('needs-human', 'Two?') };
+    const ended = stuckOn('loop', 'round after round');
+    const windows: Record<string, ReturnType<typeof fakeWindow>> = {
+      'MH-1': fakeWindow('MH-1', { kind: 'needs-human', text: 'One?' }, { answered: () => void (state['MH-1'] = ended) }),
+      'MH-2': fakeWindow('MH-2', { kind: 'needs-human', text: 'Two?' }, { answered: () => void (state['MH-2'] = ended) }),
+    };
+    const person = await fakeCardPerson(t.dir, says);
+    const h = lonca([], (key) => state[key]);
+    let asked = 0;
+    const connectRenderer: LoncaHarness['connectRenderer'] = async (...a) => {
+      const r = await h.connectRenderer!(...a);
+      return {
+        ...r,
+        invoke: async <T,>(op: string, i?: unknown) => {
+          if (op.startsWith('operator.')) return r.invoke<T>(op, i);
+          if (op === 'task.list') return Object.keys(windows).map((k) => ({ task: { id: k, issueKey: k } })) as T;
+          const key = (i as { taskId: string }).taskId;
+          if (op === 'pipeline.status' && (await person.calls()).length > asked) await during?.(windows, ++asked);
+          return windows[key]!.invoke<T>(op, i);
+        },
+      };
+    };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: { ...h, connectRenderer }, personBin: person.bin, personEnv: person.env });
+    return { r: await adapter.runBatch(input), person, windows, state, input };
+  }
+
+  it('one person answers one card at a time: two that wait are both answered, one after the other', async () => {
+    const { r, person } = await two([{ says: 'First.', afterMs: 500 }, { says: 'Second.', afterMs: 500 }]);
+    expect(r.endedBy).toBe('settled');
+    expect([r.tasks[MAX]!.replies, r.tasks[MSG]!.replies]).toEqual([[{ question: 'One?', answer: 'First.' }], [{ question: 'Two?', answer: 'Second.' }]]);
+    expect(await person.calls()).toHaveLength(2);
+    // each one's own wait is off its own time, the turn of the other among it
+    expect(r.tasks[MSG]!.heldMs!).toBeGreaterThanOrEqual(1000);
+    expect(r.acts!.filter((a) => a.kind === 'answer')).toHaveLength(2);
+  });
+
+  it('a card nobody can answer settles its own issue only, and one that is replaced meanwhile is asked anew (abuse case)', async () => {
+    const { r, windows } = await two(['An answer.'], (w, asked) => {
+      // while they wrote the first time, MH-1 went on to ask something else
+      if (asked === 1) Object.assign(w['MH-1']!.now, { questionId: 'q-9' });
+    });
+    expect(r.endedBy).toBe('settled');
+    expect(r.tasks[MAX]).toMatchObject({ replies: [{ answer: 'An answer.' }] });
+    expect(r.tasks[MAX]!.details!.replyLog).toMatchObject([{ moved: true }, { answered: true }]);
+    expect(windows['MH-1']!.writes()).toHaveLength(1);
+    const paused = await two(['An answer.'], undefined);
+    expect(paused.r.tasks[MSG]!.claim).toBe('gave-up');
+  });
+
   it('an end of the batch while the person writes ends their call, and the question stays open (abuse case)', async () => {
     const t0 = Date.now();
     const { r, window } = await beside([{ says: 'Mine wins.', afterMs: 60_000 }], 0.025);

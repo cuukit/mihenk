@@ -24,19 +24,24 @@ export class ToolClock {
     this.timer = setTimeout(this.onEnd, Math.max(0, this.left));
   }
 
-  /** Stand still until the returned function is called; holds may overlap. */
-  pause(): () => void {
+  /**
+   * Stand still until the returned function is called; holds may overlap.
+   * Called with `its: true`, the stretch turned out to be the tool's own: it
+   * counts as its time and against its limit after all.
+   */
+  pause(): (its?: boolean) => void {
     if (this.holds++ === 0) {
       clearTimeout(this.timer);
       this.left -= Date.now() - this.since;
       this.pausedAt = Date.now();
     }
     let over = false;
-    return () => {
+    return (its = false) => {
       if (over) return;
       over = true;
       if (--this.holds > 0) return;
-      this.stood.push({ from: this.pausedAt, to: Date.now() });
+      if (its) this.left -= Date.now() - this.pausedAt;
+      else this.stood.push({ from: this.pausedAt, to: Date.now() });
       this.arm();
     };
   }

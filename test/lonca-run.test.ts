@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { toolEnv } from '../src/adapters/env.js';
@@ -381,11 +381,14 @@ describe('the standing reply through Lonca\'s cards', () => {
     };
     const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
     cleared = false;
+    const its: unknown[] = [];
     const { result } = await attempt(() => windowed({ ...h, connectOperator: async (...a) => {
       const op = await h.connectOperator!(...a);
       return { ...op, call: async (name, args) => { if (window.now.status === 'active') cleared = true; return op.call(name, args); } };
-    } }, window), { replies: REPLIES, fixture }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
+    } }, window), { replies: REPLIES, fixture, pauseClock: () => (x) => void its.push(x), offClock: () => void its.push('given back') }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
     expect(result).toMatchObject({ claim: 'done', replies: [], details: { replyLog: [{ moved: true, answered: false }] } });
+    // Lonca had gone on by itself: the stretch counts as its own
+    expect(its).toEqual([true]);
     expect(result.details?.replyStop).toBeUndefined();
   });
 
@@ -439,6 +442,9 @@ describe('the standing reply through Lonca\'s cards', () => {
       await git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '-m', 'half']);
     };
     expect(await late(worked)).toMatchObject({ claim: 'gave-up', error: 'it asked after the work had begun: Per line or per cart?', details: { askedLate: true } });
+    // git that cannot answer says nothing of when it asked: the question stands, and the record says so
+    const unread = await late((dir) => rm(path.join(dir, '.git', 'HEAD')));
+    expect(unread).toMatchObject({ claim: 'asked', details: { askedLate: 'unread' } });
     // on an ordinary task when it asks makes no difference: it is a stop on a question either way
     expect(await late(worked, REPLIES)).toMatchObject({ claim: 'asked' });
   });

@@ -165,15 +165,17 @@ in vibe coding, played by the same model at the same effort. Code:
   and not a paused task, which takes no answer. A stop at Lonca's own
   limits (`loop`, `retries`, `timeout`, `criterion-streak`) stays Lonca giving
   up, though the person could let it go on.
-- **How often**: five times an issue, as in vibe coding. The next question is
-  the stop, `asked`.
+- **How often**: five cards an issue, as vibe coding has five messages; one
+  that went away while they wrote counts. The next question is the stop,
+  `asked`.
 - **Where the answer goes**: through the window's own bridge, the call its box
   or its button makes, so Lonca takes it as the person's. The buttons are the
   card's fixed choices; "continue to Test" where the work was already done;
   setting aside what a check holds for the person; and one for each thing a lead
   offers on criteria (accept without E2E, skip, drop), for all criteria offered.
 - **A question that goes away while they write** (Lonca went on, or asks
-  something else) is no stop: nothing more is sent, and the task is followed on.
+  something else, though in the same words) is no stop: what they wrote is sent
+  to no other question, and the task is followed on. The time was Lonca's.
 - **What it counts as**: a message of the person's and time they were needed
   (docs/figures.md, "Person effort"), as in vibe coding. What playing them costs
   is Mihenk's expense, on a line of its own, in no figure of Lonca's. For

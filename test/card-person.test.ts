@@ -213,11 +213,11 @@ describe("the person's answer in Lonca's window", () => {
   });
 
   it("shows a terminal's prompt, which is the question there, and answers it by its number; a folder of Mihenk's is not shown (abuse case)", async () => {
-    const terminal: StandingQuestion = { kind: 'stage-agent-input', text: 'The implementer is asking for input in its terminal.', evidence: 'Run this?\nrm /private/T/mihenk-run-aa/x/repo/a.txt\n1. Yes\n2. No, and tell it\n   what to do' };
+    const terminal: StandingQuestion = { kind: 'stage-agent-input', text: 'The implementer is asking for input in its terminal.', evidence: 'Run this?\nrm /private/T/mihenk-run-aa/x/repo/a.txt\n1. Yes\n2. No, and tell it\n   what to do about /private/T/mihenk-run-aa/x' };
     const { w, fake } = await go(terminal, ['2']);
     const { prompt } = (await fake.calls())[0]!;
     expect(prompt).toContain('Run this?\nrm (a folder)\n');
-    expect(prompt).toContain('1. Yes\n2. No, and tell it what to do');
+    expect(prompt).toContain('1. Yes\n2. No, and tell it what to do about (a folder)');
     expect(prompt).not.toMatch(/mihenk/i);
     expect(w.writes()).toMatchObject([{ op: 'pipeline.answer', input: { answer: '2' } }]);
     expect((await go(terminal, [{ fails: 'overloaded' }])).w.writes()).toMatchObject([{ input: { answer: '1' } }]);
@@ -239,11 +239,54 @@ describe("the person's answer in Lonca's window", () => {
         expect([replies, p.report().messages], what).toEqual([[], 0]);
       }
     }
+    // the next terminal prompt has the same words, and is another question all the same
+    const terminal: StandingQuestion = { kind: 'stage-agent-input', text: 'The implementer is asking for input in its terminal.', evidence: 'Run a?\n1. Yes' };
+    const next = await go(terminal, ['1'], {}, {}, undefined, (w) => Object.assign(w.now, { questionId: 'q-2', question: { ...terminal, evidence: 'Delete b?\n1. Yes' } }));
+    expect([next.r.moved, next.w.writes()]).toEqual([true, []]);
     // gone before they were asked: nobody is
     const early = await go(null, ['x'], {}, { view: { status: 'active' } });
     expect([early.r.moved, await early.fake.calls()]).toEqual([true, []]);
     const other = await go({ ...plain, kind: 'loop' }, ['x'], { questionKind: 'needs-human' });
     expect([other.r.moved, await other.fake.calls()]).toEqual([true, []]);
+  });
+
+  it('cards that keep going away are asked five times an issue, no more (abuse case)', async () => {
+    const w = fakeWindow('MH-1', plain);
+    const { p, fake } = await person(['Leave it out.']);
+    const answer = p.answer.bind(p);
+    let n = 1;
+    p.answer = async (q) => {
+      const a = await answer(q);
+      w.now.questionId = `q-${++n}`;
+      return a;
+    };
+    const seen: boolean[] = [];
+    for (let i = 0; i < CARD_ANSWER_LIMIT + 2; i++) {
+      const r = await answerAtCard({ window: w, person: p, signal: new AbortController().signal, followLog: async () => undefined }, { story: 'MH-1', issue: ISSUE, replies: [], question: ASKED, questionKind: 'needs-human' });
+      seen.push(!!r.moved);
+    }
+    expect(seen).toEqual([...Array.from({ length: CARD_ANSWER_LIMIT }, () => true), false, false]);
+    expect(await fake.calls()).toHaveLength(CARD_ANSWER_LIMIT);
+  });
+
+  it('an answer Lonca took without saying so is one all the same; where the question still stands it was not taken (abuse case)', async () => {
+    const silent = async (taken: boolean) => {
+      const w = fakeWindow('MH-1', plain);
+      const invoke = w.invoke.bind(w);
+      let first = true;
+      w.invoke = async <T,>(op: string, input?: unknown): Promise<T> => {
+        if (op !== 'pipeline.answer' || !first) return invoke<T>(op, input);
+        first = false;
+        if (taken) Object.assign(w.now, { status: 'active', question: null, questionId: null });
+        throw new Error("Lonca's window did not answer within 60 s");
+      };
+      const { p } = await person(['Leave it out.']);
+      const replies: AttemptReply[] = [];
+      const r = await answerAtCard({ window: w, person: p, signal: new AbortController().signal, followLog: async () => undefined }, { story: 'MH-1', issue: ISSUE, replies, question: ASKED, questionKind: 'needs-human' });
+      return { r, replies, messages: p.report().messages };
+    };
+    expect(await silent(true)).toMatchObject({ r: { replied: true, log: { unanswered: expect.stringMatching(/did not answer/) } }, replies: [{ answer: 'Leave it out.' }], messages: 1 });
+    expect(await silent(false)).toMatchObject({ r: { replied: true, log: { standIn: true } }, replies: [{ answer: STANDING_REPLY, standIn: true }], messages: 0 });
   });
 
   it('asks nobody about a paused task, which takes no answer, and does not tell the person a stand-in was theirs (abuse case)', async () => {
@@ -257,7 +300,7 @@ describe("the person's answer in Lonca's window", () => {
 
   it('leaves the question open past the limit, for a variable, a pause, a question that is gone, a run that stopped and an answer Lonca refuses (abuse case)', async () => {
     const said = Array.from({ length: CARD_ANSWER_LIMIT }, () => ({ question: 'q', answer: 'a' }));
-    expect((await go(plain, ['x'], { replies: said })).r.why).toMatch(/limit \(5 answers/);
+    expect((await go(plain, ['x'], { replies: said })).r.why).toMatch(/limit \(5 cards/);
     for (const questionKind of ['variables', 'pause']) expect((await go(plain, ['x'], { questionKind })).r).toMatchObject({ replied: false, personOnly: true });
     expect((await go(null, ['x'])).r.why).toMatch(/no open question/);
     expect((await go(plain, ['x'], { story: 'MH-2' })).r.why).toMatch(/lists no task MH-2/);

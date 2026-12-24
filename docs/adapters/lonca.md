@@ -261,10 +261,12 @@ is its own call:
 `pipeline.setAsideOfferedE2e` (shown while `setsAsideE2e`), `pipeline.skipCriteria`
 (while `skipsCriteria`), `pipeline.dropCriteria`, each with the question's id.
 Other extras of a card (a restack, objections to keep or drop) are not drawn as
-buttons: the box takes an answer about them. After a refusal the task is read
-again: where the question is no longer the one they read, or the window does not
-answer, the stop is forgotten and the task followed on (`moved`); else the
-standing reply goes in its place. All of it is in `details.replyLog`. A window
+buttons: the box takes an answer about them. Before the answer is sent, and
+after a refusal, the task is read again: where the question is no longer the one
+they read (`questionId`; two terminal prompts have the same words), or the
+window does not answer, the stop is forgotten and the task followed on
+(`moved`); else, after a refusal, the standing reply goes in its place. A call
+that got no answer, with the question gone after it, was taken. All of it is in `details.replyLog`. A window
 that goes away, or does not answer a call within a minute, fails the call and
 never holds the run (`cdp.ts`). The calls are kept in `transcripts/person/`;
 what Claude Code noted of them in the profile is taken out when Lonca has

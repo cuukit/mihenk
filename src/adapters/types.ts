@@ -67,9 +67,9 @@ export type AttemptInput = {
   /**
    * Stops the tool's clock (its time figure and its hard stop) while a person
    * holds the tool up, and returns what starts it again (docs/vibe-coding.md).
-   * Only for time the tool cannot work in.
+   * Only for time the tool cannot work in: `its: true` when it did work.
    */
-  pauseClock?(): () => void;
+  pauseClock?(): (its?: boolean) => void;
   /**
    * The same for a stretch that is already over (epoch ms), where only its end
    * says that it was Mihenk's: the wait that makes a stop final.

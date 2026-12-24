@@ -95,10 +95,12 @@ export function buttonsOf(taskId: string, s: NonNullable<Status>): Button[] {
   ];
 }
 
-/** What the person reads of the card: its words, and a terminal prompt's, which are the question there. A path into Mihenk's own folders is not theirs to see. */
+/** A path into Mihenk's own folders is not the person's to see. */
+const plain = (words: string) => words.replace(/(?:\/[^\s/'"`)]+)*\/[^\s/'"`)]*mihenk[^\s'"`)]*/gi, '(a folder)');
+
+/** What the person reads of the card: its words, and a terminal prompt's, which are the question there. */
 export function cardWords(q: NonNullable<NonNullable<Status>['question']>): string {
-  const words = [q.summary, q.text, ...(q.kind === TERMINAL && q.evidence ? [terminalPrompt(q.evidence).asked.trim()] : [])].filter(Boolean).join('\n\n');
-  return words.replace(/(?:\/[^\s/'"`)]+)*\/[^\s/'"`)]*mihenk[^\s'"`)]*/gi, '(a folder)');
+  return plain([q.summary, q.text, ...(q.kind === TERMINAL && q.evidence ? [terminalPrompt(q.evidence).asked.trim()] : [])].filter(Boolean).join('\n\n'));
 }
 
 /** Lonca's own id of the task with this story key. */
@@ -119,10 +121,12 @@ export async function answerAtCard(
   const log: Record<string, unknown> = { question: q.question, questionKind: q.questionKind, by: 'person' };
   const no = (why: string, extra: Record<string, unknown> = {}): Answered => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
   const again = (why: string): Answered => ({ ...no(why, { moved: true }), moved: true });
-  if (q.replies.length >= CARD_ANSWER_LIMIT) return no(`the person's limit (${CARD_ANSWER_LIMIT} answers an issue) was reached`);
+  // every card put to them counts, also one that went away while they wrote: nothing else bounds those
+  if (Math.max(q.replies.length, o.person.asks(q.issue.key)) >= CARD_ANSWER_LIMIT) return no(`the person's limit (${CARD_ANSWER_LIMIT} cards an issue) was reached`);
   if (q.questionKind === VARIABLES || q.questionKind === PAUSE) return { ...no(q.questionKind === PAUSE ? 'a lead paused the task: there is no question to answer' : "a variable's value is not in the issue: the person has none to give"), personOnly: true };
-  const invoke = async <T>(op: string, input: unknown): Promise<{ ok: true; data: T } | { ok: false; why: string }> =>
-    o.window.invoke<T>(op, input).then((data) => ({ ok: true as const, data }), (e: Error) => ({ ok: false as const, why: e.message.slice(0, 300) }));
+  type Refused = { ok: false; why: string; /** Lonca said no; else the call went unanswered, and may have been taken. */ said: boolean };
+  const invoke = async <T>(op: string, input: unknown): Promise<{ ok: true; data: T } | Refused> =>
+    o.window.invoke<T>(op, input).then((data) => ({ ok: true as const, data }), (e: Error): Refused => ({ ok: false, why: e.message.slice(0, 300), said: e.message.startsWith('Lonca refused ') }));
 
   const taskId = await taskIdOf(o.window, q.story).catch(() => null);
   if (!taskId) return no(`the window lists no task ${q.story}`);
@@ -135,16 +139,16 @@ export async function answerAtCard(
   if (standing.kind !== q.questionKind) return again('another question stood in its place before the person was asked');
   if (view.status === 'paused') return { ...no('the task is paused: Lonca takes no answer while it is'), personOnly: true };
   const buttons = buttonsOf(taskId, view);
-  const card: Card = { question: cardWords(standing), buttons: buttons.map((b) => b.label), box: !standing.choices?.length };
+  const card: Card = { question: cardWords(standing), buttons: buttons.map((b) => plain(b.label)), box: !standing.choices?.length };
   const given = await o.person.answer({ about: q.issue.key, issue: q.issue, said: q.replies.filter((r) => !r.standIn).map((r) => r.answer), card }).catch((e: Error) => {
     log.personFailed = e.message;
     return null;
   });
   if (o.signal.aborted) return no('the run was interrupted');
 
-  type Sent = { what: string; button: Button | null; sent: { ok: true } | { ok: false; why: string } };
+  type Sent = { what: string; button: Button | null; sent: { ok: true } | Refused };
   const write = async (text: string): Promise<Sent> => ({ what: text, button: null, sent: await invoke('pipeline.answer', { taskId, answer: text, extraRounds: 0, question: { kind: standing.kind, text: standing.text } }) });
-  const press = async (b: Button): Promise<Sent> => ({ what: `pressed "${b.label}"`, button: b, sent: await invoke(b.op, b.input) });
+  const press = async (b: Button): Promise<Sent> => ({ what: `pressed "${plain(b.label)}"`, button: b, sent: await invoke(b.op, b.input) });
   const send = (a: CardAnswer) => ('button' in a ? press(buttons[a.button]!) : write(a.text));
   // the standing reply in the card's own terms, as docs/protocol.md has it: the answer it marks as recommended, else its first, else the words
   const standIn = async (refused: Button | null): Promise<Sent | null> => {
@@ -152,29 +156,45 @@ export async function answerAtCard(
     const pick = listed.find((b) => b.recommended) ?? listed[0];
     return pick ? press(pick) : card.box ? write(STANDING_REPLY) : null;
   };
-  /** Whether what was refused was refused because the question is no longer the one they read. A window that cannot say is looked at again: the adapter's own channel tells whether the app is there. */
-  const wentOn = async (): Promise<boolean> => {
+  /** Whether the question is still the one they read, by the name Lonca gives each it asks: two terminal prompts have the same words. `unknown`: the window cannot say. */
+  const stands = async (): Promise<'yes' | 'no' | 'unknown'> => {
     const now = await invoke<Status>('pipeline.status', { taskId });
-    if (!now.ok) return true;
+    if (!now.ok) return 'unknown';
     const open = now.data?.question;
-    return !open || WORKING.has(now.data!.status ?? '') || (now.data!.questionId ?? null) !== (view.questionId ?? null) || open.text !== standing.text;
+    return !open || WORKING.has(now.data!.status ?? '') || (now.data!.questionId ?? null) !== (view.questionId ?? null) || open.text !== standing.text ? 'no' : 'yes';
+  };
+  /** The task is looked at again. A window that is gone tells nothing of the app: the adapter's own channel does. */
+  const gone = (): Answered => {
+    if (given) o.person.notSent();
+    return again('the question went away while the person wrote');
+  };
+  const replied = (out: Sent, stoodIn: boolean): Answered => {
+    q.replies.push({ question: card.question, answer: out.what, ...(stoodIn ? { standIn: true as const } : {}) });
+    return { replied: true, why: '', log: { ...log, text: out.what, ...(stoodIn ? { standIn: true } : {}), answered: true, ...(out.sent.ok ? {} : { unanswered: out.sent.why }) } };
+  };
+  /** One answer sent: taken, or not. A call nobody answered was taken where the question is gone after it. */
+  const deliver = async (out: Sent, stoodIn: boolean): Promise<Answered | null> => {
+    await o.followLog('card-answer', { task: q.issue.key, answer: out.what, standIn: stoodIn, sent: out.sent });
+    if (out.sent.ok) return replied(out, stoodIn);
+    const now = await stands();
+    if (now === 'yes') return null;
+    return now === 'no' && !out.sent.said ? replied(out, stoodIn) : gone();
   };
 
-  let out = given ? await send(given) : await standIn(null);
-  let stoodIn = given === null;
-  if (out && !out.sent.ok && given) {
-    await o.followLog('card-refused', { task: q.issue.key, answer: out.what, why: out.sent.why });
+  // what they wrote is an answer to the card they read, and to no other
+  if ((await stands()) !== 'yes') return gone();
+  if (o.signal.aborted) return no('the run was interrupted');
+  const first = given ? await send(given) : await standIn(null);
+  const went = first && (await deliver(first, given === null));
+  if (went) return went;
+  let last = first;
+  if (given && first && !first.sent.ok) {
     o.person.notSent();
-    log.refused = { answer: out.what, why: out.sent.why };
-    if (await wentOn()) return again('the question went away while the person wrote');
-    out = (await standIn(out.button)) ?? out;
-    stoodIn = true;
+    log.refused = { answer: first.what, why: first.sent.why };
+    const second = await standIn(first.button);
+    const then = second && (await deliver(second, true));
+    if (then) return then;
+    last = second ?? first;
   }
-  await o.followLog('card-answer', { task: q.issue.key, answer: out?.what ?? null, standIn: stoodIn, sent: out?.sent ?? null });
-  if (!out || !out.sent.ok) {
-    if (stoodIn && !given && (await wentOn())) return again('the question went away while the person wrote');
-    return no(`Lonca refused the answer: ${out && !out.sent.ok ? out.sent.why : 'the card takes none'}`, { text: out?.what ?? null });
-  }
-  q.replies.push({ question: card.question, answer: out.what, ...(stoodIn ? { standIn: true as const } : {}) });
-  return { replied: true, why: '', log: { ...log, text: out.what, ...(stoodIn ? { standIn: true } : {}), answered: true } };
+  return no(`Lonca refused the answer: ${last && !last.sent.ok ? last.sent.why : 'the card takes none'}`, { text: last?.what ?? null });
 }

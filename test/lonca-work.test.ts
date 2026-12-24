@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nothingChanged } from '../src/adapters/lonca/work.js';
+import { changedAnything, nothingChanged } from '../src/adapters/lonca/work.js';
 import { git } from '../src/util/git.js';
 import { tempDir } from './helpers/env.js';
 
@@ -82,6 +82,7 @@ describe('whether a Lonca task changed anything', () => {
 
   it('is yes where git cannot say (abuse case)', async () => {
     expect(await nothingChanged(path.join(t.dir, 'remote.git', 'nowhere'), base, null)).toBe(false);
+    expect(await changedAnything(path.join(t.dir, 'remote.git', 'nowhere'), base, null)).toBeNull();
     await rm(await worktree('mh-1-cap'), { recursive: true });
     expect(await nothingChanged(clone, base, 'MH-1')).toBe(false);
   });
