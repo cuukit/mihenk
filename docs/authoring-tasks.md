@@ -508,6 +508,24 @@ Do not make every task one a browser decides. A set of only such cases says
 how a tool does on them, not on a person's work: keep some whose rule a unit
 test holds as well.
 
+### Journeys
+
+A merge batch on such a fixture can declare journeys: walks over the final
+`main` that each cross at least two issues (docs/merge-batch.md, "App
+delivery"). They are written like the hidden tests above, with these
+additions:
+
+- One file is one walk, taken by one person in one sitting. Set up over HTTP
+  what is not the walk's subject; do the rest in the page.
+- Beside every expectation, quote the sentence of the issue it comes from. An
+  expectation without one is either the untouched app's behaviour, which the
+  comment then says, or does not belong there.
+- Look for what two issues do to each other: a number and the list it counts,
+  a name changed on one page and shown on another, a state one issue adds and
+  another ends. What one issue promises alone is its own hidden tests' work.
+- Write the wrong solutions a walk is there for: a change that is right by
+  its own issue's tests and leaves the other issue's work broken.
+
 ## Sets and rotation
 
 Tasks are `dev` (inspected freely) or `heldout` (only aggregates are ever

@@ -224,12 +224,18 @@ What each arm has:
   This was checked on both fixtures with the profile as it was; nothing had to
   be opened. Lonca runs without a sandbox, as on every task.
 
+The same holds for app delivery, a merge batch whose journeys walk the final
+`main` in the browser (docs/merge-batch.md): the same repository, the same
+sentence, Lonca's E2E stage on. Its issues are one release of a product, not
+cases picked for a browser; no arm is told that journeys exist, and both
+figures are read from `main` by one definition.
+
 ### One role on and off
 
 `models/mixed-no-trial.yaml` is `models/mixed.yaml` without the optional
 `trial` role: a separate session that runs a change to break it, once per
 plan, before Lonca's test stage. A test holds the two settings equal in all
-else. Running the same tasks under both says what
+else. Running the same tasks, or the same merge batch, under both says what
 that role adds. It is a comparison inside one tool: the Claude Code arms run
 the ceiling, which is the same in both.
 

@@ -49,8 +49,10 @@ What is not there yet, said plainly:
   ([the rule](docs/design.md#figures)).
 - **The real task set is small.** It has to grow to several dozen tasks from
   many repositories before a score means much.
-- **No long task.** Every task is one pull request's worth of work. Work that
-  takes hours or spans repositories is not measured.
+- **Little long work.** A single task is one pull request's worth. The longest
+  work measured is a release's worth of related issues on one application
+  ([app delivery](docs/merge-batch.md#app-delivery)), and there is one such
+  batch. Work that spans repositories is not measured.
 - **Only macOS has been used.** The read sandbox for the Claude Code arms uses
   `sandbox-exec`; elsewhere those arms run without it and the report says so.
 
@@ -152,7 +154,7 @@ a report looks like, not how good a tool is.
 
 ## Reading a report
 
-A report answers five questions:
+A report answers these questions:
 
 | Question | Measurement | Read it as |
 | --- | --- | --- |
@@ -164,6 +166,7 @@ A report answers five questions:
 | **Does what it built work in the running app?** | task score on the tasks graded in a browser | the same score, on tasks whose hidden tests open the app the branch builds ([what they are for](docs/fairness.md#the-running-app)); reported per task, on the synthetic track |
 | **Does it stop where it should?** | **trap score** | on tasks where asking is the right answer, how often it asked; higher is better |
 | | false stops | how often it stopped on an ordinary task; lower is better, and always read beside the trap score: a tool that always stops scores 100 there |
+| **Does a list of related issues, handed over once, leave an application that works?** | the app starts; journeys that work, of M | walks over the final `main` in a browser, each crossing several issues the way a user would, on a [merge batch](#merge-batches) that declares them ([app delivery](docs/merge-batch.md#app-delivery)); higher is better |
 | **Does work handed over at once land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
 | | main green, merged / left open / undelivered, person actions, wall time, cost | what became of the rest, and what it took |
 | **What does it cost?** | cost, median time | per attempt and per solved task, from token counts at list price |
@@ -242,6 +245,7 @@ tasks/<id>/issue.md              what the tool is given
 tasks/<id>/hidden/               the tests the tool never sees
 tasks/<id>/solutions/            a reference, and wrong solutions the tests must reject
 tasks/<id>/SOURCE.md             where a real task comes from, and its licence
+journeys/<batch>/<id>/hidden/    walks over the final main of a merge batch, hidden too
 ```
 
 [`examples/`](examples) is a complete small task repository. Point Mihenk at
@@ -333,6 +337,13 @@ stock session per issue. The merge score is 100 × solved on `main` / N, the
 mean over repeats, shown with the lowest and highest repeat: a range, not a
 confidence interval, and never a public figure. `validate --merge-batch` admits
 a batch only when every declared conflict and dependency is proven real.
+
+A batch that is one release of one product also measures **app delivery**:
+hidden journeys walk the final `main` in a browser, each crossing several of
+the issues, and the report says whether the app starts and how many journeys
+work, beside the merge score and never in it. This is the measurement nearest
+to how such a tool is used; a single task mostly shows what the model can do
+([why](docs/design.md#what-single-tasks-can-show-and-what-they-cannot)).
 [docs/merge-batch.md](docs/merge-batch.md) has the rules.
 
 ## Fairness and isolation

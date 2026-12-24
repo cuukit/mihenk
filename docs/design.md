@@ -125,10 +125,13 @@ tasks/<id>/
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
                    timeout_minutes, install_scripts, test_files, test_file,
-                   test_prepare; a real repository's
-                   fixture also source: { git, license }
+                   test_prepare, browser; a real repository's fixture also
+                   source: { git, license }
   repo/            a synthetic fixture's source tree; Mihenk makes the git
                    repository from it. A fixture has repo/ or source:, never both
+journeys/<batch>/<id>/
+  hidden/          a walk over a merge batch's final main (docs/merge-batch.md)
+  solutions/       wrong-<task>-*.patch it must catch
 ```
 
 `task.yaml`:
@@ -180,6 +183,10 @@ fixtures/<name>/
 - `test_file: [..., "{{file}}"]`: how to run one test file alone; the
   Lonca arm's `gate.rerun_spec` (docs/adapters/lonca.md). Optional; in the
   fixture's hash, since an arm receives it.
+- `browser: playwright`: only with `run`: the app takes its port from `PORT`
+  and Playwright is among its dev dependencies, so a browser can open it.
+  Tasks on such a fixture may be graded in the running app
+  (docs/authoring-tasks.md); in the fixture's hash.
 - `test_prepare: [...]`: what a fresh checkout needs built before
   `test_file` runs there; the Lonca arm's `gate.rerun_prepare`. Optional,
   only with `test_file`, no placeholder; in the fixture's hash.
@@ -419,6 +426,7 @@ Which tool is ahead on it is never a reason to keep or drop it.
 | Does it finish the work? | task score with its interval; reliably solved |
 | Can its "done" be trusted? | false done; broke existing; evidence |
 | Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
+| Does a list of related issues, handed over once, leave an application that works? | app delivery: a merge batch with journeys (docs/merge-batch.md, "App delivery"): the app starts, journeys that work, of M |
 | Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person actions, wall time, cost |
 | What does it cost? | cost per attempt and per solved task; median time |
 
@@ -428,6 +436,24 @@ was loaded, the sandbox, the warnings, the ceiling note, and the verdicts of
 lift and `compare`. Two lines are printed only when there is something to say:
 the standing replies (human effort) when an arm needed one, and a merge
 batch's conflicts when some were met.
+
+### What single tasks can show, and what they cannot
+
+Most tasks are single ones: one repository, one issue, a change of a few
+files. On such work what is measured is mostly the model. Tools that run the
+same model solve nearly the same tasks, and a harness can add little to a fix
+the model finds by itself; it can lose, by stopping where it should not or by
+claiming what is not there. So single tasks answer whether a tool keeps what
+its model can do, whether its "done" can be trusted, whether it asks where it
+should, and at what cost. They do not show what it is worth to hand a tool
+the work of a week.
+
+App delivery is the measurement nearest to how such a tool is used: a list of
+related issues on one product, handed over once with nobody steering, and the
+application that is there at the end. Tasks graded in the running app
+(docs/authoring-tasks.md, "Tasks graded in the running app") stand between
+the two: still one issue each, but judged by what a person sees. The three
+are reported apart, each for what it is.
 
 ### Retired measurements
 
