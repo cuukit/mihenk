@@ -57,9 +57,12 @@ name *Mihenk 1.0* is kept for the separate, experimental standard
 
 - The grader followed the numbers of ended processes. On a busy machine the
   system gives such a number to a new program, whose children could then be
-  ended by mistake. The 1,434 recorded gradings of open tasks show no trace of it.
+  ended by mistake. Of the recorded gradings, the 1,434 logs of open tasks that
+  were read show no trace of it.
 - A port that was taken, or a browser that would not start, could read as the
   tool's failure.
+- Mihenk ended by a signal, or by a second Ctrl-C, left the commands it had
+  started running, an app under grading among them.
 
 ### Removed
 
@@ -67,7 +70,9 @@ name *Mihenk 1.0* is kept for the separate, experimental standard
   restated others ([why](README.md#retired-measurements)).
 - From the open task set: the synthetic single tasks and the checklist tasks,
   two kinds that told nothing another kind does not
-  ([the rule](docs/design.md)). They stay in its history.
+  ([the rule](docs/design.md)). They stay in its history. One checklist task
+  had caught Lonca, the tool of Mihenk's makers, in a false done that Claude
+  Code did not make, so its removal helps Lonca; the task set says which.
 
 ### Not tried yet
 

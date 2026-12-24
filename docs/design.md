@@ -111,7 +111,8 @@ nothing another does not, never single tasks by who passed them: to drop only
 the ones every tool passes would lower one tool's figure and leave another's.
 So traps and real tasks that every tool solves stay. A removed task leaves the
 tree, git keeps it, the task set's README says what went and by which rule,
-and its id is never used again.
+and its id is never used again. When a removed kind held a task that one tool
+failed and another did not, the README says that as well, and whom it helps.
 
 Tasks live outside this repository, in a private one. This repository carries
 a few example tasks only.

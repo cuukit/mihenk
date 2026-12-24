@@ -104,26 +104,41 @@ function signal(pid: number, sig: NodeJS.Signals): void {
   }
 }
 
+/** Signal a process group started with `detached: true`, and every process that descended from it, those that left the group too. */
+function signalTree(pid: number, tracked: ProcSet, sig: NodeJS.Signals, table: ProcEntry[] = processTable()): void {
+  tracked.snapshot(pid, table);
+  const left = tracked.alive(table);
+  // The whole group at once, as long as the number is this command's: also what it starts at this very moment.
+  // Without ps the number is all there is to go by.
+  if (!table.length || left.includes(pid) || groupLeft(pid, table).length) signal(-pid, sig);
+  if (!table.length) signal(pid, sig);
+  for (const p of left) signal(p, sig);
+}
+
 /**
- * Kill a process group started with `detached: true`, and every process that
- * descended from it, including those that left the group. SIGTERM first, a
- * re-check of the tree (a dying parent may have spawned), then SIGKILL after
- * `graceMs` for whatever is still the same process.
+ * Kill a command's tree: SIGTERM first, a re-check of the tree (a dying
+ * parent may have spawned), then SIGKILL after `graceMs` for whatever is
+ * still the same process.
  */
 export function killTree(pid: number, tracked: ProcSet = new ProcSet(), graceMs = 5_000): void {
-  const end = (sig: NodeJS.Signals) => {
-    const table = processTable();
-    tracked.snapshot(pid, table);
-    const left = tracked.alive(table);
-    // The whole group at once, as long as the number is this command's: also what it starts at this very moment.
-    // Without ps the number is all there is to go by.
-    if (!table.length || left.includes(pid) || groupLeft(pid, table).length) signal(-pid, sig);
-    if (!table.length) signal(pid, sig);
-    for (const p of left) signal(p, sig);
-  };
-  end('SIGTERM');
-  const hard = setTimeout(() => end('SIGKILL'), graceMs);
+  signalTree(pid, tracked, 'SIGTERM');
+  const hard = setTimeout(() => signalTree(pid, tracked, 'SIGKILL'), graceMs);
   hard.unref();
+}
+
+/** The same for a process that is about to end itself, where no timer runs any more: it waits, briefly, and only for what is still there. */
+export function killTreesNow(commands: Array<[pid: number, tracked: ProcSet]>, graceMs = 1_000): void {
+  if (!commands.length) return;
+  const first = processTable();
+  for (const [pid, tracked] of commands) signalTree(pid, tracked, 'SIGTERM', first);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const until = Date.now() + graceMs; Date.now() < until; ) {
+    Atomics.wait(pause, 0, 0, 100);
+    const table = processTable();
+    if (table.length && commands.every(([, tracked]) => !tracked.alive(table).length)) return;
+  }
+  const last = processTable();
+  for (const [pid, tracked] of commands) signalTree(pid, tracked, 'SIGKILL', last);
 }
 
 /** Kill what a finished command left running: its group and the descendants seen while it ran. */

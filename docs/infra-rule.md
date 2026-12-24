@@ -67,6 +67,11 @@ Exactly three things:
      failure nor by an answer. Of a session nobody can place, an answer counts
      for every task and a failure for none, so no doubt makes a tool's own
      failure `infra`.
+   - **A known gap, in Lonca's favour.** Nothing in a call of the workspace
+     lead's session says which task it was about. When the provider fails such
+     a call while another task of the batch happens to stop, that task can
+     read `infra` too. The same holds for the one session of a Claude Code
+     batch. No recorded run shows it.
 
    The adapter then claims `provider-error`. One more stop is not the tool's:
    a Lonca stop whose question or error names a `gh` call Mihenk's stand-in

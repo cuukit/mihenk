@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { killTree, ProcSet, reapLeftovers } from './procs.js';
+import { whenEnding } from './ending.js';
+import { killTree, killTreesNow, ProcSet, reapLeftovers } from './procs.js';
 
 export type ExecOptions = {
   cwd: string;
@@ -102,6 +103,22 @@ export function settleAfterExit(
 }
 
 /**
+ * The commands running now. Each has a process group of its own, so a Ctrl-C
+ * or a signal that ends Mihenk does not reach it: an app under grading would
+ * stay, holding its port and the machine.
+ */
+const running = new Map<number, ProcSet>();
+let hooked = false;
+
+function remember(pid: number, tracked: ProcSet): void {
+  if (!hooked) {
+    hooked = true;
+    whenEnding({ onEnd: () => killTreesNow([...running]) });
+  }
+  running.set(pid, tracked);
+}
+
+/**
  * Run an argv command without a shell. The child gets its own process group so
  * a timeout or an abort takes down everything it started, not just the parent.
  */
@@ -135,12 +152,14 @@ export function exec(argv: string[], opts: ExecOptions): Promise<ExecResult> {
       return;
     }
     const tracked = new ProcSet();
+    if (child.pid) remember(child.pid, tracked);
     const poll = opts.track && child.pid ? setInterval(() => tracked.snapshot(child.pid!), 2_000) : undefined;
     poll?.unref();
     let cancelSettle: (() => void) | undefined;
     const finish = (r: Omit<ExecResult, 'stdout' | 'stderr' | 'timedOut' | 'aborted' | 'ms'>) => {
       if (settled) return;
       settled = true;
+      if (child.pid) running.delete(child.pid);
       if (timer) clearTimeout(timer);
       cancelSettle?.();
       if (poll) clearInterval(poll);
