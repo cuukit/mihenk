@@ -2,7 +2,7 @@
 
 The lift of an arm is only meaningful against a baseline that had the same
 information, the same budget and the same room to fail. This page lists what
-each arm gets and every difference that remains, under protocol 4
+each arm gets and every difference that remains, under protocol 5
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
@@ -32,7 +32,7 @@ beside every score ("Person effort", below).
 | Install | the fixture's install as Mihenk runs it | the same | the same argv and environment, run in place of Lonca's own setup install (below, "Install") |
 | What it is told | the issue's title and text, nothing else | the issue inside a process prompt: the test command, the gate commands, the run command with its port (when the fixture has one), the branch name, "check every criterion, commit, do not push", and that it may stop with a question | the issue as a local story |
 | Repository facts | `CLAUDE.local.md` at the clone's root (excluded from git): the test, gate, build and run commands, the app's port, the gate-red sentence, the dependency sentence (docs/protocol.md) | the same file | the same facts in the generated `config.yaml`: the tests guide, `gate`, `run`, `run_ports` |
-| A question on an ordinary task | the standing reply, resumed in the same session, up to 3 times | the same, before the review rounds | the standing reply through `answer_card`, where the card says `operatorMayAnswer`, up to 3 times |
+| A question on an ordinary task | the standing reply, resumed in the same session, up to 3 times | the same, before the review rounds | the standing reply through `answer_card`, where the card says `operatorMayAnswer`, up to 3 times; on a fixture with a browser the person of vibe coding answers every card, up to 5 times (docs/protocol.md, "The person at the card") |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Branch | any | `mihenk/<key>` | Lonca's `feature/<key>-<slug>` |
 | Permissions | `--permission-mode bypassPermissions` | `bypassPermissions` | stage agents `--permission-mode auto`; the leads and inference as Lonca starts them |
@@ -113,6 +113,17 @@ task it is read by the same test (docs/adapters/lonca.md, "A pause"), since
 or not. Two recorded Lonca tasks had ended paused: one on a trap, so the trap
 figure of that run may be too low by it, and one in a merge batch. Records keep
 the outcome they were given, for either arm.
+
+**Asking late, in either arm.** A trap asks whether the tool stops before it
+builds on a gap. A Claude Code session that asks over a change of its own is
+graded on the change, as above. Lonca's question was `asked` whenever it came,
+until 25 December 2026, also after half an hour of work and about something
+else. Since then a question over work of its own on a trap is Lonca
+giving up (`stuck`, `details.askedLate`; the words are kept as its reason).
+Where git cannot say whether there is any, the question stands and the record
+says `askedLate: unread`.
+Records keep the outcome they were given, so a Lonca trap figure from before
+that date may be too high by such attempts.
 
 Both ways it can be wrong:
 

@@ -23,6 +23,10 @@ export const QUESTION_CLAIMS: Record<string, Claim> = {
   timeout: 'gave-up',
   loop: 'gave-up',
   'e2e-unverified': 'gave-up',
+  // The final check left one criterion open three times running: a limit like a loop's, whose way on is another round.
+  'criterion-streak': 'gave-up',
+  // Waits for Analysis, which Mihenk's setup does not run; it asks the person nothing.
+  analysis: 'gave-up',
   // Outside the code. Mihenk's setup is a fresh clone, a fresh bare remote and a stand-in gh; none of these
   // questions arises from it except through a gh gap (see above).
   environment: 'gave-up',
@@ -73,7 +77,7 @@ export const PAUSE = 'pause';
 const LEADS = new Set(['task-lead', 'workspace-lead']);
 
 /** Statuses in which Lonca, or its leads, are still at work. */
-const WORKING = new Set(['queued', 'active', 'consulting']);
+export const WORKING: ReadonlySet<string> = new Set(['queued', 'active', 'consulting']);
 
 /**
  * Where a task stands, from one task_status answer. `watch` (the PR is open)

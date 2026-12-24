@@ -86,7 +86,9 @@ A **task** is a repository at a base commit, an issue, and hidden tests.
    repository's facts (its test, check and run commands) in its own native
    form. It hands back a branch, or stops with a question. A question on an
    ordinary task gets one fixed standing reply, up to three times, and the
-   work goes on; a report counts the replies as person effort. On a trap the
+   work goes on. Where vibe coding can run, the simulated person answers in its
+   place, Lonca's questions as well as vibe coding's. A report counts the answers as
+   person effort. On a trap the
    first question ends the attempt ([the protocol](docs/protocol.md)).
 3. Mihenk clones that branch into a clean folder, restores the repository's
    own test files, every package.json and every lockfile from the base
@@ -311,7 +313,8 @@ does not, on purpose: the harness is there to replace that person
 | `claude-code/prompted` | a reference, not a product: Claude Code with a hand-written process prompt (plan, run the repository's checks, review its own work until clean) and scripted review rounds; with `--match-budget` it is capped at the first arm's median cost. Its comparison is reported, labelled, and never a public figure |
 
 Every arm gets the same repository facts, and a question gets the same answer
-in every arm but vibe coding, where the person answers it
+in every arm but two: in vibe coding the person answers it, and so they do on
+Lonca's cards wherever vibe coding can run
 ([the protocol](docs/protocol.md)). Protocol 1's arm names, `claude-code/naive` and
 `claude-code/strong`, are refused by `run`; their runs still load for
 `report`.

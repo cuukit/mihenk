@@ -74,3 +74,21 @@ it('mixed-no-trial is mixed without its trial role, and differs in nothing else 
 it('ships no setting with a role above its ceiling', async () => {
   for (const name of ['low', 'mid', 'high', 'mixed', 'mixed-no-trial', 'small']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
 });
+
+it('says it with the pair where a played person answered only one side, and only there (abuse case)', () => {
+  const cards = { at: 'cards' as const, rules: 1, hash: 'h', model: 'm', effort: 'medium', limit: 5, messages: 1, looks: 0, usage: [], ms: 1, log: [], ends: [], sandbox: { kind: 'none' as const, reason: 'x' }, costUsd: 0.01 };
+  const said = (c: { warnings: string[] }) => c.warnings.filter((w) => /played person/.test(w));
+  const alone = pair();
+  Object.assign(alone.records[0]!, { person: cards });
+  const fig = alone.report();
+  expect(said(fig.lift[0]!.conditions)).toEqual([expect.stringMatching(/^Only B had its questions answered by a played person/)]);
+  expect(renderRunHtml(fig)).toMatch(/fixed standing reply to its questions, where .* had them answered by a played person/);
+  expect(renderRunHtml(fig)).not.toContain('could not be played twice');
+  // where the other side had a person in the session, theirs is the line about looking
+  const both = pair();
+  Object.assign(both.records[0]!, { person: cards });
+  Object.assign(both.records[1]!, { person: { ...cards, at: undefined, looks: 2 } });
+  expect(said(both.report().lift[0]!.conditions)).toEqual([]);
+  expect(said(pair().report().lift[0]!.conditions)).toEqual([]);
+  expect(renderRunHtml(pair().report())).toContain('the fixed standing reply to its questions as every arm');
+});

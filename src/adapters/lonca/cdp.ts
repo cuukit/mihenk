@@ -5,7 +5,8 @@
  * otherwise does in Settings.
  */
 
-type Pending = (msg: { result?: { result?: { value?: unknown }; exceptionDetails?: unknown }; error?: unknown }) => void;
+type Message = { result?: { result?: { value?: unknown }; exceptionDetails?: unknown }; error?: unknown };
+type Pending = { resolve: (msg: Message) => void; reject: (why: Error) => void };
 
 export type Renderer = {
   invoke<T = unknown>(op: string, input?: unknown): Promise<T>;
@@ -31,7 +32,8 @@ export async function waitForDevtools(port: number, timeoutMs: number, signal?: 
   }
 }
 
-export async function connectRenderer(port: number, timeoutMs = 60_000): Promise<Renderer> {
+/** A call that gets no answer, or whose window goes away while it waits, fails: the caller's loop must go on to its own end. */
+export async function connectRenderer(port: number, timeoutMs = 60_000, callMs = 60_000): Promise<Renderer> {
   const end = Date.now() + timeoutMs;
   let url: string | undefined;
   for (;;) {
@@ -55,15 +57,29 @@ export async function connectRenderer(port: number, timeoutMs = 60_000): Promise
   ws.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data)) as { id?: number };
     if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)!(msg as Parameters<Pending>[0]);
+      pending.get(msg.id)!.resolve(msg as Message);
       pending.delete(msg.id);
     }
   });
+  let gone: Error | null = null;
+  const lose = () => {
+    gone ??= new Error("Lonca's window went away: its DevTools socket closed");
+    for (const p of pending.values()) p.reject(gone);
+    pending.clear();
+  };
+  ws.addEventListener('close', lose);
+  ws.addEventListener('error', lose);
   const evaluate = async (expression: string): Promise<unknown> => {
-    id += 1;
-    const msg = await new Promise<Parameters<Pending>[0]>((resolve) => {
-      pending.set(id, resolve);
-      ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+    if (gone) throw gone;
+    const own = ++id;
+    let timer: NodeJS.Timeout | undefined;
+    const msg = await new Promise<Message>((resolve, reject) => {
+      pending.set(own, { resolve, reject });
+      timer = setTimeout(() => reject(new Error(`Lonca's window did not answer within ${Math.round(callMs / 1000)} s`)), callMs);
+      ws.send(JSON.stringify({ id: own, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+    }).finally(() => {
+      clearTimeout(timer);
+      pending.delete(own);
     });
     if (msg.error) throw new Error(`DevTools: ${JSON.stringify(msg.error).slice(0, 500)}`);
     if (msg.result?.exceptionDetails) throw new Error(`Lonca: ${JSON.stringify(msg.result.exceptionDetails).slice(0, 800)}`);

@@ -19,6 +19,16 @@ export const PERSON_MODEL: { model: string; effort: Effort } = { model: 'claude-
 /** Messages the person may send after the first one, per issue (docs/vibe-coding.md, "Five messages"). */
 export const PERSON_MESSAGE_LIMIT = 5;
 
+/**
+ * The person who answers Lonca's question cards (card.ts): fixed as the vibe
+ * coding person is, under a number of its own, so that person's rules stay
+ * what they were. A change of anything there, or of a file under
+ * prompts/lonca/, is a new number and a new protocol.
+ */
+export const CARD_RULES = 1;
+/** As often as the person may write in a vibe coding session, per issue. */
+export const CARD_ANSWER_LIMIT = PERSON_MESSAGE_LIMIT;
+
 /** What one look may take: steps in the browser, and the minutes after which there are no more of them. `main` is the one look at the whole app after a batch's last issue. */
 export const LOOK_LIMITS = { issue: { steps: 40, minutes: 10 }, main: { steps: 120, minutes: 25 } } as const;
 export type LookKind = keyof typeof LOOK_LIMITS;

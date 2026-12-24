@@ -165,7 +165,7 @@ describe('what a person did, and what playing them cost', () => {
     const mf = mergeBatchFigures(m.meta, m.records);
     expect(mf.arms[1]).toMatchObject({ person: { costUsd: [2] }, figures: { costUsd: { values: [1] }, personReplies: { values: [2] }, personLooks: { values: [3] } } });
     expect(mf.arms[0]!.figures.personLooks.values).toEqual([0]);
-    expect(renderMergeBatch(none, mf)).toContain("the person: played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 1 of 1 talks: $2.00 · Mihenk's cost");
+    expect(renderMergeBatch(none, mf)).toContain("the person: played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 1 of 1 talk: $2.00 · Mihenk's cost");
     expect(renderMergeBatchHtml(mf).match(/data-figure="person-cost"/g)).toHaveLength(1);
   });
 

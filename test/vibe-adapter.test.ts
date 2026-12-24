@@ -348,6 +348,19 @@ describe('the runner and the vibe coding arm', () => {
     expect(Object.keys({ ...h['claude-code'], ...h.lonca }).filter((k) => k.startsWith('person/'))).toEqual([]);
   });
 
+  it("a stretch that turns out to be the tool's own counts as its time and against its limit (abuse case)", async () => {
+    const from = Date.now();
+    let ended = 0;
+    const clock = new ToolClock(200, () => void (ended = Date.now() - from));
+    const resume = clock.pause();
+    await new Promise((r) => setTimeout(r, 150));
+    resume(true);
+    expect(clock.pausedMs()).toBe(0);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ended).toBeGreaterThan(0);
+    clock.stop();
+  });
+
   it('a clock that stands still stops neither early nor late, and knows when it stood', async () => {
     let ended = 0;
     const from = Date.now();

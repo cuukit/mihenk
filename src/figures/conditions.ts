@@ -62,8 +62,10 @@ export function conditions(meta: RunMeta, records: AttemptRecord[], a: string, b
     blockers.push('At least one attempt exceeded the shared spending limit.');
   }
   // help one side had and the other had not: said with the pair, whatever the arms are called
-  const looked = [a, b].map(arm => rows.some(r => r.arm === arm && r.person));
+  const looked = [a, b].map(arm => rows.some(r => r.arm === arm && r.person && r.person.at !== 'cards'));
   if (looked[0] !== looked[1]) warnings.push(`Only ${looked[0] ? 'A' : 'B'} had a person who looked at the app and wrote to the agent. Read person effort beside the difference.`);
+  const played = [a, b].map(arm => rows.some(r => r.arm === arm && r.person));
+  if (played[0] !== played[1] && looked[0] === looked[1]) warnings.push(`Only ${played[0] ? 'A' : 'B'} had its questions answered by a played person, in their own words; the other got the fixed standing reply (docs/protocol.md).`);
   const missing: string[] = [];
   for (const [key, title] of Object.entries(policies)) {
     if (key === 'capEnforcement' && !rows.some(r => r.budgetUsd !== undefined)) continue;

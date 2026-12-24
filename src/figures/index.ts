@@ -177,7 +177,13 @@ export type HumanEffort = {
  * played them and what that cost, earlier infra tries included. It is
  * Mihenk's cost, in no other figure.
  */
-export type PersonCost = { model: string; effort: string; limit: number; attempts: number; /** Talks (one per issue) and how many of them the person ended content. */ talks: number; content: number; total: number | null; perAttempt: number | null; unknownAttempts: number };
+export type PersonCost = { model: string; effort: string; limit: number; attempts: number; /** Lonca's question cards they answered; they look at nothing there. */ answers?: number; /** Talks (one per issue) and how many of them the person ended content. */ talks: number; content: number; total: number | null; perAttempt: number | null; unknownAttempts: number };
+
+/** What the simulated person did, in the words every report prints. */
+export const personDid = (x: Pick<PersonCost, 'limit' | 'answers' | 'talks' | 'content'>): string =>
+  x.answers !== undefined
+    ? `answered ${x.answers} question${x.answers === 1 ? '' : 's'} on the tool's cards, at most ${x.limit} an issue, and never looked at the app`
+    : `at most ${x.limit} messages an issue, content at the end of ${x.content} of ${x.talks} talk${x.talks === 1 ? '' : 's'}`;
 
 /** `from`: whether every attempt recorded the tool's own time, none did, or some. */
 export type ToolTime = { median: number | null; from: 'tool' | 'wall' | 'mixed' };
@@ -720,7 +726,7 @@ function personCost(finished: AttemptRecord[]): PersonCost | null {
   const costs = finished.flatMap((r) => [...(r.person ? [r.person.costUsd] : []), ...(r.infraTries ?? []).flatMap((t) => (t.personCostUsd !== undefined ? [t.personCostUsd] : []))]);
   const known = costs.filter((x): x is number => x !== null);
   const total = known.length ? known.reduce((a, b) => a + b, 0) : null;
-  return { model: who.model, effort: who.effort, limit: who.limit, attempts: played.length, talks: played.flatMap((r) => r.person!.ends).length, content: played.flatMap((r) => r.person!.ends).filter((e) => e.content).length, total, perAttempt: total === null ? null : total / played.length, unknownAttempts: costs.length - known.length };
+  return { model: who.model, effort: who.effort, limit: who.limit, attempts: played.length, ...(who.at === 'cards' ? { answers: played.reduce((n, r) => n + r.person!.messages, 0) } : {}), talks: played.flatMap((r) => r.person!.ends).length, content: played.flatMap((r) => r.person!.ends).filter((e) => e.content).length, total, perAttempt: total === null ? null : total / played.length, unknownAttempts: costs.length - known.length };
 }
 
 /** The repeatable and verifiable figures on the headline's scoring attempts: the score's population, its withholding. */

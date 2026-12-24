@@ -8,6 +8,16 @@ two runs made under different ones are not compared.
 
 ## Unreleased
 
+- **Protocol 5**: where vibe coding can run (an app a browser opens), the
+  simulated person also answers Lonca's question cards, the ones Lonca keeps
+  for the person among them, from the issue and in place of the standing reply
+  ([docs/protocol.md](docs/protocol.md), "The person at the card"). Their time
+  and their messages are counted, and what playing them costs is shown apart.
+  No other arm, fixture or trap is given anything else than before. Runs under
+  protocols 4 and 5 are not compared.
+- On a trap, a question Lonca asks after it has begun the work no longer counts
+  as asking, as it never did for Claude Code
+  ([docs/fairness.md](docs/fairness.md), "Asking late, in either arm").
 - **Person rules 2** (Claude vibe coding): the simulated person goes through
   all of their request instead of trying it "once or twice", sees the screen
   after every step, and can scroll a part of the page sideways. Runs under

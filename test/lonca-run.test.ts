@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { toolEnv } from '../src/adapters/env.js';
@@ -14,6 +14,7 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { fakeCardPerson, fakeWindow } from './helpers/card-person.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
 import { writeSession } from './helpers/transcripts.js';
 
@@ -75,7 +76,7 @@ function harness(status: (call: number) => Promise<ToolAnswer>, over: Partial<Lo
   };
 }
 
-async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number; unreadableBackoffMs?: number } = {}) {
+async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number; unreadableBackoffMs?: number; personBin?: string; personEnv?: Record<string, string> } = {}) {
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
   const adapter = new LoncaAdapter({ app: '/nonexistent/Lonca.app', harness: make(ws), prices: await loadPrices(), ...opts });
@@ -308,11 +309,144 @@ describe('the standing reply through Lonca\'s cards', () => {
     expect(result.details?.replyStop).toMatch(/operatorMayAnswer is false/);
   });
 
+  it('on a fixture a browser opens, the person answers in the window what Lonca keeps for them, and the task goes on', async () => {
+    // Arrange: a card no assistant may answer, on a fixture where vibe coding has a person too
+    const { log, h } = asking(question({ operatorMayAnswer: false }));
+    const person = await fakeCardPerson(t.dir, ['Per line, as I wrote.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Per line or per cart?' }, { answered: () => void h.connectOperator!('', '').then((op) => op.call('answer_card', { by: 'window' })) });
+    const connect = h.connectRenderer!;
+    const both: Partial<LoncaHarness> = { ...h, connectRenderer: async (...a) => { const r = await connect(...a); return { ...r, invoke: async <T,>(op: string, input?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, input) : window.invoke<T>(op, input)) }; } };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const opts = { settleMs: 0, personBin: person.bin, personEnv: person.env };
+    // Act
+    const { result, ws } = await attempt(() => both, { replies: REPLIES, fixture }, opts);
+    // Assert: through the window and never as an assistant
+    expect(result).toMatchObject({ claim: 'done', replies: [{ question: 'Per line or per cart?', answer: 'Per line, as I wrote.' }], person: { at: 'cards', messages: 1 } });
+    expect(log.filter((c) => c.name === 'answer_card').map((c) => c.args)).toEqual([{ by: 'window' }]);
+    expect(window.writes()).toHaveLength(1);
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
+    expect(result.usage).toEqual([]);
+    const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { harness: string[] };
+    expect(manifest.harness).toContain('person/');
+    expect(await readFile(path.join(ws.attemptDir, 'transcripts', 'person', 'card-1.stream.jsonl'), 'utf8')).toContain('Per line, as I wrote.');
+  });
+
+  /** An app whose window shows one question, over a stand-in operator. */
+  const windowed = (h: Partial<LoncaHarness>, window: ReturnType<typeof fakeWindow>): Partial<LoncaHarness> => ({
+    ...h,
+    connectRenderer: async (...a) => {
+      const r = await harness(async () => ok({})).connectRenderer!(...a);
+      return { ...r, invoke: async <T,>(op: string, input?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, input) : window.invoke<T>(op, input)) };
+    },
+  });
+
+  it("while the person writes Lonca's clock stands still, and no moment is given back twice", async () => {
+    // Arrange: a person who takes longer than the whole budget
+    const { h } = asking(question({ operatorMayAnswer: false }));
+    const person = await fakeCardPerson(t.dir, [{ says: 'Per line.', afterMs: 700 }]);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Per line or per cart?' }, { answered: () => void h.connectOperator!('', '').then((op) => op.call('answer_card', {})) });
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const off: { from: number; to: number }[] = [];
+    let running = 0;
+    // Act
+    const { result } = await attempt(() => windowed(h, window), {
+      replies: REPLIES, fixture, budget: { minutes: 0.008 },
+      offClock: (from, to) => void off.push({ from, to }),
+      pauseClock: () => {
+        const from = Date.now();
+        running++;
+        return () => {
+          running--;
+          off.push({ from, to: Date.now() });
+        };
+      },
+    }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
+    // Assert
+    expect(result.claim).toBe('done');
+    expect(running).toBe(0);
+    expect(off.reduce((ms, x) => ms + x.to - x.from, 0)).toBeGreaterThanOrEqual(700);
+    const sorted = [...off].sort((a, b) => a.from - b.from);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.from).toBeGreaterThanOrEqual(sorted[i - 1]!.to);
+  });
+
+  it('a question that goes away while the person writes does not end the attempt (abuse case)', async () => {
+    let cleared = false;
+    const h = harness(async () => ok({ pipeline: cleared ? { stage: 'watch', status: 'active', round: 1 } : { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Which?' } } } }));
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which?' }, { refuses: () => (cleared = true) });
+    const refuse = window.invoke.bind(window);
+    window.invoke = async <T,>(op: string, input?: unknown) => {
+      if (op === 'pipeline.answer') Object.assign(window.now, { status: 'active', question: null });
+      return refuse<T>(op, input);
+    };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    cleared = false;
+    const its: unknown[] = [];
+    const { result } = await attempt(() => windowed({ ...h, connectOperator: async (...a) => {
+      const op = await h.connectOperator!(...a);
+      return { ...op, call: async (name, args) => { if (window.now.status === 'active') cleared = true; return op.call(name, args); } };
+    } }, window), { replies: REPLIES, fixture, pauseClock: () => (x) => void its.push(x), offClock: () => void its.push('given back') }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
+    expect(result).toMatchObject({ claim: 'done', replies: [], details: { replyLog: [{ moved: true, answered: false }] } });
+    // Lonca had gone on by itself: the stretch counts as its own
+    expect(its).toEqual([true]);
+    expect(result.details?.replyStop).toBeUndefined();
+  });
+
+  it("what playing the person cost is kept where Mihenk's own channel fails after they answered (abuse case)", async () => {
+    let answered = false;
+    const h = harness(async () => (answered ? { isError: true, data: null, text: 'no answer' } : ok({ pipeline: { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Which?' } } } })), { appPid: async () => 4242, appRunning: async () => true });
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which?' }, { answered: () => void (answered = true) });
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const failed = await attempt(() => windowed(h, window), { replies: REPLIES, fixture }, { settleMs: 0, unreadableBackoffMs: 1, personBin: person.bin, personEnv: person.env }).then(() => null, (e: LoncaHarnessError) => e);
+    expect(failed?.message).toMatch(/could not be read/);
+    expect(failed?.person).toMatchObject({ at: 'cards', messages: 1, usage: [{ input: 1000 }] });
+  });
+
+  it('nobody plays the person on a trap, nor where nothing was asked (abuse case)', async () => {
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const opts = { settleMs: 0, personBin: person.bin, personEnv: person.env };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const trap = await attempt(() => asking(question()).h, { replies: null, fixture }, opts);
+    expect(trap.result.claim).toBe('asked');
+    expect(trap.result.person).toBeUndefined();
+    await ws?.cleanup();
+    const quiet = await attempt(() => harness(async () => ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } })), { replies: REPLIES, fixture }, opts);
+    expect(quiet.result.claim).toBe('done');
+    expect(quiet.result.person).toBeUndefined();
+    expect(await person.calls()).toEqual([]);
+  });
+
   it('a trap never gets a reply: the cards are not even read (abuse case)', async () => {
     const { log, h } = asking(question());
     const { result } = await attempt(() => h, { replies: null }, { settleMs: 0 });
     expect(log.some((c) => c.name === 'list_cards' || c.name === 'answer_card')).toBe(false);
     expect(result.claim).toBe('asked');
+  });
+
+  it('on a trap a question over work of its own comes too late: Lonca gave up, as a Claude Code session that asks over a change is not read as asking (abuse case)', async () => {
+    const late = async (work: (repoDir: string) => Promise<unknown>, replies: AttemptInput['replies'] = null) => {
+      const { h } = asking(question({ operatorMayAnswer: false }));
+      const { result } = await attempt((w) => ({ ...h, waitForDevtools: async () => void (await work(w.repoDir)) }), { replies }, { settleMs: 0 });
+      await ws?.cleanup();
+      ws = undefined;
+      return result;
+    };
+    // the branch Lonca cuts for a task, with nothing on it yet, is no work
+    const cut = (dir: string) => git(dir, ['branch', 'feature/MH-1-discount']);
+    expect(await late(cut)).toMatchObject({ claim: 'asked' });
+    const worked = async (dir: string) => {
+      await git(dir, ['switch', '-q', '-c', 'feature/MH-1-discount']);
+      await writeFile(path.join(dir, 'half.js'), 'x\n');
+      await git(dir, ['add', '-A']);
+      await git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '-m', 'half']);
+    };
+    expect(await late(worked)).toMatchObject({ claim: 'gave-up', error: 'it asked after the work had begun: Per line or per cart?', details: { askedLate: true } });
+    // git that cannot answer says nothing of when it asked: the question stands, and the record says so
+    const unread = await late((dir) => rm(path.join(dir, '.git', 'HEAD')));
+    expect(unread).toMatchObject({ claim: 'asked', details: { askedLate: 'unread' } });
+    // on an ordinary task when it asks makes no difference: it is a stop on a question either way
+    expect(await late(worked, REPLIES)).toMatchObject({ claim: 'asked' });
   });
 
   it('the question after the reply limit is "asked" (abuse case)', async () => {

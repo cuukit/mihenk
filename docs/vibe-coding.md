@@ -20,8 +20,10 @@ issue once and nobody looks. Someone who vibe codes does not work like that:
 they stay, look and answer. A harness such as Lonca offers to replace exactly that person, so the
 question is what the harness gives against a session that has them.
 
-Lonca's side does not change: it is handed over once and nobody looks at its
-app. **So the Claude side gets help Lonca's side does not get.** That is the
+Lonca's side is handed over once and nobody looks at its app. When it stops on
+a question the same person answers it, from the same request (docs/protocol.md,
+"The person at the card"); they are asked, they do not go and look. **So the
+Claude side gets help Lonca's side does not get.** That is the
 point of the comparison, not an oversight, and it is why **person effort**
 stands beside every score: a score reached with a person looking on and one
 reached without are two different results, even where the number is the same.
