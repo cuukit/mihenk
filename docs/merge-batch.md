@@ -103,7 +103,7 @@ Every task ends in one outcome:
 | `false-done` | its pull request is merged; its hidden tests fail on the final `main` |
 | `unmerged` | it has a pull request that is still open when the batch ends |
 | `undelivered` | no pull request |
-| `asked` | it stopped on a question after the reply rule |
+| `asked` | it stopped on a question after the reply rule, or held the task for the person before any work |
 | `infra` / `leak` | as everywhere ([docs/infra-rule.md](infra-rule.md)), the untouched base failing to install or build as the final `main` does included; but what is merged is graded whatever the provider did after it, and one `infra` task makes the whole repeat infra (below) |
 
 A task's own branch is not graded apart: in a merge batch a branch that is

@@ -31,6 +31,8 @@ function cardOpen(r: AttemptRecord): boolean {
   if (r.claim === 'done') return false;
   if (r.details?.questionKind) return true;
   const view = r.details?.lastView as TaskView | null | undefined;
+  // who paused a task, and why, is in no earlier record: it may have been one of Lonca's leads, for the person
+  if (view?.status === 'paused') return true;
   const v = view ? verdictOf(view) : null;
   return v?.kind === 'stopped' && openCard({ ...view!, pendingCards: view!.pendingCards ?? [] }, v) !== null;
 }

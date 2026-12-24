@@ -5,7 +5,8 @@ import { openCard, type TaskView, type Verdict } from './claim.js';
  * A stop Lonca shows. `first`: when it was first seen, which is when it asked
  * for a person. `since`: since when nothing of its own task has moved, which
  * is what the hold counts (the leads may still take a stop up; only one that
- * holds is final). `card`: the kind of the card it left, null where it left none.
+ * holds is final). `card`: what it left for the person, by kind (`openCard`),
+ * null where it left nothing.
  */
 export type StopSeen = { key: string; first: number; since: number; card: string | null };
 

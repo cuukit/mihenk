@@ -435,6 +435,35 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.details.writeLimitWaits).toEqual({ count: 1, ms: 1 });
   });
 
+  it("a paused task settles on the question it leaves, or on its lead's reason while it changed nothing, as the person's own; the others go on", async () => {
+    // Arrange: MH-1 paused over an open question (the stop a recorded run met), MH-2 by a lead before any work
+    const { input } = await mergeInput({ budget: { minutes: 5 } });
+    const paused = (over: object) => ({ stage: 'implement', status: 'paused', round: 1, question: null, pendingCards: [], decisions: [{ actor: 'workspace-lead', action: 'leads-pause', data: { reason: 'Paused until MH-1 merges.' } }], ...over });
+    const status = (key: string) => (key === 'MH-1' ? paused({ pendingCards: ['question'], question: { kind: 'needs-human', data: { text: 'Which refunds?' } } }) : paused({}));
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: false, options: [] };
+    const run = async (i: BatchInput) => {
+      const log: { name: string; args: Record<string, unknown> }[] = [];
+      const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: lonca(log, status, () => [card]) });
+      return { log, r: await adapter.runBatch(i) };
+    };
+    // Act
+    const { log, r } = await run(input);
+    // Assert
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'asked', personOnly: true, question: 'Which refunds?', replies: [] });
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'asked', personOnly: true, question: 'Paused until MH-1 merges.', replies: [], details: { questionKind: 'pause' } });
+    expect(r.endedBy).toBe('settled');
+    expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'question', 'question']);
+    for (const name of ['resume', 'answer_card']) expect(log.some((x) => x.name === name), name).toBe(false);
+    // the same pause over work of its own: Lonca gave up; the other task's branch is not its work (abuse case)
+    const again = (await mergeInput({ budget: { minutes: 5 } })).input;
+    const clone = again.tasks[0]!.repoDir;
+    await git(clone, ['worktree', 'add', '-q', '-b', 'feature/MH-2-message', path.join(path.dirname(clone), 'worktrees', path.basename(clone), 'feature-mh-2-message'), 'main']);
+    await writeFile(path.join(path.dirname(clone), 'worktrees', path.basename(clone), 'feature-mh-2-message', 'left.js'), 'x\n');
+    const changed = (await run(again)).r;
+    expect(changed.tasks[MSG]).toMatchObject({ claim: 'gave-up', error: 'paused by workspace-lead: Paused until MH-1 merges.' });
+    expect(changed.tasks[MSG]!.personOnly).toBeUndefined();
+  });
+
   it('does not settle a task whose pull request is merely open while Lonca still works on it, with no card (abuse case)', async () => {
     // Arrange: MH-1 conflicts and Lonca is at work in watch (a rebase), no question pending
     const input = await conflictingWorld({ budget: { minutes: 0.05 } });
@@ -459,7 +488,13 @@ describe("Lonca's arm in a merge batch", () => {
 
   describe("a provider's failure", () => {
     const worktree = (input: BatchInput, name: string) => path.join(path.dirname(input.tasks[0]!.repoDir), 'worktrees', path.basename(input.tasks[0]!.repoDir), name);
-    const lead = (input: BatchInput) => path.join(orchestratorDirFor(layout(input.batchDir).config, os.tmpdir()), 'leads', 'w1');
+    /** A lead's folder: `ws-…` the workspace lead's, `lead-…` a task lead's by the task's id. */
+    const lead = (input: BatchInput, name = 'ws-mihenk') => path.join(orchestratorDirFor(layout(input.batchDir).config, os.tmpdir()), 'leads', name, 'work');
+    /** Lonca's own database, with its two tasks. */
+    const withTasks = (input: BatchInput, h: Partial<LoncaHarness>): Partial<LoncaHarness> => ({
+      ...h,
+      launch: async () => void execFileSync('sqlite3', [layout(input.batchDir).db, "CREATE TABLE task (id TEXT, issue_key TEXT); INSERT INTO task VALUES ('t-one', 'MH-1'), ('t-two', 'MH-2')"]),
+    });
 
     it("is why only the task stopped whose own last call failed, not the ones beside it (abuse case)", async () => {
       const { input } = await mergeInput({ budget: { minutes: 1 } });
@@ -471,7 +506,49 @@ describe("Lonca's arm in a merge batch", () => {
       expect(r.tasks[MSG]!.claim).toBe('gave-up');
     });
 
-    it("is not where a lead, who takes up any task, was answered after it (abuse case)", async () => {
+    it("in one task's lead is nothing to the task beside it: neither its failure nor its answer (abuse case)", async () => {
+      // Arrange: MH-1's agent was answered and MH-2's lead failed later; MH-2's agent failed too, and MH-1's lead was answered after
+      const { input } = await mergeInput({ budget: { minutes: 1 } });
+      const now = Date.now();
+      await writeSession(worktree(input, 'mh-1-cap'), [[now - 9, null]]);
+      await writeSession(lead(input, 'lead-t-two'), [[now - 5, 'server_error']]);
+      await writeSession(worktree(input, 'mh-2-message'), [[now - 8, 'server_error']]);
+      await writeSession(lead(input, 'lead-t-one'), [[now - 1, null]]);
+      const r = await (await loncaArm(withTasks(input, lonca([], () => LOOPED)))).runBatch(input);
+      expect(r.tasks[MAX]!.claim).toBe('gave-up');
+      expect(r.tasks[MSG]!.claim).toBe('provider-error');
+    });
+
+    it("in a task's own lead is its own, and in a lead nobody can place is nobody's, while its answer may be anyone's (abuse case)", async () => {
+      const now = Date.now();
+      const own = (await mergeInput({ budget: { minutes: 1 } })).input;
+      await writeSession(worktree(own, 'mh-1-cap'), [[now - 9, null]]);
+      await writeSession(lead(own, 'lead-t-one'), [[now - 5, 'server_error']]);
+      const r = await (await loncaArm(withTasks(own, lonca([], () => LOOPED)))).runBatch(own);
+      expect(r.tasks[MAX]!.claim).toBe('provider-error');
+      expect(r.tasks[MSG]!.claim).toBe('gave-up');
+      // the same, with a database that names neither
+      const lost = (await mergeInput({ budget: { minutes: 1 } })).input;
+      await writeSession(worktree(lost, 'mh-1-cap'), [[now - 9, null]]);
+      await writeSession(lead(lost, 'lead-t-one'), [[now - 5, 'server_error']]);
+      expect((await (await loncaArm(lonca([], () => LOOPED))).runBatch(lost)).tasks[MAX]!.claim).toBe('gave-up');
+      const answered = (await mergeInput({ budget: { minutes: 1 } })).input;
+      await writeSession(worktree(answered, 'mh-1-cap'), [[now - 9, 'server_error']]);
+      await writeSession(lead(answered, 'lead-t-one'), [[now - 5, null]]);
+      expect((await (await loncaArm(lonca([], () => LOOPED))).runBatch(answered)).tasks[MAX]!.claim).toBe('gave-up');
+    });
+
+    it('while Mihenk waited on the stop is not why a task stopped (abuse case)', async () => {
+      const { input } = await mergeInput({ budget: { minutes: 1 } });
+      const soon = Date.now() + 60_000;
+      for (const name of ['mh-1-cap', 'mh-2-message']) await writeSession(worktree(input, name), [[Date.now() - 5, null], [soon, 'server_error']]);
+      const asked = { pipeline: { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Which?' } } } };
+      const r = await (await loncaArm(lonca([], (key) => (key === 'MH-1' ? asked : LOOPED)), 500)).runBatch(input);
+      expect(r.tasks[MAX]!.claim).toBe('asked');
+      expect(r.tasks[MSG]!.claim).toBe('gave-up');
+    });
+
+    it("is not where the workspace lead, who takes up any task, was answered after it (abuse case)", async () => {
       const { input } = await mergeInput({ budget: { minutes: 1 } });
       const now = Date.now();
       await writeSession(worktree(input, 'mh-1-cap'), [[now - 5, 'server_error']]);

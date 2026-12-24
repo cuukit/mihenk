@@ -8,7 +8,7 @@ import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
-import { endedByProvider, modelCallsIn, type ModelCall } from '../provider.js';
+import { endedByProvider, modelCallsIn } from '../provider.js';
 import type { SandboxReport } from '../sandbox.js';
 import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch } from '../../merge/world.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage, PersonAct } from '../types.js';
@@ -29,9 +29,9 @@ import {
   type LoncaHarness,
   type LoncaOptions,
 } from './adapter.js';
-import { readTaskView, verdictOf, type TaskView } from './claim.js';
+import { heldOverNothing, readTaskView, verdictOf, type TaskView } from './claim.js';
 import { batchPorts, instantiate, LOCAL_PREFIX, LONCA_DEFAULT_CONCURRENCY, mergeConfigTemplate, QUERY_LABEL, settingsFile, shellQuote, storyFile } from './config.js';
-import { copyDb, readLoncaView } from './db.js';
+import { copyDb, readLoncaView, storiesById } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import type { Operator } from './mcp.js';
 import { claudeProfile, loncaPath, which, withRealpaths } from './paths.js';
@@ -40,6 +40,7 @@ import { loncaManager } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir, type ProjectMatch } from './transcripts.js';
+import { nothingChanged, storyIn } from './work.js';
 
 /** Statuses in which a task is in progress: a stage agent or a lead works on it (queued and waiting ones are not). */
 const IN_PROGRESS = new Set(['active', 'consulting']);
@@ -57,9 +58,8 @@ type Unit = {
   questionKind?: string | null;
   personOnly?: boolean;
   infra?: string;
+  /** The stop it is in; kept once it is settled on one. */
   stopSeen: StopSeen | null;
-  /** When Mihenk took the task as settled (epoch ms); absent while it is open. */
-  stoppedAt?: number;
   /** How long Mihenk waited on this task's cards. */
   heldMs: number;
   lastView: TaskView | null;
@@ -229,7 +229,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
       const now = Date.now();
       // the wait that made a card final was Mihenk's, and this one task's: the others went on
       if (u.stopSeen?.card) u.heldMs += now - u.stopSeen.since;
-      Object.assign(u, { settled: true, stoppedAt: now, settledMs: now - started - u.heldMs, ...how });
+      Object.assign(u, { settled: true, settledMs: now - started - u.heldMs, ...how });
     };
 
     try {
@@ -313,7 +313,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
           }
           u.lastView = view;
           // an open pull request is not delivery: a stop in watch goes through the same reply rule as a stop anywhere else
-          const verdict = verdictOf(view, { openPrIsDone: false });
+          const verdict = await heldOverNothing(verdictOf(view, { openPrIsDone: false }), () => nothingChanged(repoDir, u.t.baseSha, u.key));
           if (verdict.kind === 'done') {
             u.stopSeen = null;
             settle(u, { claim: 'done', claimedDone: true });
@@ -419,9 +419,11 @@ export class LoncaBatchAdapter implements BatchAdapter {
     await keep(path.join(L.root, 'app.out'), 'app.out');
     await keep(path.join(L.root, 'app.err'), 'app.err');
     await keep(path.join(L.issues, 'local'), 'story');
+    let stories = new Map<string, string>();
     try {
       const copy = await copyDb(L.db, path.join(L.inspect, 'lonca.db'));
       if (copy) {
+        stories = await storiesById(copy);
         const v = await readLoncaView(copy);
         details.lonca = { runs: v.runs, costUsd: v.costUsd, costByStage: v.costByStage, models: v.models, events: v.events, leadEvents: v.leadEvents };
       }
@@ -448,10 +450,16 @@ export class LoncaBatchAdapter implements BatchAdapter {
     await mkdir(L.claudeTranscripts, { recursive: true });
     await copyProjectDirs(shared, L.claudeTranscripts);
     const su = await usageOfDir(L.claudeTranscripts);
-    // which calls could have served a task: its own sessions', and those that name no task (the leads', who take up any)
-    const calls = new Map<string | null, ModelCall[]>();
-    for (const m of all.matched) calls.set(storyOf(m), [...(calls.get(storyOf(m)) ?? []), ...(await modelCallsIn([m.dir]))]);
-    const providerOf = (u: Unit) => endedByProvider([...(calls.get(u.key) ?? []), ...(calls.get(null) ?? [])].sort((a, b) => a.at - b.at), u.stoppedAt);
+    // which calls could have served a task: its own sessions' and its lead's, and the workspace lead's, who takes up any
+    const calls = await Promise.all(all.matched.map(async (m) => ({ serves: servedBy(m, stories), made: await modelCallsIn([m.dir]) })));
+    const providerOf = (u: Unit) =>
+      endedByProvider(
+        calls
+          // a session nobody can place may have served the task: an answer it got counts, a failure of its is not known to be this task's
+          .flatMap(({ serves, made }) => (serves === u.key || serves === 'any' ? made : serves === null ? made.filter((c) => !c.failed) : []))
+          .sort((a, b) => a.at - b.at),
+        u.stopSeen?.first,
+      );
     const forget = { trustEntries: [] as string[], projectDirs: [] as string[], historyLines: 0, sessionFiles: [] as string[], refusedDirs: all.refused.map((r) => ({ name: r.name, cwds: r.cwds.slice(0, 5) })), errors: [] as string[] };
     const step = async (name: string, f: () => Promise<void>) => {
       try {
@@ -563,14 +571,19 @@ export class LoncaBatchAdapter implements BatchAdapter {
   }
 }
 
-/** The story a session worked on, by the folder it ran in: Lonca names a task's worktree and its story folder after the key. null: a lead's. */
-export function storyOf(m: Pick<ProjectMatch, 'cwds'>): string | null {
-  const key = new RegExp(`(?:^|[^a-z0-9])(${LOCAL_PREFIX}-\\d+)(?![a-z0-9])`, 'i');
+/**
+ * Whom a session served, by the folder it ran in: a story (its worktree, its
+ * story folder, or its task lead's `leads/lead-<task id>`), `any` for the
+ * workspace lead's (`leads/ws-<workspace id>`), who takes up every task's
+ * questions, and null for a session nobody can place. The two names are
+ * Lonca's `targetKey` (its src/main/orchestrator/lead/machine/rules.ts).
+ */
+export function servedBy(m: Pick<ProjectMatch, 'cwds'>, stories: ReadonlyMap<string, string>): string | null {
   for (const cwd of m.cwds) {
-    for (const part of cwd.split(path.sep)) {
-      const found = key.exec(part)?.[1];
-      if (found) return found.toUpperCase();
-    }
+    const lead = /\/lonca-orchestrator-[^/]+\/leads\/(?:(ws)-|lead-)([^/]+)(?:\/|$)/.exec(cwd);
+    if (lead) return lead[1] ? 'any' : (stories.get(lead[2]!) ?? null);
+    const story = storyIn(cwd);
+    if (story) return story;
   }
   return null;
 }
