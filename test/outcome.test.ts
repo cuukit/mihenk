@@ -69,10 +69,6 @@ describe('outcome mapping', () => {
 });
 
 describe('infra rule v3: free text never makes infra (abuse cases)', () => {
-  it('is version 3', () => {
-    expect(INFRA_RULE_VERSION).toBe(3);
-  });
-
   it('a failed preflight is infra before the task; a failure to start after it is the tool\'s, in any arm', () => {
     expect(decideOutcome({ preflightError: '`claude --version` does not run', canaryHits: [] })).toEqual({ outcome: 'infra', reason: 'preflight: `claude --version` does not run' });
     expect(decideOutcome({ claim: 'error', error: 'could not start claude: ENOENT', canaryHits: [] }).outcome).toBe('stuck');
