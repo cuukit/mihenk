@@ -11,7 +11,7 @@ import { packageDir } from '../models/settings.js';
  * new PERSON_RULES number.
  */
 
-export const PERSON_RULES = 1;
+export const PERSON_RULES = 2;
 
 /** The model that plays the person, whatever setting the arms run on: a person does not get sharper when the tool does. */
 export const PERSON_MODEL: { model: string; effort: Effort } = { model: 'claude-sonnet-5-5', effort: 'medium' };

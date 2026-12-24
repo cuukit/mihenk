@@ -201,11 +201,17 @@ async function run(c: Command): Promise<Answer> {
       case 'reload':
         await page.reload({ waitUntil: 'load', timeout: LOAD_MS });
         break;
-      case 'scroll':
-        await within(page.mouse.move(tab.screen === 'phone' ? 195 : 640, 400));
-        await within(page.mouse.wheel(0, (c.direction === 'up' ? -1 : 1) * SCREENS[tab.screen]!.viewport.height * 0.8));
+      case 'scroll': {
+        const { width, height } = SCREENS[tab.screen]!.viewport;
+        const part = c.ref === undefined ? null : await at().boundingBox();
+        // the middle of what is seen of the part: a bar may be wider than the screen
+        const middle = (from: number, size: number, screen: number) => (Math.max(0, from) + Math.min(screen, from + size)) / 2;
+        await within(part ? page.mouse.move(middle(part.x, part.width, width), middle(part.y, part.height, height)) : page.mouse.move(width / 2, 400));
+        const [x, y] = ({ up: [0, -1], left: [-1, 0], right: [1, 0] } as Record<string, [number, number]>)[String(c.direction)] ?? [0, 1];
+        await within(page.mouse.wheel(x * width * 0.8, y * height * 0.8));
         await page.waitForTimeout(300);
         return await view(tab, true);
+      }
       default:
         return { ok: false, text: 'You cannot do that here.' };
     }
@@ -224,7 +230,8 @@ async function run(c: Command): Promise<Answer> {
     return { ok: false, text: `${what}${seen ? `\n\n${seen.text}` : ''}` };
   }
   await settle(tab.page);
-  return view(tab, false);
+  // whoever uses an app sees the screen after every step: what is cut off or covered shows nowhere else
+  return view(tab, true);
 }
 
 process.stdout.write(`${JSON.stringify({ id: 0, ok: true, text: 'ready' })}\n`);

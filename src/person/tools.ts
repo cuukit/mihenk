@@ -73,7 +73,7 @@ export const PERSON_TOOLS = [
   tool('back', 'The Back button of the browser.'),
   tool('forward', 'The Forward button of the browser.'),
   tool('reload', 'Reload the page.'),
-  tool('scroll', 'Scroll the page by most of a screen.', { direction: { type: 'string', enum: ['down', 'up'] } }, ['direction']),
+  tool('scroll', 'Scroll by most of a screen: the page, or a part of it that scrolls by itself.', { direction: { type: 'string', enum: ['down', 'up', 'right', 'left'] }, ref: str('The mark of the part you scroll, such as a list, a table or a bar. The page when you leave it out.') }, ['direction']),
   tool('content', 'Say that you are content: what you tried works the way your request says.', { tried: str('What you tried, in a sentence. It is for yourself: they do not read it.') }, ['tried']),
   tool('tell', 'Write to them: one to three plain sentences.', { message: str('What they will read, exactly as you write it.') }, ['message']),
 ];
