@@ -19,7 +19,7 @@ import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUs
 import { toolEnv } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
-import { cardAnswer, questionCard, readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
+import { cardAnswer, heldOverNothing, PAUSE, questionCard, readTaskView, VARIABLES, verdictOf, type TaskView, type Verdict } from './claim.js';
 import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
 import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
@@ -30,6 +30,7 @@ import { installerProblem, loncaManager } from './preflight.js';
 import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
+import { nothingChanged } from './work.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
 
@@ -478,6 +479,8 @@ export class LoncaAdapter implements Adapter {
     const replyLog: Record<string, unknown>[] = [];
     const acts: PersonAct[] = [];
     let stopSeen: StopSeen | null = null;
+    /** When the stop it ended in was first seen: a call that failed while Mihenk waited on it is not why it stopped. */
+    let stoppedAt: number | undefined;
     /** The wait on a stop that was a card is Mihenk's, not Lonca's: out of its time, and given back to its limit. */
     const offHold = (s: StopSeen) => {
       const now = Date.now();
@@ -577,7 +580,7 @@ export class LoncaAdapter implements Adapter {
           input.onProgress({ ...(view.stage ? { stage: view.stage } : {}), ...(view.round !== null ? { round: view.round } : {}), ...(view.status && view.status !== 'active' ? { note: view.status } : {}) });
         }
         lastView = view;
-        verdict = verdictOf(view);
+        verdict = await heldOverNothing(verdictOf(view), () => nothingChanged(input.repoDir, input.baseSha, null));
         if (verdict.kind === 'done') {
           claim = 'done';
           break;
@@ -641,6 +644,7 @@ export class LoncaAdapter implements Adapter {
         details.failureBeforeHandOff = err.stack ?? err.message;
       }
     } finally {
+      stoppedAt = stopSeen?.first;
       if (claim !== 'done' && stopSeen?.card) {
         acts.push(...leftOpen(stopSeen));
         offHold(stopSeen);
@@ -675,7 +679,7 @@ export class LoncaAdapter implements Adapter {
 
     // nothing was delivered: whether the provider ended it is read from the calls themselves, whatever Lonca says of its stop
     const capGraded = budgetCapped !== null && finished.branch.name !== null;
-    const provider = claim === 'done' || capGraded || error === 'aborted' ? null : endedByProvider(await modelCallsIn([L.claudeTranscripts]));
+    const provider = claim === 'done' || capGraded || error === 'aborted' ? null : endedByProvider(await modelCallsIn([L.claudeTranscripts]), stoppedAt);
     if (provider) {
       details.stoppedAs = { claim, ...(error ? { error } : {}), ...(question ? { question } : {}) };
       claim = 'provider-error';
@@ -846,6 +850,8 @@ export async function replyOnCard(
   const log: Record<string, unknown> = { question, questionKind };
   const no = (why: string, extra: Record<string, unknown> = {}) => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
   if (replies.length >= rule.limit) return no(`the reply limit (${rule.limit}) was reached`);
+  // Lonca takes neither from an assistant, and to resume the task would be steering it (docs/protocol.md)
+  if (questionKind === VARIABLES || questionKind === PAUSE) return { ...no(`only the person ${questionKind === PAUSE ? 'resumes a task a lead paused' : "gives a variable's value"}: there is no card to answer`), personOnly: true };
   const cards = await op.call('list_cards', {});
   await followLog('cards', cards.data);
   if (cards.isError) return no(`list_cards failed: ${cards.text.slice(0, 300)}`);

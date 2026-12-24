@@ -24,6 +24,12 @@ async function query<T>(db: string, sql: string): Promise<T[]> {
   return text ? (JSON.parse(text) as T[]) : [];
 }
 
+/** Which issue each of Lonca's tasks is, by the task's id: a task lead's folder is named after the id alone. */
+export async function storiesById(db: string): Promise<Map<string, string>> {
+  const rows = await query<{ id: string; issue_key: string | null }>(db, 'SELECT id, issue_key FROM task');
+  return new Map(rows.flatMap((r) => (r.issue_key ? [[r.id, r.issue_key.toUpperCase()] as const] : [])));
+}
+
 export type LoncaRun = { stage: string; round: number; model: string; kind: string; outcome: string | null; costUsd: number | null; tokens: Record<string, number> | null; effort: string | null };
 
 export type LoncaView = {

@@ -42,7 +42,8 @@ describe('how long a person was needed', () => {
     expect(of({ claim: 'timeout', details: lastView('active') })).toBe(0);
     const paused = (cards: string[]) => ({ lastView: { ...lastView('paused', { kind: 'needs-human', text: 'x' }).lastView, pendingCards: cards }, questionKind: null });
     expect(of({ details: paused(['question']) })).toBeNull();
-    expect(of({ details: paused([]) })).toBe(0);
+    // no earlier record says who paused it or why
+    expect(of({ details: paused([]) })).toBeNull();
     // a stop that left no card, a delivered task and a record of today
     expect(of({ details: { questionKind: null } })).toBe(0);
     expect(of({ claim: 'done', details: lastView('looped', { kind: 'retries', text: 'x' }) })).toBe(0);

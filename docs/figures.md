@@ -74,10 +74,11 @@ computation reads them.
   issue given, or a question answered. A question nobody answered counts up to
   the moment it was put, since a person was needed at least until then. Every
   card Lonca leaves open is one, whatever it is about (a loop, retries, a
-  limit, an environment, an E2E check nobody could verify, or a question it
-  still shows beside a pause) and whatever ended the attempt, the budget
-  included. It is wall time, a person's looking
-  included, so it can be longer than the tool's own time.
+  limit, an environment, an E2E check nobody could verify), also under a pause,
+  and whatever ended the attempt, the budget included. So is a variable it waits
+  for, and a lead's pause before any work, with its reason for the person. It is
+  wall time, a person's looking included, so it can be longer than the tool's
+  own time.
 - **Hand-overs**, in a merge batch: how many times issues were given, with the
   issues and the time of each. All of them in one go is one hand-over, however many
   calls it takes; an issue given after the tool had stopped is another.
@@ -92,9 +93,9 @@ model takes.
 Stored as `neededMs` on an attempt and in `personActions` (`neededMs`,
 `handOvers`) of a merge batch. Records made before it was measured (24 December
 2026) read 0 where nothing was asked of anyone, and "not recorded" otherwise,
-also where Lonca stopped on a card or, in a merge batch, where a Lonca task did
-not end done, since those records do not say whether it left one: an arm with
-one such attempt shows no mean, since the attempts left would all be
+also where Lonca stopped on a card or paused or, in a merge batch, where a Lonca
+task did not end done, since those records do not say whether it left one: an
+arm with one such attempt shows no mean, since the attempts left would all be
 zeros.
 
 ## Time
@@ -114,8 +115,8 @@ What stops the clock:
   is taken as one, since Lonca's leads may still take it up
   (docs/adapters/lonca.md), while a Claude Code session that has stopped gets
   its standing reply at once. Where the stop was a card, answered or left open,
-  the wait is out of Lonca's time, and a single attempt gets it back on its
-  limit too. Where Lonca moved on by itself the time was Lonca's. In a merge
+  or a lead's pause for the person, the wait is out of Lonca's time, and a
+  single attempt gets it back on its limit too. Where Lonca moved on by itself the time was Lonca's. In a merge
   batch the wait is one task's while the others go on, so it is taken from that
   task's own time to settle or to merge, and the batch's limit stays as it is.
   A batch that a budget ended reads its whole time.

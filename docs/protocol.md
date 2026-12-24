@@ -219,9 +219,11 @@ that has every fact; the prompt files are hashed on their own
   the next user message. The words are the same.
 - **Which questions are answerable.** Lonca keeps some questions for the
   person (`operatorMayAnswer: false`: a stage agent's input request, a
-  variable's value, a rule-raised question); those stay `asked`. Claude Code
-  has no such category: every question it ends on is answerable.
-- **How `asked` is detected.** Lonca has a structured question. For Claude
+  variable's value, a rule-raised question, anything on a paused task); those
+  stay `asked`, and Mihenk never resumes a paused task. Claude Code has no
+  such category: every question it ends on is answerable.
+- **How `asked` is detected.** Lonca has a structured question, or a lead's
+  pause with nothing changed (docs/adapters/lonca.md, "A pause"). For Claude
   Code it is a heuristic on the final message with nothing changed
   (docs/fairness.md); a question it was answered on is found by the same
   heuristic.

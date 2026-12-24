@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cardAnswer, claimForQuestion, questionCard, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
+import { cardAnswer, claimForQuestion, heldOverNothing, openCard, questionCard, QUESTION_CLAIMS, readTaskView, verdictOf, type TaskView } from '../src/adapters/lonca/claim.js';
 import { gapsNamedBy } from '../src/adapters/lonca/adapter.js';
 import { ROOT } from './helpers/env.js';
 
@@ -99,14 +99,77 @@ describe('where a task stands', () => {
     expect(verdictOf(view({ stage: 'review', status: 'looped', question: { kind: 'loop', text: 'The same finding came back.' } }))).toMatchObject({ kind: 'stopped', claim: 'gave-up' });
   });
 
-  it('is asked when the task is held for a variable', () => {
-    expect(verdictOf(view({ status: 'paused', pause: { by: 'variables', reason: 'needs API_KEY' } }))).toMatchObject({ claim: 'asked', question: 'needs API_KEY' });
-  });
-
   it('reads the pipeline nested or flat', () => {
     expect(readTaskView({ task: 'MH-1', stage: 'plan', status: 'active', round: 1, question: null, pendingCards: [] })?.stage).toBe('plan');
     expect(readTaskView({ pipeline: { stage: 'gate', status: 'active', round: 2 } })?.round).toBe(2);
     expect(readTaskView('not found')).toBeNull();
+  });
+});
+
+describe('a paused task', () => {
+  /** What task_status answers for a paused task: no field names the pause, the decision log does (newest first). */
+  const paused = (over: object = {}) => readTaskView({ task: 'MH-1', stage: 'plan', status: 'paused', round: 1, question: null, pendingCards: [], ...over })!;
+  const entry = (action: string, actor: string, reason: string | null = null) => ({ at: '2026-12-10T12:14:34.469Z', task: 'MH-1', workspace: 'mihenk', actor, action, data: { reason } });
+  const question = (kind: string) => ({ pendingCards: ['question'], question: { kind, stageAgent: 'planner', data: { text: 'Which figure?', evidence: null } } });
+  const claimOf = async (v: TaskView, changed: boolean) => heldOverNothing(verdictOf(v), async () => !changed);
+
+  it('is read by the question it leaves open, whoever paused it', () => {
+    for (const actor of ['workspace-lead', 'task-lead', 'user', 'core']) {
+      const v = paused({ ...question('needs-human'), decisions: [entry(actor === 'user' || actor === 'core' ? 'paused' : 'leads-pause', actor, 'Waiting for MH-5.')] });
+      expect(verdictOf(v), actor).toMatchObject({ claim: 'asked', question: 'Which figure?', questionKind: 'needs-human' });
+    }
+    // the pause makes no question of a limit Lonca ran into, nor hides a gap of the stand-in gh
+    expect(verdictOf(paused(question('loop')))).toMatchObject({ claim: 'gave-up', questionKind: 'loop' });
+    expect(verdictOf(paused(question('environment')))).toMatchObject({ claim: 'gave-up', harnessIfGhGap: true });
+  });
+
+  it('is asked when it is held for a variable, which only its cards tell', () => {
+    const v = paused({ pendingCards: ['variableAsks'], decisions: [entry('variable-asked', 'task-lead')] });
+    expect(verdictOf(v)).toMatchObject({ claim: 'asked', questionKind: 'variables' });
+    // a proposal the task does not wait for is no question
+    for (const kind of ['proposedDecision', 'proposedVariables', 'jiraProposal']) expect(verdictOf(paused({ pendingCards: [kind] })), kind).toMatchObject({ claim: 'gave-up', questionKind: null });
+  });
+
+  it("is asked when one of Lonca's leads held it back for the person before anything was changed", async () => {
+    for (const lead of ['workspace-lead', 'task-lead']) {
+      const v = paused({ decisions: [entry('refused-answer', lead), entry('leads-pause', lead, 'Pausing until the two rules are answered.')] });
+      const verdict = await claimOf(v, false);
+      expect(verdict).toEqual({ kind: 'stopped', claim: 'asked', question: 'Pausing until the two rules are answered.', questionKind: 'pause' });
+      expect(verdict.kind === 'stopped' && openCard(v, verdict)).toBe('pause');
+    }
+  });
+
+  it('stays Lonca giving up over any change, and where the log names no lead or no reason (abuse case)', async () => {
+    const lead = entry('leads-pause', 'workspace-lead', 'Pausing.');
+    expect(await claimOf(paused({ decisions: [lead] }), true)).toMatchObject({ claim: 'gave-up', error: 'paused by workspace-lead: Pausing.', questionKind: null });
+    const none: [string, object[] | undefined][] = [
+      ['the person', [entry('paused', 'user', 'Not now.')]],
+      ['load control', [entry('paused', 'core', 'low memory')]],
+      ['no reason', [entry('leads-pause', 'workspace-lead', '  ')]],
+      ['an earlier pause of a lead', [entry('paused', 'core'), lead]],
+      ['an empty log', []],
+      ['no log', undefined],
+    ];
+    for (const [what, decisions] of none) expect(await claimOf(paused({ decisions }), false), what).toMatchObject({ claim: 'gave-up', questionKind: null });
+    // a lead's pause in the log of a task at work again is no stop
+    expect(verdictOf(readTaskView({ stage: 'plan', status: 'active', round: 1, decisions: [lead] })!)).toEqual({ kind: 'running' });
+  });
+
+  it('is not asked about its work where there is nothing to decide by it', async () => {
+    let looked = 0;
+    const look = async () => ++looked > 0;
+    for (const v of [paused(), paused(question('needs-human')), view({ status: 'awaiting', question: { kind: 'loop', text: 'x' } }), view({})]) await heldOverNothing(verdictOf(v), look);
+    expect(looked).toBe(0);
+  });
+
+  const lonca = process.env.MIHENK_LONCA_SRC ?? path.resolve(ROOT, '..', 'lonca');
+  const operator = path.join(lonca, 'src', 'main', 'operator', 'view.ts');
+  it.skipIf(!existsSync(operator))("has the names Lonca's source beside gives its cards and its leads' folders", () => {
+    const text = readFileSync(operator, 'utf8');
+    expect(text).toContain("'variableAsks'");
+    expect(text).toMatch(/pendingCards: \[\.\.\.\(view\.question === null \? \[\] : \(\['question'\]/);
+    const rules = readFileSync(path.join(lonca, 'src', 'main', 'orchestrator', 'lead', 'machine', 'rules.ts'), 'utf8');
+    for (const name of ['`ws-${target.workspaceId}`', '`lead-${target.taskId}`']) expect(rules).toContain(name);
   });
 });
 

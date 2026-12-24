@@ -40,10 +40,15 @@ Exactly three things:
      place of a model's (`isApiErrorMessage`), of a kind that is the
      provider's (`authentication_failed`, `billing_error`, `rate_limit`,
      `server_error`, `unknown`; not `invalid_request` or
-     `max_output_tokens`), and its time. A call Claude Code was still trying
-     again has not failed yet. The `result` event of a Claude Code arm's own
-     session says the same (`is_error` with `terminal_reason: "api_error"`,
-     or that message last) and is read first.
+     `max_output_tokens`), and its time. A `rate_limit` is the provider's for
+     every arm, also when the tool's own sessions running side by side used the
+     limit up. A call Claude Code was still trying again has not failed yet.
+     The `result` event of a Claude Code arm's own session says the same
+     (`is_error` with `terminal_reason: "api_error"`, or that message last) and
+     is read first.
+   - **Its stop** is when Mihenk first saw it, not when Mihenk had waited on
+     it: a call that failed while a Lonca question was held for a minute
+     (docs/adapters/lonca.md) is not why the task asked.
    - The words of a stop do not matter, for any arm: a budget that ran out, a
      question or a give-up whose last call failed there is `infra`; one after
      which the provider answered again is the tool's.
@@ -55,9 +60,13 @@ Exactly three things:
      out.
    - **Calls that could have served a task** are those of its own sessions,
      and those of sessions that serve any task. Claude Code's one session for
-     a whole batch is such a session. So are Lonca's leads, whose sessions
-     name no task: a Lonca task stays Lonca's failure when a lead got an
-     answer after it stopped, whatever that lead was asked about.
+     a whole batch is such a session, and so is the one of Lonca's workspace
+     lead. A Lonca task's own are its stage agents' and its task lead's, whose
+     folder carries the task's id (`leads/lead-<task id>`, read through
+     `lonca.db`): one task's lead says nothing of another task, neither by a
+     failure nor by an answer. Of a session nobody can place, an answer counts
+     for every task and a failure for none, so no doubt makes a tool's own
+     failure `infra`.
 
    The adapter then claims `provider-error`. One more stop is not the tool's:
    a Lonca stop whose question or error names a `gh` call Mihenk's stand-in
@@ -189,11 +198,12 @@ toward a confirmed failure, so a provider outage leaves the check
   same way was Lonca's failure: on 21 December 2026 both arms of a merge
   batch lost their sign-in before any model answered, and one read `infra`,
   the other a failure. Work already merged is graded even when the provider
-  failed after it. A full disk is measured, not read from a command's output,
-  and is `infra` for a single attempt as for a merge batch; so is a browser
-  that went away before the hidden tests ran. A merge batch asks whether the
-  untouched base fails too, as a single attempt did. A `gh` command that does
-  not exist is no gap of the stand-in.
+  failed after it. A call counts for the task its session served, and only up
+  to the moment the task stopped. A full disk is measured, not read from a
+  command's output, and is `infra` for a single attempt as for a merge batch;
+  so is a browser that went away before the hidden tests ran. A merge batch
+  asks whether the untouched base fails too, as a single attempt did. A `gh`
+  command that does not exist is no gap of the stand-in.
 - Version 3: the adapter's preflight decides what is a setup error; after
   it passes, a failure to start counts against the tool in every arm (a
   Lonca failure before the hand-off was `infra`); a stand-in gh gap is

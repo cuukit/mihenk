@@ -177,9 +177,11 @@ first in the gate and is named in the tests guide.
 | stage `watch` (PR open in the stand-in gh) or `done` | `done` |
 | in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
 | question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary) |
-| paused for a variable (`pause.by: variables`) | `asked` |
 | question `loop`, `retries`, `timeout`, `e2e-unverified` | `gave-up` |
-| another pause, status `done` before a PR | `gave-up` |
+| paused, with a question open (`pendingCards` has `question`) | what that question's kind says in this table, whoever paused the task |
+| paused, held for a variable (`pendingCards` has `variableAsks`) | `asked` |
+| paused by one of Lonca's leads, no question open, with nothing changed in the task's branch or worktree | `asked`, with the reason the lead wrote for the person (below) |
+| any other pause, status `done` before a PR | `gave-up` |
 | question `environment`, `base-sync`, `remote-branch`, `pr-closed`, `dependency-ended`, `dependency-cycle`, `bases-conflict` | `gave-up` with the question's text and evidence (table below); `infra` only through a gap in the stand-in gh |
 | a kind not in this table | `error` naming it (`stuck`), so a new kind is seen |
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
@@ -205,6 +207,22 @@ stand-in gh, one task) can produce:
 | `remote-branch` | setup found a branch of the task's name already on the remote | No: the bare remote is fresh and holds only `main` | `gave-up` |
 | `dependency-ended`, `dependency-cycle`, `bases-conflict` | dependencies between tasks | No: an attempt hands off one task with no dependencies | `gave-up` |
 
+**A pause.** `task_status` says that a task is paused, not by whom or why. Its
+`decisions`, the newest twenty entries of Lonca's decision log, do: a lead's
+own pause is `leads-pause`, with the lead as `actor` and the reason that the
+paused card shows the person. A lead that pauses a task before any work and
+says why has done what a Claude Code session does when it changes nothing and
+says that it did not begin, so it is `asked` by the same test
+(docs/fairness.md, "The `asked` heuristic"). "Nothing changed" is read with git
+(`src/adapters/lonca/work.ts`): no branch of the task differs from the main it
+was cut from, and `git status` in its worktree is empty. It stays `gave-up`
+over any change; where git cannot say; where the branch was cut from another
+task's unmerged work; where the log names no lead or no reason (load control's
+pause has none, and a pause older than twenty entries is not in the list).
+Transcripts are never read for it, so such a stop counts against Lonca. A
+proposal the task does not wait for (`proposedDecision`, `proposedVariables` and
+their kin) is no question.
+
 **Provider errors.** Lonca keeps a stage run's error as text only
 (`ai/streamJson.ts`), and no field in `task_status` or `pipeline_run` says a
 run failed on the provider. The adapter therefore reads it where it reads it
@@ -213,8 +231,11 @@ sessions, by the one rule for every arm (docs/infra-rule.md): a task that
 opened no pull request and whose last model call failed at the provider is
 claimed `provider-error`, and Lonca's own words for the stop are kept in
 `details.stoppedAs`. In a merge batch a task's sessions are those that ran in a
-folder named after its story (its worktree, its story folder); the leads'
-folders name none, so their calls count for every task.
+folder named after its story (its worktree, its story folder) and its task
+lead's, in `leads/lead-<task id>` (`targetKey` in Lonca's
+`orchestrator/lead/machine/rules.ts`; `lonca.db` says which story the id is).
+The workspace lead's, in `leads/ws-<workspace id>`, count for every task. Only
+calls up to the moment the stop was first seen can be why it stopped.
 `details.apiErrors` counts the API-error messages by kind, as evidence.
 
 A stop counts only while the question waits for the person: `consulting`
@@ -222,7 +243,7 @@ A stop counts only while the question waits for the person: `consulting`
 new event of its own task before it is final (5 s with the leads off), since
 the leads may still take it up. Another task's events do not start the wait
 again. That wait is Mihenk's: where the stop was a card, answered or left
-open, it is not in Lonca's time (docs/figures.md, "Time"). A card dates from
+open, or a lead's pause for the person, it is not in Lonca's time (docs/figures.md, "Time"). A card dates from
 when it was first seen, which is before the wait (docs/figures.md, "Person
 effort").
 
@@ -234,8 +255,9 @@ adapter reads `list_cards {}` and finds the task's `question` card:
   `details.replyStop` says why. In Lonca 12.5.7 an outside assistant may
   answer only a `needs-human` question that is not the person's own, or a
   `timeout`/`retries` one, while the task is awaiting or looped
-  (`orchestrator/core/operatorAnswer.ts`); a `stage-agent-input` question
-  or a variable pause is the person's.
+  (`orchestrator/core/operatorAnswer.ts`); a `stage-agent-input` question,
+  an ask for a variable and anything on a paused task are the person's. Mihenk
+  never resumes a paused task: that would be steering it.
 - with `options`: `answer_card {task, option}` with the option marked
   `recommended: true`, else the first. Lonca 12.5.7 marks none: an option is
   `{ id, label }` (`answerOptions` in `operator/view.ts`, from
@@ -343,7 +365,8 @@ does the same for the clone, and forgets it afterwards.
 - An outside stop is the tool's unless Mihenk's stand-in gh had a gap or the
   provider ended the work (see "Provider errors"). Lonca runs its agents
   apart, so a call that failed for one task while others got answers is the
-  provider's only when no lead was answered after it.
+  provider's only when neither its own lead nor the workspace lead was
+  answered after it.
 - Only one release (12.5.7) has been driven. The renderer's operator calls,
   `task_status`'s shape and the database columns read in `db.ts` are
   Lonca's internals and may change between releases; a change shows as a

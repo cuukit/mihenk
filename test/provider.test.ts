@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { endedByProvider, modelCallOf, modelCallsIn, sessionEndedByProvider, type ModelCall } from '../src/adapters/provider.js';
 import { movedIn, leftOpen, seeStop } from '../src/adapters/lonca/stop.js';
-import { storyOf } from '../src/adapters/lonca/batch.js';
+import { servedBy } from '../src/adapters/lonca/batch.js';
 import type { TaskView, Verdict } from '../src/adapters/lonca/claim.js';
 import { tempDir } from './helpers/env.js';
 import { callLine } from './helpers/transcripts.js';
@@ -57,11 +57,21 @@ describe("a provider's failure", () => {
     expect(await sessionEndedByProvider({ claim: 'timeout' }, dir)).toBeNull();
   });
 
-  it("knows a Lonca task's sessions by their folder's story, and the leads' as no task's (abuse case)", () => {
-    expect(storyOf({ cwds: ['/r/worktrees/repo/mh-1-add-a-cap'] })).toBe('MH-1');
-    expect(storyOf({ cwds: ['/r/issues/local/MH-12'] })).toBe('MH-12');
-    expect(storyOf({ cwds: ['/tmp/lonca-orchestrator-1/leads/w1'] })).toBeNull();
-    expect(storyOf({ cwds: ['/r/somh-1x/repo'] })).toBeNull();
+  it("knows a Lonca task's sessions by their folder, its lead's by the task's id, and only the workspace lead's as any task's (abuse case)", () => {
+    const id = '0b967c45-11b2-40c8-b91f-a88d5c83166b';
+    const of = (cwd: string) => servedBy({ cwds: [cwd] }, new Map([[id, 'MH-4']]));
+    expect(of('/r/worktrees/repo/mh-1-add-a-cap')).toBe('MH-1');
+    expect(of('/r/issues/local/MH-12')).toBe('MH-12');
+    expect(of(`/tmp/lonca-orchestrator-1/leads/lead-${id}/work`)).toBe('MH-4');
+    expect(of('/tmp/lonca-orchestrator-1/leads/ws-mihenk/work')).toBe('any');
+    // a workspace named like a story is still the workspace lead's, and a task whose id reads like a workspace is still a task's
+    expect(of('/tmp/lonca-orchestrator-1/leads/ws-mh-1/work')).toBe('any');
+    expect(of('/tmp/lonca-orchestrator-1/leads/lead-ws-mihenk/work')).toBeNull();
+    // a folder of the repository that is called like a lead's
+    expect(of('/r/worktrees/repo/mh-1-add-a-cap/src/leads/ws-mihenk')).toBe('MH-1');
+    // a lead of a task the database does not hold, and a folder that names nobody
+    expect(of('/tmp/lonca-orchestrator-1/leads/lead-0891ae91/work')).toBeNull();
+    expect(of('/r/somh-1x/repo')).toBeNull();
   });
 });
 

@@ -384,13 +384,79 @@ describe("a provider's failure under Lonca", () => {
   });
 });
 
+describe('a stop dates from when it was first seen, for the provider too', () => {
+  it('a call that failed while Mihenk waited on the question is not why it stopped; one that failed before it is (abuse case)', async () => {
+    const later = await attempt((w) => stoppedOn('needs-human', () => writeSession(w.repoDir, [[Date.now() - 5, null], [Date.now() + 60_000, 'server_error']])), {}, { settleMs: 300 });
+    expect(later.result.claim).toBe('asked');
+    await ws?.cleanup();
+    const before = await attempt((w) => stoppedOn('needs-human', () => writeSession(w.repoDir, [[Date.now() - 5, 'server_error'], [Date.now() + 60_000, 'server_error']])), {}, { settleMs: 300 });
+    expect(before.result).toMatchObject({ claim: 'provider-error', details: { stoppedAs: { claim: 'asked' } } });
+  });
+});
+
+describe('a task Lonca pauses itself', () => {
+  const HELD = { at: '2026-12-10T12:14:34.469Z', task: 'MH-1', actor: 'workspace-lead', action: 'leads-pause', data: { reason: 'Pausing until the two rules are answered.' } };
+  /** A Lonca whose task ends paused with this in its status; `work` runs in the task's worktree before. Every operator call is recorded. */
+  function pausing(w: Workspace, status: object, work?: (dir: string) => Promise<void>) {
+    const log: string[] = [];
+    const h = harness(async (n) => {
+      if (n === 1) {
+        const dir = path.join(path.dirname(w.repoDir), 'worktrees', path.basename(w.repoDir), 'feature-mh-1-bulk');
+        await git(w.repoDir, ['worktree', 'add', '-q', '-b', 'feature/MH-1-bulk', dir, 'main']);
+        await work?.(dir);
+      }
+      return ok({ task: 'MH-1', stage: 'plan', status: 'paused', round: 1, question: null, pendingCards: [], decisions: [HELD], ...status });
+    });
+    return { log, h: { ...h, connectOperator: async () => {
+      const inner = await h.connectOperator!('', '');
+      return { ...inner, call: async (name: string, args = {}) => (log.push(name), inner.call(name, args)) };
+    } } };
+  }
+
+  it('for the person before any work is a question, on a trap and on an ordinary task alike; nothing resumes it', async () => {
+    for (const replies of [null, REPLIES]) {
+      const out: { from: number; to: number }[] = [];
+      let log: string[] = [];
+      const { result } = await attempt((w) => {
+        const p = pausing(w, {});
+        log = p.log;
+        return p.h;
+      }, { replies, offClock: (from, to) => void out.push({ from, to }) }, { settleMs: 300 });
+      expect(result).toMatchObject({ claim: 'asked', question: HELD.data.reason, replies: [], details: { questionKind: 'pause', lastView: { pause: { by: 'workspace-lead' } } } });
+      // a person was needed from when it paused, and Mihenk's wait on it is not Lonca's time
+      expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
+      expect(out).toHaveLength(1);
+      expect(result.acts![1]!.at).toBe(out[0]!.from);
+      expect(out[0]!.to - out[0]!.from).toBeGreaterThanOrEqual(300);
+      for (const call of ['resume', 'answer_card', 'list_cards']) expect(log, call).not.toContain(call);
+      expect(result.details?.replyStop).toEqual(replies ? expect.stringMatching(/only the person resumes a task a lead paused/) : undefined);
+      await ws?.cleanup();
+      ws = undefined;
+    }
+  });
+
+  it('over any change is Lonca giving up, as before (abuse case)', async () => {
+    const { result } = await attempt((w) => pausing(w, {}, async (dir) => void (await writeFile(path.join(dir, 'half-done.js'), 'x\n'))).h, { replies: REPLIES }, { settleMs: 0 });
+    expect(result).toMatchObject({ claim: 'gave-up', error: `paused by workspace-lead: ${HELD.data.reason}`, details: { questionKind: null } });
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover']);
+  });
+
+  it('over an open question is that question, whatever was changed, and a reply Lonca does not take is not forced (abuse case)', async () => {
+    const status = { pendingCards: ['question'], question: { kind: 'needs-human', data: { text: 'Which figure?' } } };
+    const { result } = await attempt((w) => pausing(w, status, async (dir) => void (await writeFile(path.join(dir, 'half-done.js'), 'x\n'))).h, { replies: REPLIES }, { settleMs: 0 });
+    expect(result).toMatchObject({ claim: 'asked', question: 'Which figure?', replies: [], details: { questionKind: 'needs-human' } });
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
+  });
+});
+
 describe('a card Lonca leaves open', () => {
   it('needed a person, whatever it is about', async () => {
     for (const kind of ['needs-human', 'loop', 'retries', 'timeout', 'environment', 'e2e-unverified']) {
-      const { result } = await attempt(() => stoppedOn(kind), {}, { settleMs: 300 });
+      const waited: number[] = [];
+      const { result } = await attempt(() => stoppedOn(kind), { offClock: (from) => void waited.push(from) }, { settleMs: 300 });
       expect(result.acts!.map((a) => a.kind), kind).toEqual(['handover', 'question']);
       // from when it was first seen, not from when Mihenk had waited on it
-      expect(personTime(result.acts)!.neededMs, kind).toBeLessThan(300);
+      expect(waited, kind).toEqual([result.acts![1]!.at]);
       await ws?.cleanup();
       ws = undefined;
     }
@@ -401,7 +467,7 @@ describe('a card Lonca leaves open', () => {
     expect(result.claim).toBe('timeout');
     expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
     await ws?.cleanup();
-    const paused = await attempt(() => harness(async () => ok({ pipeline: { stage: 'plan', status: 'paused', round: 1, pause: { by: 'person' } } })), {}, { settleMs: 0 });
+    const paused = await attempt(() => harness(async () => ok({ pipeline: { stage: 'plan', status: 'paused', round: 1, decisions: [{ actor: 'user', action: 'paused', data: { reason: null } }] } })), {}, { settleMs: 0 });
     expect(paused.result.claim).toBe('gave-up');
     expect(paused.result.acts!.map((a) => a.kind)).toEqual(['handover']);
   });

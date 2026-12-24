@@ -46,7 +46,7 @@ beside every score ("Person effort", below).
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
 | Rounds | 1, plus a resumed call per standing reply | 1 and the replies, then review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
 | Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
-| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message, after the replies | the same | Lonca's own `needs-human` / `stage-agent-input` question that it keeps, or the one after the replies |
+| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message, after the replies | the same | Lonca's own `needs-human` / `stage-agent-input` question that it keeps, or the one after the replies, also under a pause; a variable it waits for; a lead's pause with nothing changed and a reason for the person (docs/adapters/lonca.md, "A pause") |
 | `details.mayAsk` | `true` | `true` | `true` |
 | What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
 | Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
@@ -104,8 +104,15 @@ The rule has a version, kept with each Claude Code attempt as
 the work was not begun. Under version 1, twelve attempts in six runs that had
 stopped and said what they needed, without a question mark, were `stuck`; all
 twelve were on traps, so the trap figures of the Claude Code arm made before
-that date are too low by them. The Lonca arm is not read by this rule.
-Attempts without `askRule` were read under version 1.
+that date are too low by them. Attempts without `askRule` were read under
+version 1.
+
+The Lonca arm is not read by this rule, but where one of its leads paused a
+task it is read by the same test (docs/adapters/lonca.md, "A pause"), since
+24 December 2026. Until then every pause was `stuck`, a question open under it
+or not. Two recorded Lonca tasks had ended paused: one on a trap, so the trap
+figure of that run may be too low by it, and one in a merge batch. Records keep
+the outcome they were given, for either arm.
 
 Both ways it can be wrong:
 
@@ -204,8 +211,12 @@ named.
   nothing and whose last model call failed at the provider is `infra`. What
   differs is what a failure stops. It ends a Claude Code session, and with it
   everything still open. Lonca's agents run apart, so one may fail while others
-  go on; in a merge batch such a task stays Lonca's failure when a lead was
-  answered after it. This counts against Lonca.
+  go on; in a merge batch such a task stays Lonca's failure when its own lead
+  or the workspace lead was answered after it. This counts against Lonca.
+- **A pause of Lonca's own.** Claude Code's last message always says why it
+  stopped. Lonca's reason is taken only from its decision log: a pause that
+  names no lead or no reason there is `gave-up`, whatever a transcript would
+  say. This counts against Lonca.
 - **Whose clock.** What Mihenk itself waits for is on neither side's clock:
   the person's looks, and the 60 seconds a Lonca card must hold before Mihenk
   takes it as one. What the tools do is on theirs. Lonca's start is, as the
