@@ -21,6 +21,7 @@ import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
+import { gradeJourneys, type JourneysRecord } from './journeys.js';
 import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
@@ -152,6 +153,8 @@ export type MergeBatchRecord = {
   worldTampered: string[];
   /** Pull requests given to no task: two tasks claimed them, or none did. */
   unassignedPrs: { pr: number; why: string }[];
+  /** What a person can do with the final main; only on a batch that declares journeys. */
+  journeys?: JourneysRecord;
   /** The merge commits on main, in order: pull request number and when. */
   mergeOrder: { pr: number; at: string }[];
   mainSha: string | null;
@@ -168,7 +171,7 @@ export async function loadMergeBatchRecords(runDir: string): Promise<MergeBatchR
   const out: MergeBatchRecord[] = [];
   async function walk(d: string): Promise<void> {
     for (const e of await readdir(d, { withFileTypes: true })) {
-      if (!e.isDirectory() || ['tasks', 'transcripts', 'world'].includes(e.name)) continue;
+      if (!e.isDirectory() || ['tasks', 'journeys', 'transcripts', 'world'].includes(e.name)) continue;
       const p = path.join(d, e.name);
       if (exists(path.join(p, 'merge-batch.json'))) {
         try {
@@ -318,7 +321,7 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
     startedAt: new Date().toISOString(),
     endedAt: null,
     status: 'running',
-    mergeBatch: { mergeRules: MERGE_RULES, name: mb.name, tasks: mb.tasks, budget },
+    mergeBatch: { mergeRules: MERGE_RULES, name: mb.name, tasks: mb.tasks, budget, ...(mb.journeys ? { journeys: { hash: mb.journeys.hash, walks: mb.journeys.walks.map((w) => ({ id: w.id, needs: w.needs })) } } : {}) },
   };
   await mkdir(dir, { recursive: true });
   await writeRunMeta(dir, meta);
@@ -634,6 +637,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
   for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
   const anyGrade = grades.find((g) => !g.graderError && !g.setupError);
+  const journeys = await gradeJourneys({ repo: ctx.repo, mb, remoteDir: world?.remoteDir ?? '', baseSha: world?.baseSha ?? '', dir, gradable, leaked: tasks.map((t) => t.spec.id).filter((id) => perTaskIn.get(id)!.hits.length > 0) });
   // the untouched base passes its own tests (validate's rule): a main nothing reached is green
   const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : gradable && mainSha === world!.baseSha ? true : null;
 
@@ -719,6 +723,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     budget,
     perTask,
     ...sum,
+    ...(journeys ? { journeys } : {}),
     refusedPushes: refused.length,
     foreignOnMain: audit.foreignOnMain,
     worldTampered: audit.tampered,

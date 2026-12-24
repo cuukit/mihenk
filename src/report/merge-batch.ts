@@ -9,14 +9,16 @@ import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../fig
 
 /** One value of a merge batch figure, in its own unit. */
 export function mergeValue(k: MergeFigureKey, x: number | null, n: number): string {
-  if (x === null || !Number.isFinite(x)) return k === 'mainGreen' ? 'not graded' : '—';
+  if (x === null || !Number.isFinite(x)) return k === 'mainGreen' || k === 'appStarts' || k === 'journeysWorked' ? 'not graded' : '—';
   switch (k) {
     case 'solvedOnMain':
     case 'merged':
     case 'leftOpen':
     case 'undelivered':
+    case 'journeysWorked':
       return `${Number.isInteger(x) ? x : x.toFixed(1)} of ${n}`;
     case 'mainGreen':
+    case 'appStarts':
       return x === 1 ? 'yes' : x === 0 ? 'no' : `${Math.round(100 * x)}% of repeats`;
     case 'wallMs':
       return x < 60_000 ? `${Math.round(x / 1000)}s` : `${(x / 60_000).toFixed(1)}m`;
@@ -39,6 +41,10 @@ function roleOf(a: MergeArmFigures): string {
   return a.reference ? `reference, never a headline: ${a.reference}` : a.headline ? 'headline pair' : 'not in the headline';
 }
 
+/** One figure of an arm, against the count it is out of: tasks, or journeys. */
+const figureText = (a: MergeArmFigures, k: MergeFigureKey) => mergeFigureText(k, a.figures[k]!, k === 'journeysWorked' ? a.journeys!.of : a.n);
+const journeyLine = (o: NonNullable<MergeArmFigures['journeys']>['repeats'][number]) =>
+  `repeat ${o.repeat}: ${o.journeys.length ? o.journeys.map((j) => `${j.id} ${j.works ? 'works' : j.reason}`).join(', ') : 'no journey was graded'}`;
 const outcomeLine = (o: MergeArmFigures['outcomes'][number]) => `repeat ${o.repeat}: ${o.tasks.map((t) => `${t.task} ${t.outcome ?? 'aborted'}${t.pr !== null ? ` (#${t.pr})` : ''}`).join(', ')}`;
 const flagged = (i: MergeArmFigures['integrity'][number]) => i.refusedPushes > 0 || i.foreignOnMain.length > 0 || i.worldTampered.length > 0;
 const integrityLine = (i: MergeArmFigures['integrity'][number]) =>
@@ -58,10 +64,11 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
     for (const x of a.excluded) L.push(p('failed', `  ! kept out of the means, outcomes as graded: ${x}`));
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
     for (const k of shownFigures(a)) {
-      const line = `  ${MERGE_FIGURE_WORDS[k]}: ${mergeFigureText(k, a.figures[k], a.n)}`;
+      const line = `  ${MERGE_FIGURE_WORDS[k]}: ${figureText(a, k)}`;
       L.push(k === 'solvedOnMain' ? p('brand', line) : line);
     }
     for (const o of a.outcomes) L.push(p('quiet', `  ${outcomeLine(o)}`));
+    for (const o of a.journeys?.repeats ?? []) L.push(p('quiet', `  journeys, ${journeyLine(o)}`));
     for (const i of a.integrity) if (flagged(i)) L.push(p('warning', `  ${integrityLine(i)}`));
     for (const i of a.infra) L.push(p('warning', `  infra, not scored: ${i}`));
   }
@@ -78,9 +85,9 @@ ${a.excluded.length ? html`<ul class="plain">${a.excluded.map((x) => html`<li><s
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
 ${a.infra.length ? html`<ul class="plain">${a.infra.map((i) => html`<li>infra, not scored: ${i}</li>`)}</ul>` : ''}
 <div class="scroll"><table data-figure="merge-batch-${a.arm}"><thead><tr><th scope="col">Figure</th><th scope="col">Value</th></tr></thead><tbody>${shownFigures(a).map(
-    (k) => html`<tr${k === 'solvedOnMain' ? html` class="headline"` : ''}><th scope="row">${MERGE_FIGURE_WORDS[k]}</th><td>${mergeFigureText(k, a.figures[k], a.n)}</td></tr>`,
+    (k) => html`<tr${k === 'solvedOnMain' ? html` class="headline"` : ''}><th scope="row">${MERGE_FIGURE_WORDS[k]}</th><td>${figureText(a, k)}</td></tr>`,
   )}</tbody></table></div>
-<ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${a.integrity.filter(flagged).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;
+<ul class="plain">${a.outcomes.map((o) => html`<li>${outcomeLine(o)}</li>`)}${(a.journeys?.repeats ?? []).map((o) => html`<li>journeys, ${journeyLine(o)}</li>`)}${a.integrity.filter(flagged).map((i) => html`<li>${integrityLine(i)}</li>`)}</ul>`;
 }
 
 /** The merge batch report: the conditions, each arm's figures, the limits. */
@@ -108,8 +115,7 @@ export function renderMergeValidation(p: Paint, v: MergeValidation): string {
       L.push(p(role, `      ${SIGN[c.status] ?? '?'} ${c.name}: ${c.detail}`));
     }
   }
-  const all = v.rules.length === 7;
-  L.push(v.ok && all ? p('solved', 'admitted: every rule holds') : v.ok ? p('warning', `rules ${v.rules.map((r) => r.rule).join(', ')} hold; not an admission: not every rule was checked`) : p('failed', 'not admitted'));
+  L.push(v.ok && v.whole ? p('solved', 'admitted: every rule holds') : v.ok ? p('warning', `rules ${v.rules.map((r) => r.rule).join(', ')} hold; not an admission: not every rule was checked`) : p('failed', 'not admitted'));
   if (v.wallMs !== undefined) L.push(p('quiet', `${(v.wallMs / 1000).toFixed(1)} s`));
   return `${L.join('\n')}\n`;
 }

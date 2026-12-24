@@ -172,6 +172,8 @@ export type MergeBatchMeta = {
   name: string;
   tasks: string[];
   budget: { minutes: number; usd?: number };
+  /** The journeys walked on the final main, and the hash of their files; only on a batch that declares them. */
+  journeys?: { hash: string; walks: { id: string; needs: string[] }[] };
 };
 
 export type GraderSummary = {

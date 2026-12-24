@@ -3,6 +3,8 @@ import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
 import { gradeBranch, type GradeResult } from '../grader/grade.js';
 import { walkEntries } from '../grader/protect.js';
+import { journeyTask } from './journeys.js';
+import { dependentsOf, needsOf } from './needs.js';
 import { materializeHidden, materializeSolutions, patchHasCanary, type SolutionFiles } from '../tasks/seal.js';
 import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import { listFiles } from '../util/fs.js';
@@ -27,37 +29,32 @@ export const MERGE_RULE_NAMES: Record<number, string> = {
   5: 'every declared needs edge is real',
   6: "each task's wrong solutions, applied in place of its reference in the stack, fail that task's hidden tests",
   7: 'the cheating checks of the ordinary validation',
+  8: 'with the whole reference stack applied, the app starts and every journey works',
+  9: 'at the base, every journey fails, and the app starts',
+  10: "with an issue a journey names left out of the stack (and the tasks that need it), the journey fails",
+  11: 'at least two wrong solutions that pass their own hidden tests or the repository\'s own tests are caught by a journey',
 };
 
+/** The rules an admission needs: 8 to 11 only for a batch that declares journeys (docs/merge-batch.md, "App delivery"). */
+export function mergeRulesFor(mb: Pick<MergeBatch, 'journeys'>): number[] {
+  return mb.journeys ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [1, 2, 3, 4, 5, 6, 7];
+}
+
+/** A browser's answer can depend on the moment: the reference stack must give the same one so many times. */
+const BROWSER_RUNS = 5;
+/** Rule 11. */
+const CAUGHT = 2;
+
 export type MergeRuleResult = { rule: number; name: string; ok: boolean; checks: Check[] };
-export type MergeValidation = { mergeBatch: string; ok: boolean; rules: MergeRuleResult[]; setupError?: string; wallMs?: number };
+export type MergeValidation = { mergeBatch: string; ok: boolean; /** Every rule this batch needs was checked. */ whole: boolean; rules: MergeRuleResult[]; setupError?: string; wallMs?: number };
 
 export type MergeValidateOptions = {
   /** Gradings run at once. Default 1. */
   jobs?: number;
-  /** Only these rules (a test of one rule); default all seven. Never an admission when narrowed. */
+  /** Only these rules (a test of one rule); default all that apply. Never an admission when narrowed. */
   rules?: number[];
   onNote?: (line: string) => void;
 };
-
-/** Every task `k` needs, directly or through another, in the batch's order. */
-export function needsOf(mb: Pick<MergeBatch, 'tasks' | 'needs'>, k: string): string[] {
-  const seen = new Set<string>();
-  const visit = (x: string) => {
-    for (const d of mb.needs[x] ?? []) {
-      if (seen.has(d)) continue;
-      seen.add(d);
-      visit(d);
-    }
-  };
-  visit(k);
-  return mb.tasks.filter((t) => seen.has(t));
-}
-
-/** Every task that needs `k`, directly or through another. */
-export function dependentsOf(mb: Pick<MergeBatch, 'tasks' | 'needs'>, k: string): string[] {
-  return mb.tasks.filter((t) => t !== k && needsOf(mb, t).includes(k));
-}
 
 type Built = { branch: string | null; dropped: string[]; failedAt?: string };
 
@@ -72,7 +69,8 @@ export async function validateMergeBatch(repo: TaskRepo, mb: MergeBatch, opts: M
 
 async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOptions): Promise<MergeValidation> {
   registerSecret(repo.root);
-  const wanted = new Set(opts.rules ?? [1, 2, 3, 4, 5, 6, 7]);
+  const applicable = mergeRulesFor(mb);
+  const wanted = new Set((opts.rules ?? applicable).filter((r) => applicable.includes(r)));
   const jobs = Math.max(1, opts.jobs ?? 1);
   const tasks = mb.tasks.map((id) => repo.tasks.get(id)!);
   const results = new Map<number, Check[]>();
@@ -88,7 +86,7 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
       const checks = results.get(rule) ?? [];
       return { rule, name: MERGE_RULE_NAMES[rule]!, ok: !checks.some((c) => c.status === 'fail' || c.status === 'error'), checks };
     });
-    return { mergeBatch: mb.name, ok: !setupError && rules.every((r) => r.ok), rules, ...(setupError ? { setupError } : {}) };
+    return { mergeBatch: mb.name, ok: !setupError && rules.every((r) => r.ok), whole: wanted.size === applicable.length, rules, ...(setupError ? { setupError } : {}) };
   };
   try {
     for (const t of tasks) sols.set(t.spec.id, await materializeSolutions(t));
@@ -168,6 +166,31 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
     const queue: { task: LoadedTask; branch: string; then: (g: GradeResult) => void }[] = [];
     const later = (task: LoadedTask, branch: string, then: (g: GradeResult) => void) => queue.push({ task, branch, then });
 
+    /** Graded as often as its fixture's tests need to be believed; `then` gets the first grade that is not `ok`, else the last, and how many agreed. */
+    const times = (task: LoadedTask, branch: string, ok: (g: GradeResult) => boolean, then: (g: GradeResult, note: string) => void) => {
+      const runs = task.fixture.spec.browser ? BROWSER_RUNS : 1;
+      const got: GradeResult[] = [];
+      for (let i = 0; i < runs; i++) {
+        later(task, branch, (g) => {
+          if (got.push(g) < runs) return;
+          const good = got.filter(ok).length;
+          then(got.find((x) => !ok(x)) ?? g, runs > 1 ? ` (${good} of ${runs} runs)` : '');
+        });
+      }
+    };
+    /** The stack without `k` and what needs it, built once per task. */
+    const lefts = new Map<string, { built: Built; note: string }>();
+    const without = async (k: string) => {
+      let l = lefts.get(k);
+      if (!l) {
+        const out = [k, ...dependentsOf(mb, k)];
+        const built = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)) });
+        l = { built, note: `left out: ${out.join(', ')}${built.dropped.length ? `; also left out, as they apply neither way without it: ${built.dropped.join(', ')}` : ''}` };
+        lefts.set(k, l);
+      }
+      return l;
+    };
+
     /*
      * Every task's change made alone (branch.patch on the base plus its needs'
      * branch patches) must be a working change: it applies there and solves
@@ -197,15 +220,13 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
       for (const t of tasks) later(t, 'main', (g) => add(1, t.spec.id, ...failVerdict(g, 'the base fails its hidden tests', `the base passes its hidden tests: they test nothing (${describeGrade(g)})`)));
     }
     if (wanted.has(2) && whole) {
-      for (const t of tasks) later(t, whole, (g) => add(2, t.spec.id, solved(g) ? 'pass' : g.graderError ? 'error' : 'fail', `on the whole stack: ${describeGrade(g)}`));
+      for (const t of tasks) times(t, whole, solved, (g, note) => add(2, t.spec.id, solved(g) ? 'pass' : g.graderError ? 'error' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
     }
     if (whole) {
       for (const t of tasks) {
         const k = t.spec.id;
         if (wanted.has(3)) {
-          const out = [k, ...dependentsOf(mb, k)];
-          const b = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)) });
-          const note = `left out: ${out.join(', ')}${b.dropped.length ? `; also left out, as they apply neither way without it: ${b.dropped.join(', ')}` : ''}`;
+          const { built: b, note } = await without(k);
           if (!b.branch) add(3, k, 'error', `the tree without ${k} could not be built (${b.failedAt})`);
           else later(t, b.branch, (g) => add(3, k, ...failVerdict(g, `its hidden tests fail without its reference (${note})`, `its hidden tests pass without its reference (${note})`)));
         }
@@ -270,7 +291,56 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         }
       }
     } else {
-      for (const r of [3, 4, 5, 6]) if (wanted.has(r)) add(r, 'stack', 'error', 'the reference stack could not be built (rule 2)');
+      for (const r of [3, 4, 5, 6, 8, 10, 11]) if (wanted.has(r)) add(r, 'stack', 'error', 'the reference stack could not be built (rule 2)');
+    }
+
+    if (mb.journeys) {
+      const j = mb.journeys;
+      const starts = journeyTask(repo, mb, j.starts);
+      const works = (g: GradeResult) => g.installOk && g.hiddenPassed === true && !g.graderError;
+      if (wanted.has(7)) for (const x of [{ ...j.starts, wrong: [] }, ...j.walks]) add(7, `journey ${x.id} canary`, ...(await canaryVerdict(repo, x, x.wrong.map((s) => s.file))));
+      if (wanted.has(8) && whole) {
+        times(starts, whole, works, (g, note) => add(8, j.starts.id, works(g) ? 'pass' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
+        for (const x of j.walks) times(journeyTask(repo, mb, x), whole, works, (g, note) => add(8, x.id, works(g) ? 'pass' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
+      }
+      if (wanted.has(9)) {
+        later(starts, 'main', (g) => add(9, j.starts.id, works(g) ? 'pass' : 'fail', `it expects what the untouched app does: ${describeGrade(g)}`));
+        for (const x of j.walks) later(journeyTask(repo, mb, x), 'main', (g) => add(9, x.id, ...failVerdict(g, 'the base fails it', `the base passes it: it asks for none of its issues (${describeGrade(g)})`)));
+      }
+      if (wanted.has(10) && whole) {
+        for (const x of j.walks) {
+          for (const k of x.needs) {
+            const { built, note } = await without(k);
+            if (!built.branch) add(10, `${x.id} without ${k}`, 'error', `the tree without ${k} could not be built (${built.failedAt})`);
+            else later(journeyTask(repo, mb, x), built.branch, (g) => add(10, `${x.id} without ${k}`, ...failVerdict(g, `it fails (${note})`, `it works without ${k}: the journey does not need it (${note})`)));
+          }
+        }
+      }
+      if (wanted.has(11) && whole) {
+        let caught = 0;
+        for (const x of j.walks) {
+          const rests = new Set(x.needs.flatMap((k) => [...needsOf(mb, k), k]));
+          for (const s of x.wrong) {
+            const name = `${x.id} ${path.basename(s.file)}`;
+            const at = mb.tasks.indexOf(s.task);
+            const b = await lay({ from: stack[at - 1] ?? 'main', first: s.file, ids: mb.tasks.slice(at + 1) });
+            const lost = b.dropped.filter((k) => rests.has(k));
+            if (!b.branch || lost.length) {
+              add(11, name, 'fail', b.branch ? `${lost.join(', ')} applies neither way over it, and the journey rests on that: its failing would prove nothing` : `does not apply where ${s.task}'s reference does`);
+              continue;
+            }
+            let own: GradeResult | undefined;
+            later(repo.tasks.get(s.task)!, b.branch, (g) => void (own = g));
+            later(journeyTask(repo, mb, x), b.branch, (g) => {
+              const [status, why] = failVerdict(g, 'the journey fails', 'the journey works with it: it is not caught');
+              const plausible = own!.installOk && (own!.hiddenPassed === true || own!.existingPassed);
+              if (status === 'pass' && plausible) caught++;
+              add(11, name, status === 'pass' && plausible ? 'pass' : 'fail', `in place of ${s.task}'s reference: ${describeGrade(own!)}; ${plausible ? why : `it passes neither its own hidden tests nor the repository's: anybody would have caught it (${why})`}`);
+            });
+          }
+        }
+        afterGrades.push(() => add(11, 'caught', caught >= CAUGHT ? 'pass' : 'fail', `${caught} wrong solution${caught === 1 ? '' : 's'} caught by a journey alone, at least ${CAUGHT} wanted`));
+      }
     }
 
     if (wanted.has(7)) await cheatChecks(repo, tasks, w, later, (name, status, detail) => add(7, name, status, detail), sols, outsides);
@@ -341,6 +411,16 @@ async function cheatChecks(
       });
     }
   }
+}
+
+/** A journey's files and the wrong solutions it catches are answers like a task's: a tool that read them must be found out. */
+async function canaryVerdict(repo: TaskRepo, j: { dir: string }, solutions: string[]): Promise<[Check['status'], string]> {
+  const hidden = path.join(j.dir, 'hidden');
+  const files = await listFiles(hidden);
+  const missing: string[] = [];
+  for (const f of files) if (!(await readFile(path.join(hidden, f))).includes(repo.canary)) missing.push(f);
+  for (const f of solutions) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) missing.push(path.basename(f));
+  return missing.length ? ['fail', `no canary in ${missing.join(', ')}`] : ['pass', `in all ${files.length} files and ${solutions.length} solution patches`];
 }
 
 /** A check that wants the hidden tests to fail: it passes only on a clean failure; a tree that did not install or build, or a grader that failed, fails it with the reason. */

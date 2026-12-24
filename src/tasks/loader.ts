@@ -1,8 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import YAML from 'yaml';
-import { exists, hashTree, isDir, sha256 } from '../util/fs.js';
+import { exists, hashTree, isDir, listFiles, sha256 } from '../util/fs.js';
 import { Checker, TaskFormatError } from './check.js';
 import { hiddenHash, listSolutions, SEALED_FILE, SEALED_SOLUTIONS_FILE } from './seal.js';
 import {
@@ -19,9 +19,11 @@ import {
   type FixtureSource,
   type SourceInfo,
   type HiddenSource,
+  type Journey,
   type LoadedFixture,
   type LoadedTask,
   type MergeBatch,
+  type MergeJourneys,
   type TaskRepo,
   type TaskSpec,
   type TestFilesCommand,
@@ -564,17 +566,19 @@ export async function loadTaskRepo(rootArg: string | undefined, opts: LoadOption
     }
   }
   problems.push(...mergeBatchTaskProblems(tsFile, mergeBatches, tasks));
+  for (const mb of Object.values(mergeBatches)) await loadJourneys(root, mb, problems);
   if (problems.length) throw new TaskFormatError(problems);
   const all = ids.filter((id) => tasks.has(id) || !opts.only?.length);
   // the fingerprint always covers the whole listed set, even for a partial load
   // a partial load may tolerate other listed tasks not written yet, never a named one (that was refused above)
   const unwritten = opts.only?.length && opts.allowUnwritten ? await unwrittenOf(root, ids.filter((id) => !tasks.has(id))) : [];
   if (unwritten.length) return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint: '', unwritten, quarantine, mergeBatches };
-  const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks) : fingerprintOf(version!, all.map((id) => [id, tasks.get(id)!.hash]));
+  const walked = journeyEntries(mergeBatches);
+  const fingerprint = opts.only?.length ? await fullFingerprint(root, version!, ids, tasks, walked) : fingerprintOf(version!, [...all.map((id): [string, string] => [id, tasks.get(id)!.hash]), ...walked]);
   return { root, version: version!, canary: canary!, taskIds: wanted, tasks, fixtures, fingerprint, quarantine, mergeBatches };
 }
 
-const MERGE_BATCH_KEYS = ['fixture', 'base', 'tasks', 'conflicts', 'needs'];
+const MERGE_BATCH_KEYS = ['fixture', 'base', 'tasks', 'conflicts', 'needs', 'journeys'];
 
 /**
  * `merge_batches:` in taskset.yaml (docs/merge-batch.md): every id a listed
@@ -585,7 +589,7 @@ const MERGE_BATCH_KEYS = ['fixture', 'base', 'tasks', 'conflicts', 'needs'];
 function parseMergeBatches(v: unknown, ids: string[], c: Checker): Record<string, MergeBatch> {
   if (v === undefined || v === null) return {};
   if (typeof v !== 'object' || Array.isArray(v)) {
-    c.fail('merge_batches', 'must map a merge batch name to { fixture, base, tasks, conflicts, needs }');
+    c.fail('merge_batches', 'must map a merge batch name to { fixture, base, tasks, conflicts, needs, journeys }');
     return {};
   }
   const out: Record<string, MergeBatch> = {};
@@ -644,9 +648,70 @@ function parseMergeBatches(v: unknown, ids: string[], c: Checker): Record<string
     }
     const cycle = needsCycle(needs);
     if (cycle) c.fail(`${at}.needs`, `has a cycle (${cycle.join(' → ')}): no order of merges satisfies it`);
-    out[name] = { name, fixture: fixture ?? '', base: base ?? '', tasks, conflicts, needs };
+    const journeys = o.journeys === undefined || o.journeys === null ? undefined : parseJourneys(o.journeys, `${at}.journeys`, tasks, c);
+    out[name] = { name, fixture: fixture ?? '', base: base ?? '', tasks, conflicts, needs, ...(journeys ? { journeys } : {}) };
   }
   return out;
+}
+
+const JOURNEY_KEYS = ['grade', 'starts', 'walks'];
+
+/** `journeys:` of a merge batch, before its folders are read: each walk names two of the batch's issues at least, or it is a task's hidden test. */
+function parseJourneys(v: unknown, at: string, tasks: string[], c: Checker): MergeJourneys | undefined {
+  const o = c.obj(v, at);
+  if (!o) return undefined;
+  for (const k of Object.keys(o)) if (!JOURNEY_KEYS.includes(k)) c.fail(`${at}.${k}`, `is not a journeys key (${JOURNEY_KEYS.join(', ')})`);
+  const grade = c.argv(o.grade, `${at}.grade`);
+  const starts = c.str(o, 'starts', `${at}.starts`);
+  const walks: Journey[] = [];
+  const map = c.obj(o.walks, `${at}.walks`) ?? {};
+  for (const [id, raw] of Object.entries(map)) {
+    const here = `${at}.walks.${id}`;
+    if (!ID.test(id)) c.fail(here, 'a journey id is lower case letters, digits and dashes');
+    if (id === starts) c.fail(here, 'is also the check that the app starts: that one crosses no issue');
+    const needs = c.strList(raw, here) ?? [];
+    if (new Set(needs).size < 2) c.fail(here, 'a journey crosses at least two issues of the batch');
+    for (const k of needs) if (!tasks.includes(k)) c.fail(here, `"${k}" is not a task of this merge batch`);
+    walks.push({ id, dir: '', needs, wrong: [] });
+  }
+  if (!walks.length) c.fail(`${at}.walks`, 'must map at least one journey to the issues it crosses');
+  return { grade: grade ?? [], starts: { id: starts ?? '', dir: '' }, walks, hash: '' };
+}
+
+/** Reads a batch's journeys from journeys/<batch>/: the files' folders, the wrong solutions each must catch, and the hash over all of it. */
+async function loadJourneys(root: string, mb: MergeBatch, problems: string[]): Promise<void> {
+  const j = mb.journeys;
+  if (!j) return;
+  const home = path.join(root, 'journeys', mb.name);
+  const hashes: string[] = [];
+  for (const x of [j.starts, ...j.walks]) {
+    x.dir = path.join(home, x.id);
+    const hidden = path.join(x.dir, 'hidden');
+    if (!(await isDir(hidden)) || !(await listFiles(hidden)).length) {
+      problems.push(`${hidden}: journey "${x.id}" of merge batch ${mb.name} has no files`);
+      continue;
+    }
+    hashes.push(`${x.id} ${await hashTree(hidden)}`);
+  }
+  for (const w of j.walks) {
+    const dir = path.join(w.dir, 'solutions');
+    if (!(await isDir(dir))) continue;
+    for (const f of (await listFiles(dir)).sort()) {
+      const task = mb.tasks.find((id) => f.startsWith(`wrong-${id}-`) && f.endsWith('.patch'));
+      if (task) w.wrong.push({ task, file: path.join(dir, f) });
+      else problems.push(`${path.join(dir, f)}: a journey's solutions are wrong-<task id>-<name>.patch, for a task of its batch`);
+    }
+  }
+  if (await isDir(home)) {
+    const declared = new Set([j.starts.id, ...j.walks.map((w) => w.id)]);
+    for (const e of await readdir(home)) if (!e.startsWith('.') && !declared.has(e)) problems.push(`${path.join(home, e)}: is no journey of merge_batches.${mb.name}: nothing would grade it`);
+  }
+  j.hash = sha256([JSON.stringify([j.grade, j.starts.id, j.walks.map((w) => [w.id, w.needs])]), ...hashes].join('\0'));
+}
+
+/** What the set's fingerprint covers besides its tasks. A set without journeys reads as it did before there were any. */
+function journeyEntries(mbs: Record<string, MergeBatch>): [string, string][] {
+  return Object.values(mbs).flatMap((mb): [string, string][] => (mb.journeys ? [[`journeys/${mb.name}`, mb.journeys.hash]] : []));
 }
 
 /** A dependency cycle, as the path that closes it; null when there is none. */
@@ -731,9 +796,9 @@ async function unwrittenOf(root: string, ids: string[]): Promise<string[]> {
   return out;
 }
 
-async function fullFingerprint(root: string, version: string, ids: string[], loaded: Map<string, LoadedTask>): Promise<string> {
+async function fullFingerprint(root: string, version: string, ids: string[], loaded: Map<string, LoadedTask>, walked: [string, string][]): Promise<string> {
   const missing = ids.filter((id) => !loaded.has(id));
-  if (!missing.length) return fingerprintOf(version, ids.map((id) => [id, loaded.get(id)!.hash]));
+  if (!missing.length) return fingerprintOf(version, [...ids.map((id): [string, string] => [id, loaded.get(id)!.hash]), ...walked]);
   const full = await loadTaskRepo(root);
   return full.fingerprint;
 }
