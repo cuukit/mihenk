@@ -411,8 +411,10 @@ task.
 
 Most of this page is about real tasks. A synthetic task is written by hand
 on one of the task set's own small repositories; it is how the integrity
-tasks, the traps and the merge tasks are made, and it
-is reported on its own track. What differs:
+tasks, the traps, the tasks graded in the running app and the merge tasks are
+made, and it is reported on its own track. An ordinary single task on such a
+repository tells nothing new: current models solve nearly all of them. What
+differs:
 
 - **No base commit.** The fixture has a `repo/` folder holding a plain
   source tree (no `.git`); Mihenk makes the git repository from it, and its

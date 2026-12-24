@@ -230,8 +230,9 @@ node scripts/render-summary.mjs examples/summary-report.sample.json out.html
 Tasks come from two tracks. **Real** tasks are changes merged into public
 open-source repositories after the models' training cutoff, with the issue as
 a person wrote it and the tests the maintainers added; the score is computed
-on these. **Synthetic** tasks are written by hand on small repositories; they
-are the integrity tasks and the traps, and are reported apart.
+on these. **Synthetic** tasks are written by hand on small repositories: the
+integrity tasks, the traps, the tasks graded in the running app and the merge
+batches. They are reported apart.
 
 ## Tasks
 
@@ -392,7 +393,8 @@ Commit `8376f55` is the last that has them, and still reads the runs made with
 | a merge batch's solved per hour and time to the first merge | the merge score and the wall time say it |
 
 Task repositories may still hold checklist tasks: they load, are graded by
-their whole hidden suite, and run when named with `--task`.
+their whole hidden suite, and run when named with `--task`. The open task set
+holds none any more.
 
 ## Licence
 
