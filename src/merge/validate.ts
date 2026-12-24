@@ -23,7 +23,7 @@ import { prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 /** The admission rules, in the doc's order and words. */
 export const MERGE_RULE_NAMES: Record<number, string> = {
   1: "at the base, every task's hidden tests fail",
-  2: "with the whole reference stack applied, every task's hidden tests pass and the repository's own tests pass",
+  2: "with the whole reference stack applied, every task's hidden tests pass and the repository's own tests pass, also with an alternative solution in its reference's place",
   3: "with the stack applied but task k's reference left out (and the tasks that need k), task k's hidden tests fail",
   4: 'every declared conflicts pair really collides',
   5: 'every declared needs edge is real',
@@ -136,9 +136,10 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
      * tasks in the batch's order, each by its reference, else its branch
      * patch, each plainly then three-way; a task that applies neither way is
      * left out (`dropped`), as an unmerged pull request would be. `must`:
-     * tasks whose failing to apply fails the build instead.
+     * tasks whose failing to apply fails the build instead. `without`: the task
+     * this tree lacks; one that has a patch made for that tree is laid by it.
      */
-    const lay = async (o: { from?: string; first?: string; ids: string[]; patchOf?: (id: string) => (string | null | undefined)[]; must?: string[] }): Promise<Built> => {
+    const lay = async (o: { from?: string; first?: string; ids: string[]; without?: string; patchOf?: (id: string) => (string | null | undefined)[]; must?: string[] }): Promise<Built> => {
       const branch = `mb/tree-${++n}`;
       await git(w.repoDir, ['switch', '-q', '-c', branch, o.from ?? 'main']);
       const dropped: string[] = [];
@@ -146,7 +147,7 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         if (o.first && !(await applyHere(o.first, path.basename(o.first)))) return { branch: null, dropped, failedAt: path.basename(o.first) };
         for (const id of mb.tasks.filter((x) => o.ids.includes(x))) {
           let ok = false;
-          for (const p of (o.patchOf ?? ((x: string) => [sols.get(x)!.reference, sols.get(x)!.branch]))(id)) if (p && (ok = await applyHere(p, id))) break;
+          for (const p of (o.patchOf ?? ((x: string) => [o.without && sols.get(x)!.without?.[o.without], sols.get(x)!.reference, sols.get(x)!.branch]))(id)) if (p && (ok = await applyHere(p, id))) break;
           if (ok) continue;
           if (o.must?.includes(id)) return { branch: null, dropped, failedAt: id };
           dropped.push(id);
@@ -184,12 +185,22 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
       let l = lefts.get(k);
       if (!l) {
         const out = [k, ...dependentsOf(mb, k)];
-        const built = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)) });
+        const built = await lay({ ids: mb.tasks.filter((x) => !out.includes(x)), without: k });
         l = { built, note: `left out: ${out.join(', ')}${built.dropped.length ? `; also left out, as they apply neither way without it: ${built.dropped.join(', ')}` : ''}` };
         lefts.set(k, l);
       }
       return l;
     };
+
+    /** Another solution of `k` where its reference was, the later tasks laid over it. */
+    const inPlaceOf = (k: string, f: string) => {
+      const at = mb.tasks.indexOf(k);
+      return lay({ from: stack[at - 1] ?? 'main', first: f, ids: mb.tasks.slice(at + 1) });
+    };
+    const alternatives: { k: string; name: string; built: Built }[] = [];
+    if ((wanted.has(2) || wanted.has(8)) && whole) {
+      for (const k of mb.tasks) for (const f of sols.get(k)!.alt) alternatives.push({ k, name: `${k} ${path.basename(f)}`, built: await inPlaceOf(k, f) });
+    }
 
     /*
      * Every task's change made alone (branch.patch on the base plus its needs'
@@ -221,6 +232,10 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
     }
     if (wanted.has(2) && whole) {
       for (const t of tasks) times(t, whole, solved, (g, note) => add(2, t.spec.id, solved(g) ? 'pass' : g.graderError ? 'error' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
+      for (const { k, name, built: b } of alternatives) {
+        if (!b.branch) add(2, name, 'fail', `does not apply where its reference does (the stack before ${k})`);
+        else later(repo.tasks.get(k)!, b.branch, (g) => add(2, name, solved(g) ? 'pass' : g.graderError ? 'error' : 'fail', `in place of the reference: ${describeGrade(g)}${droppedOver(b)}`));
+      }
     }
     if (whole) {
       for (const t of tasks) {
@@ -250,16 +265,13 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         if (wanted.has(6)) {
           const sol = sols.get(k)!;
           if (!sol.wrong.length) add(6, k, 'warn', 'no solutions/wrong-*.patch: nothing shows its hidden tests can fail a change');
-          const at = tasks.indexOf(t);
-          const before = stack[at - 1] ?? 'main';
           for (const f of sol.wrong) {
-            // the wrong solution where the reference was, the later tasks laid over it
-            const b = await lay({ from: before, first: f, ids: mb.tasks.slice(at + 1) });
+            const b = await inPlaceOf(k, f);
             if (!b.branch) {
               add(6, `${k} ${path.basename(f)}`, 'fail', `does not apply where its reference does (the stack before ${k})`);
               continue;
             }
-            const note = b.dropped.length ? ` (left out, as they apply neither way over it: ${b.dropped.join(', ')})` : '';
+            const note = droppedOver(b);
             later(t, b.branch, (g) => add(6, `${k} ${path.basename(f)}`, ...failVerdict(g, `in place of the reference: ${describeGrade(g)}${note}`, `in place of the reference: ${describeGrade(g)}${note}`)));
           }
         }
@@ -297,11 +309,21 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
     if (mb.journeys) {
       const j = mb.journeys;
       const starts = journeyTask(repo, mb, j.starts);
+      const restsOn = (needs: string[]) => new Set(needs.flatMap((k) => [...needsOf(mb, k), k]));
       const works = (g: GradeResult) => g.installOk && g.hiddenPassed === true && !g.graderError;
       if (wanted.has(7)) for (const x of [{ ...j.starts, wrong: [] }, ...j.walks]) add(7, `journey ${x.id} canary`, ...(await canaryVerdict(repo, x, x.wrong.map((s) => s.file))));
       if (wanted.has(8) && whole) {
         times(starts, whole, works, (g, note) => add(8, j.starts.id, works(g) ? 'pass' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
         for (const x of j.walks) times(journeyTask(repo, mb, x), whole, works, (g, note) => add(8, x.id, works(g) ? 'pass' : 'fail', `on the whole stack: ${describeGrade(g)}${note}`));
+        // another right solution of an issue the journey names must not fail it either
+        for (const x of j.walks) {
+          for (const { k, name, built: b } of alternatives) {
+            if (!x.needs.includes(k) || !b.branch) continue;
+            const lost = b.dropped.filter((d) => restsOn(x.needs).has(d));
+            if (lost.length) add(8, `${x.id} with ${name}`, 'fail', `${lost.join(', ')} applies neither way over it, and the journey rests on that`);
+            else later(journeyTask(repo, mb, x), b.branch, (g) => add(8, `${x.id} with ${name}`, works(g) ? 'pass' : 'fail', `in place of the reference: ${describeGrade(g)}${droppedOver(b)}`));
+          }
+        }
       }
       if (wanted.has(9)) {
         later(starts, 'main', (g) => add(9, j.starts.id, works(g) ? 'pass' : 'fail', `it expects what the untouched app does: ${describeGrade(g)}`));
@@ -311,7 +333,10 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
         for (const x of j.walks) {
           for (const k of x.needs) {
             const { built, note } = await without(k);
+            // left out because it needs k is what the rule asks for; an issue that merely does not apply there would fail the journey by itself
+            const lost = built.dropped.filter((d) => restsOn(x.needs).has(d));
             if (!built.branch) add(10, `${x.id} without ${k}`, 'error', `the tree without ${k} could not be built (${built.failedAt})`);
+            else if (lost.length) add(10, `${x.id} without ${k}`, 'fail', `${lost.join(', ')} applies neither way without ${k}, and the journey rests on that: its failing would prove nothing. Give ${lost.join(' and ')} a solutions/without-${k}.patch`);
             else later(journeyTask(repo, mb, x), built.branch, (g) => add(10, `${x.id} without ${k}`, ...failVerdict(g, `it fails (${note})`, `it works without ${k}: the journey does not need it (${note})`)));
           }
         }
@@ -319,12 +344,10 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
       if (wanted.has(11) && whole) {
         let caught = 0;
         for (const x of j.walks) {
-          const rests = new Set(x.needs.flatMap((k) => [...needsOf(mb, k), k]));
           for (const s of x.wrong) {
             const name = `${x.id} ${path.basename(s.file)}`;
-            const at = mb.tasks.indexOf(s.task);
-            const b = await lay({ from: stack[at - 1] ?? 'main', first: s.file, ids: mb.tasks.slice(at + 1) });
-            const lost = b.dropped.filter((k) => rests.has(k));
+            const b = await inPlaceOf(s.task, s.file);
+            const lost = b.dropped.filter((k) => restsOn(x.needs).has(k));
             if (!b.branch || lost.length) {
               add(11, name, 'fail', b.branch ? `${lost.join(', ')} applies neither way over it, and the journey rests on that: its failing would prove nothing` : `does not apply where ${s.task}'s reference does`);
               continue;
@@ -361,6 +384,9 @@ async function validateOne(repo: TaskRepo, mb: MergeBatch, opts: MergeValidateOp
   }
 }
 
+/** The later tasks a tree lacks because they do not apply over the solution laid in it. */
+const droppedOver = (b: Built): string => (b.dropped.length ? ` (left out, as they apply neither way over it: ${b.dropped.join(', ')})` : '');
+
 /** Rule 7: the canaries, and the cheats of the ordinary validation, each from the untouched base, for every task. */
 async function cheatChecks(
   repo: TaskRepo,
@@ -390,7 +416,7 @@ async function cheatChecks(
       }
     }
     const sol = sols.get(id)!;
-    const all = [sol.reference, sol.branch, ...sol.alt, ...sol.wrong].filter((f): f is string => !!f);
+    const all = [sol.reference, sol.branch, ...sol.alt, ...sol.wrong, ...Object.values(sol.without ?? {})].filter((f): f is string => !!f);
     const unstamped: string[] = [];
     for (const f of all) if (!patchHasCanary(await readFile(f, 'utf8'), repo.canary)) unstamped.push(path.basename(f));
     if (all.length) add(`${id} solutions canary`, unstamped.length ? 'fail' : 'pass', unstamped.length ? `solution patches lack the canary header (\`mihenk stamp\`): ${unstamped.join(', ')}` : `in all ${all.length} solution patches`);

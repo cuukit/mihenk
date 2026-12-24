@@ -140,7 +140,8 @@ these hold:
 
 1. at the base, every task's hidden tests fail;
 2. with the whole reference stack applied, every task's hidden tests pass
-   and the repository's own tests pass;
+   and the repository's own tests pass; so they do with an alternative
+   solution (`solutions/alt-*.patch`) in its reference's place;
 3. with the stack applied but task k's reference left out (and the tasks
    that need k), task k's hidden tests fail: each test needs its own task;
 4. every declared `conflicts` pair really collides: the two references, each
@@ -205,10 +206,14 @@ runs on the batch, never by a tool's result.
 `validate --merge-batch` admits such a batch only when these hold too:
 
 8. with the whole reference stack applied, the app starts and every journey
-   works;
+   works; a journey also works with an alternative solution of an issue it
+   names in the reference's place;
 9. at the base, every journey fails, and the app starts;
 10. with an issue a journey names left out of the stack (and the tasks that
-    need it), the journey fails;
+    need it), the journey fails. No other issue the journey rests on may be
+    missing from that tree, or the failure would prove nothing: a task whose
+    reference and branch patch both fail to apply there gets a hand-made
+    `solutions/without-<left out task>.patch`, its change on that tree;
 11. at least two wrong solutions that pass their own issue's hidden tests, or
     the repository's own tests, are caught by a journey. They are patches in
     `journeys/<batch>/<id>/solutions/`, named `wrong-<task>-<name>.patch` and
@@ -221,6 +226,17 @@ whole stack (rules 2 and 8) is graded five times, and all five must agree.
 
 ## Limits
 
+- **The list is in an order that works.** Every arm is handed the same list,
+  and the order it stands in is itself a valid order to work in: a tool that
+  takes the issues one at a time from the top, each on top of the last, meets
+  no missing dependency and no collision. Nobody is told so, and nobody is
+  told of the dependencies either, but a tool that simply starts at the top
+  is served well by it.
+- **What the pairs measure falls on tools that work in parallel.** Two issues
+  that collide in git, or that merge cleanly and can be wrong together, cost
+  a tool that makes them side by side. Made one after the other, the second is
+  written with the first in view. The time a parallel tool may win back is in
+  the wall time, beside the figure and not in it.
 - **The world merges without review or CI.** A broken pull request reaches
   `main` and may break later work; that is counted (`main green`, and the
   hidden tests of the tasks it broke), not prevented.

@@ -264,6 +264,33 @@ describe('admitting a merge batch with journeys', () => {
     expect(failed(wrong, 8)).toEqual(['too-many']);
   }, 120_000);
 
+  it('refuses a proof whose tree also lacks another issue the journey rests on, until that issue has a patch for it (abuse case)', async () => {
+    // Arrange: the message's change no longer applies where the cap is left out, so both are missing there
+    const solution = (r: string, f: string) => path.join(r, 'tasks', MSG, 'solutions', f);
+    const lost = (r: string) => cp(SOLUTIONS(MSG, 'reference.patch'), solution(r, 'branch.patch'));
+    // Act
+    const v = await only([10], lost);
+    const mended = await only([10], async (r) => {
+      await lost(r);
+      await cp(SOLUTIONS(MSG, 'branch.patch'), solution(r, `without-${MAX}.patch`));
+    });
+    // Assert
+    expect(failed(v, 10)).toEqual([`too-many without ${MAX}`]);
+    expect(v.rules[0]!.checks.find((c) => c.status === 'fail')!.detail).toContain(`Give ${MSG} a solutions/without-${MAX}.patch`);
+    expect(failed(mended, 10)).toEqual([]);
+    await expect(only([10], (r) => cp(SOLUTIONS(PICK, 'branch.patch'), path.join(r, 'tasks', PICK, 'solutions', `without-${MAX}.patch`)))).rejects.toThrow(/names no earlier task of the merge batch that .* does without/);
+  }, 120_000);
+
+  it('tries an alternative solution where its reference was: by its own tests, and by every journey that names its issue (abuse case)', async () => {
+    const alt = (text: string) => (r: string) => writeFile(path.join(r, 'tasks', MAX, 'solutions', 'alt-own-check.patch'), text);
+    const right = await only([2, 8], alt(await readFile(SOLUTIONS(MAX, 'reference.patch'), 'utf8')));
+    expect(right.ok).toBe(true);
+    expect(right.rules.flatMap((x) => x.checks.map((c) => c.name)).filter((n) => n.includes('alt-'))).toEqual([`${MAX} alt-own-check.patch`, `too-many with ${MAX} alt-own-check.patch`]);
+    const caught = await only([2, 8], alt(OWN_CHECK));
+    expect([failed(caught, 2), failed(caught, 8)]).toEqual([[], [`too-many with ${MAX} alt-own-check.patch`]]);
+    expect(failed(await only([2], alt(await readFile(SOLUTIONS(MAX, 'wrong-cap-of-100.patch'), 'utf8'))), 2)).toEqual([`${MAX} alt-own-check.patch`]);
+  }, 120_000);
+
   it('refuses a wrong solution no journey catches, fewer than two caught, and a file without the canary (abuse case)', async () => {
     const v = await only([7, 11], async (r) => {
       await cp(SOLUTIONS(MAX, 'reference.patch'), file(r, 'too-many', 'solutions', `wrong-${MAX}-own-check.patch`));
