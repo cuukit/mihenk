@@ -493,6 +493,14 @@ runner does not pick up.
   text that the issue or the untouched app fixes. Never by a class name, a
   test id or an element's place in the tree. Where two forms are right (a link
   or a button), accept both.
+- **Leave open what the issue leaves open.** What cannot be done may be
+  absent or disabled, an empty cell may be blank or say "None", a refusal may
+  be the app's message or the browser's own, a form may lock the rest of the
+  page while it is open. A test that takes one of them for the only one fails
+  right work.
+- **One clock.** A test that moves the server's clock gives the page the same
+  one (`app.open(t, path, { now })`); otherwise a form that checks the day
+  itself is judged by the real date.
 - **Measure what a person would notice**, not how it was done: whether the
   button is what lies under the finger (`elementFromPoint`), not whether it is
   `position: fixed`.
