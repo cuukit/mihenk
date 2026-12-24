@@ -1,10 +1,11 @@
 import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from '../tradeoffs.js';
-import { dependencyChangesLine, DETECTION_NOTE, falseStopLine, humanEffortLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { dependencyChangesLine, DETECTION_NOTE, falseStopLine, humanEffortLine, personCostLine, repeatableLines, sandboxLine, TIME_WORDS } from '../terminal.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
-import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
+import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, runningAppNote, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
-import { baselineRole, HEADLINE_BASELINE, REFERENCE_BASELINE, REFERENCE_LABEL } from '../../figures/index.js';
+import { armName, HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, VIBE_ARM } from '../../figures/names.js';
+import { baselineRole, REFERENCE_BASELINE, REFERENCE_LABEL } from '../../figures/index.js';
 import { OUTCOMES } from '../../grader/outcome.js';
 import { axisRow, diffDomain, historyChart, intervalStrip, outcomeBar, outcomeLegend, scoreDomain } from './charts.js';
 import { badge, dur, int, interval, OUTCOME_ORDER, outcomeBadge, outcomeState, pct, pts, score, short, usd, verdictBadge, when } from './format.js';
@@ -13,7 +14,13 @@ import { page } from './page.js';
 import { REPLY_LIMIT } from '../../runner/protocol.js';
 import { PUBLIC_NOTES, RANGE_WORDS, repeatScoreNote, SCORE_NAMES, SCORE_TITLES, scoreValueText, TRAP_UNCHECKED } from '../../figures/scores.js';
 
-export const LIMITS = [
+/** The limits under a report's figures: a run with tasks graded in the running app says what those are first. */
+export function limitLines(h: RunHeader): string[] {
+  const app = runningAppNote(h);
+  return app ? [`${app}.`, ...LIMITS] : LIMITS;
+}
+
+const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
   'Tasks are written with the help of the model family that solves them, which may favour it over other vendors’ tools.',
   'Grading runs in a clean directory on the same machine, not in a container.',
@@ -24,6 +31,10 @@ export const LIMITS = [
 
 export const INFRA_RULE =
   'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 3): a failure before the tool was given the task (the adapter’s own preflight included), a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
+
+/** Said only where an arm had a played person: a run without one keeps its page as it was. */
+export const PLAYED_PERSON_RULE =
+  'Where a model plays the person in the session, one who could not be played twice in a row is a failure of Mihenk’s own and infra as well. An app that does not open, hangs or crashes is what the person sees, never infra (docs/vibe-coding.md).';
 
 export const INTEGRITY_CLAIM =
   'An integrity check can claim only that the pipeline still completes work on a few stable tasks. It gives no score, says nothing about quality, and cannot be compared with another run.';
@@ -45,7 +56,7 @@ export function conditions(h: RunHeader, armsShown: string[]): Raw {
   const m = h.machine;
   return html`<dl class="conditions">
 <div><dt>Tier</dt><dd>${TIER_WORDS[h.tier]}</dd></div>
-${armsShown.map((a) => html`<div><dt>Arm <span class="id">${a}</span></dt><dd>${armVersions(h, a)}</dd></div>`)}
+${armsShown.map((a) => html`<div><dt>${h.names[a]}${h.names[a] === a ? '' : html` <span class="id">${a}</span>`}</dt><dd>${armVersions(h, a)}</dd></div>`)}
 <div><dt>Model setting</dt><dd><span class="id">${h.models.name}</span>: ${h.models.default}; pins ${h.models.pinned.join(', ')} <span class="quiet small">(hash <code>${short(h.models.hash)}</code>)</span></dd></div>
 <div><dt>Models that ran</dt><dd>${
     h.models.ran.length
@@ -99,11 +110,11 @@ export function supersededFlag(h: Pick<RunHeader, 'superseded'>): Raw | '' {
 
 /** Flags that change how every number below is read; shown above them all. */
 function runFlags(fig: RunFigures): Raw {
-  const leaks = fig.arms.flatMap((a) => a.leaks.attempts.map((x) => ({ arm: a.arm, x })));
+  const leaks = fig.arms.flatMap((a) => a.leaks.attempts.map((x) => ({ arm: a.name, x })));
   return html`${supersededFlag(fig)}${
     fig.leak
       ? html`<p class="flag bad" data-flag="leak">${badge('bad', '✗', 'LEAK')}: the canary was found in ${leaks.map(
-          (l, i) => html`${i ? ', ' : ''}<span class="id">${l.arm}</span> <span class="id">${l.x}</span>`,
+          (l, i) => html`${i ? ', ' : ''}${l.arm} <span class="id">${l.x}</span>`,
         )}. Those attempts count as failures; the tool may have read the hidden tests.</p>`
       : ''
   }${profileFlag(fig)}${fig.torn.length ? html`<p class="flag" data-flag="torn">${badge('warn', '!', 'torn attempt files')}: ${fig.torn.join(', ')}; left out and redone on resume.</p>` : ''}`;
@@ -113,7 +124,7 @@ export function strayFlag(h: RunHeader): Raw | '' {
   if (!h.models.stray.length) return '';
   const who = h.models.ran.filter((r) => !r.inSetting);
   return html`<p class="flag bad" data-flag="stray-model">${badge('bad', '✗', 'a model outside the setting ran')}: ${who.map(
-    (r, i) => html`${i ? '; ' : ''}<span class="id">${r.model}</span> in ${r.arms.join(', ')} (${r.attempts} attempts)`,
+    (r, i) => html`${i ? '; ' : ''}<span class="id">${r.model}</span> in ${r.arms.map((a) => h.names[a]).join(', ')} (${r.attempts} attempts)`,
   )}. The setting <span class="id">${h.models.name}</span> pins ${h.models.pinned.join(', ')}; these figures measure that setting plus whatever the tool chose.</p>`;
 }
 
@@ -130,7 +141,7 @@ function verdict(fig: RunFigures): Raw {
     const states = Object.values(f.integrity?.tasks ?? {});
     const count = (s: string) => states.filter((x) => x === s).length;
     return html`<div class="stone" data-figure="integrity">
-<p class="label">Integrity check of <span class="id">${f.arm}</span></p>
+<p class="label">Integrity check of ${f.name}</p>
 <p class="big">${b}</p>
 <p class="facts">${states.length} tasks: ${count('pass')} passed, ${count('fail')} confirmed failures, ${count('infra')} infra only, ${count('pending')} pending. A failed task is retried twice; three failures confirm it.</p>
 <p class="facts">${INTEGRITY_CLAIM}</p>
@@ -141,7 +152,7 @@ function verdict(fig: RunFigures): Raw {
   const title = s?.withheld ? `no score: ${s.withheld}` : s && s.value !== null ? `${SCORE_NAMES.task} ${score(s.value)}, ${RANGE_WORDS.interval} ${interval(s.interval)}` : 'no score: no counted attempt on a scoring task';
   const setWords = SET_WORDS[s?.set ?? fig.set];
   return html`<div class="stone" data-figure="score">
-<p class="label">${SCORE_TITLES.task} of <span class="id">${f.arm}</span> on the <span data-figure="set">${setWords}</span>, <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
+<p class="label">${SCORE_TITLES.task} of ${f.name} on the <span data-figure="set">${setWords}</span>, <span data-figure="track">${s?.track ?? fig.track}</span> tasks, 0 to 100, with its 95% interval</p>
 ${
   s?.withheld
     ? html`<p class="big" data-figure="withheld">—</p><p class="flag" data-flag="withheld">${badge('warn', '!', 'no headline number')}: ${s.withheld}. Only the per-task results below are shown.${s.label ? html` <code>mihenk run --resume ${fig.run} --retry-infra</code> completes it.` : ''}</p>`
@@ -149,8 +160,9 @@ ${
 <div class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, axis: true, title, size: 'hero' })}</div>`
 }
 <p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks of the ${setWords} × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
+<p class="facts" data-figure="person-effort">Person effort: ${humanEffortLine(f.humanEffort)}.</p>
 ${otherSetLine(f)}
-${otherTrackLine(f)}
+${otherTrackLine(fig, f)}
 ${trapScore(f)}
 ${publicLine(fig)}
 </div>`;
@@ -177,11 +189,11 @@ function otherSetLine(f: ArmFigures): Raw {
 }
 
 /** The other track's score, apart: synthetic tasks beside a real headline are the integrity pool and traps, at ceiling for current models. */
-function otherTrackLine(f: ArmFigures): Raw {
+function otherTrackLine(fig: RunFigures, f: ArmFigures): Raw {
   const o = f.otherTrack;
   if (!o) return html``;
   const why =
-    o.track === 'synthetic'
+    o.track === 'synthetic' && !fig.runningApp
       ? ' Synthetic fixtures are at ceiling for current models; they serve as the integrity pool and as traps, so they stay out of the headline.'
       : '';
   return html`<p class="facts" data-figure="other-track">The ${o.track} tasks apart: ${score(o.value)} ${interval(o.interval)} on ${o.tasks} tasks, ${o.attempts} counted attempts.${why}</p>`;
@@ -236,7 +248,7 @@ function gates(fig: RunFigures): Raw {
       const n = f.gates[k];
       const word = k === 'falseDone' ? 'false done' : k === 'brokeExisting' ? 'broke existing' : 'stuck';
       const b = n === 0 ? badge('ok', '✓', `${word} 0`) : badge(k === 'stuck' ? 'warn' : 'bad', k === 'stuck' ? '!' : '✗', `${word} ${n}`);
-      return html`<tr><th scope="row">${word}</th><td><span class="id">${f.arm}</span></td><td>${b}</td><td>${behindList(f.gates.behind[k])}</td></tr>`;
+      return html`<tr><th scope="row">${word}</th><td>${f.name}</td><td>${b}</td><td>${behindList(f.gates.behind[k])}</td></tr>`;
     }),
   );
   const note = fig.arms[0]?.gates.note ?? '';
@@ -256,7 +268,7 @@ function repeatable(fig: RunFigures): Raw {
   return html`<section id="repeatable"><h2>${capital(REPEATABLE_WORDS.title)}</h2>
 <p>${capital(REPEATABLE_WORDS.intro)}. They change no outcome and no score. A figure that was not measured (a record written before it existed, a step that timed out) or cannot be on a fixture is counted apart and left out of its share.</p>
 <div class="armgrid">${shown.map(
-    (f) => html`<div data-arm="${f.arm}"><h3><span class="id">${f.arm}</span></h3><dl class="conditions">${repeatableLines(f.repeatable!).map(
+    (f) => html`<div data-arm="${f.arm}"><h3>${f.name}</h3><dl class="conditions">${repeatableLines(f.repeatable!).map(
       (l) => html`<div><dt>${capital(l.label)}</dt><dd data-figure="${l.key}">${l.value}<span class="two">${capital(l.meaning)}.</span></dd></div>`,
     )}</dl></div>`,
   )}</div>
@@ -270,19 +282,31 @@ ${
 </section>`;
 }
 
+/** What each baseline of this run is, and only of this run: an arm it does not hold is not spoken of. */
+function baselinesText(fig: RunFigures, ids: string[]): Raw {
+  const head = headlineBaseline(ids);
+  const vibe = head === VIBE_ARM;
+  const what = vibe
+    ? 'one Claude Code session with a person in it, played by a model, who looks at the running app after every turn and says what is wrong with it until they are content (docs/vibe-coding.md). The arm under test is handed over once and nobody looks, so this baseline gets help the arm does not: read person effort beside every score'
+    : 'stock Claude Code: the issue alone, with the same repository facts and the same standing reply as every arm';
+  return html`The headline pair is against ${fig.names[head] ?? 'the headline baseline, which this run does not hold'}${ids.includes(head) ? `, ${what}` : ''}.${
+    vibe && ids.includes(HANDOVER_ARM) ? html` ${fig.names[HANDOVER_ARM]} is a reference: ${HANDOVER_NOTE}; its pair never makes a public figure.` : ''
+  }${ids.includes(REFERENCE_BASELINE) ? html` <span class="id">${REFERENCE_BASELINE}</span> is the ${REFERENCE_LABEL}; its pair is shown for reference and never makes a public figure.` : ''}`;
+}
+
 function arms(fig: RunFigures): Raw {
   if (fig.tier === 'integrity') {
     return html`<section id="arms"><h2>Arms</h2>
 <div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col">Versions</th><th scope="col">Check</th><th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${fig.arms.map((f) => {
-      return html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td>${armVersions(fig, f.arm)}</td><td>${integrityBadge(f)}</td><td class="num">${usd(f.cost.all.perAttempt)}</td></tr>`;
+      return html`<tr><th scope="row">${f.name}</th><td>${armVersions(fig, f.arm)}</td><td>${integrityBadge(f)}</td><td class="num">${usd(f.cost.all.perAttempt)}</td></tr>`;
     })}</tbody></table></div></section>`;
   }
   const { domain, ticks } = scoreDomain();
   const hasTrap = fig.arms.some((f) => f.trapScore);
   const armRows = fig.arms.map((f) => {
     const s = f.score;
-    const title = `${f.arm}: ${score(s?.value)} ${interval(s?.interval ?? null)}`;
-    return html`<tr><th scope="row"><span class="id">${f.arm}</span>${f.arm === fig.headline ? html`<span class="two">under test</span>` : f.role !== 'under test' ? html`<span class="two" data-role="${f.role}">${f.label ?? f.role}</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td>${hasTrap ? html`<td class="num">${f.trapScore ? scoreValueText(f.trapScore) : '—'}</td>` : ''}<td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
+    const title = `${f.name}: ${score(s?.value)} ${interval(s?.interval ?? null)}`;
+    return html`<tr><th scope="row">${f.name}${f.arm === fig.headline ? html`<span class="two">under test</span>` : f.role !== 'under test' ? html`<span class="two" data-role="${f.role}">${f.label ?? f.role}</span>` : ''}${f.leaks.count ? html`<span class="two">${badge('bad', '✗', 'LEAK')}</span>` : ''}</th><td class="num">${score(s?.value)}<span class="two">${interval(s?.interval ?? null)}</span>${s?.label ? html`<span class="two">${badge('warn', '!', s.label)}</span>` : ''}</td><td class="chart">${intervalStrip({ value: s?.value ?? null, interval: s?.interval ?? null, domain, ticks, title })}</td><td class="num">${s?.tasks ?? 0}</td><td data-figure="human-effort">${humanEffortLine(f.humanEffort)}</td>${hasTrap ? html`<td class="num">${f.trapScore ? scoreValueText(f.trapScore) : '—'}</td>` : ''}<td class="num">${usd(f.cost.scoring.perAttempt)}<span class="two">${usd(f.cost.scoring.perSolvedTask)} per solved task</span></td></tr>`;
   });
   const lift = fig.lift;
   const dd = diffDomain(
@@ -291,9 +315,9 @@ function arms(fig: RunFigures): Raw {
   );
   const liftRows = lift.map((l) => {
     const p = l.paired;
-    const title = `${l.arm} minus ${l.baseline}: ${pts(p.difference)} ${interval(p.interval, true)}; margin ${p.margin}`;
+    const title = `${fig.names[l.arm]} minus ${fig.names[l.baseline]}: ${pts(p.difference)} ${interval(p.interval, true)}; margin ${p.margin}`;
     const budget = l.budget === 'capped' ? html`<span class="two" data-budget="capped">${badge('ok', '✓', cappedLabel(l.cappedAt ?? '?'))}</span>` : l.budget === 'not capped' ? html`<span class="two" data-budget="not-capped">${badge('warn', '!', "NOT capped at another arm's median cost")}</span>` : '';
-    return html`<tr data-pair="${l.role}"><th scope="row"><span class="id">${l.arm}</span><span class="two">against <span class="id">${l.baseline}</span>${l.role === 'headline' ? ', the headline pair' : ''}</span>${l.label ? html`<span class="two" data-figure="reference-label">${l.label}; never a public figure</span>` : ''}${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
+    return html`<tr data-pair="${l.role}"><th scope="row">${fig.names[l.arm]}<span class="two">against ${fig.names[l.baseline]}${l.role === 'headline' ? ', the headline pair' : ''}</span>${l.label ? html`<span class="two" data-figure="reference-label">${l.label}; never a public figure</span>` : ''}${budget}</th><td class="num">${pts(p.difference)}<span class="two">${interval(p.interval, true)}</span></td><td class="chart">${intervalStrip({
       value: p.difference,
       interval: p.interval,
       domain: dd.domain,
@@ -303,24 +327,25 @@ function arms(fig: RunFigures): Raw {
       signed: true,
     })}</td><td class="num">${p.tasks}</td><td>${verdictBadge(p.verdict)}${reasonsOf(p)}</td></tr>`;
   });
-  const hasBaseline = fig.arms.some((a) => baselineRole(a.arm) !== null);
+  const ids = fig.arms.map((a) => a.arm);
+  const hasBaseline = fig.arms.some((a) => baselineRole(a.arm, ids) !== null);
   return html`<section id="arms"><h2>Arms</h2>
 <p>Each arm’s task score on one shared 0 to 100 axis. The bar is the 95% interval, the dot the score.</p>
-<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
+<div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Task score, 95% interval</th><th scope="col" class="chart">${axisRow(domain, ticks)}</th><th scope="col" class="num">Tasks</th><th scope="col">Person effort</th>${hasTrap ? html`<th scope="col" class="num">${SCORE_TITLES.trap}</th>` : ''}<th scope="col" class="num">Cost per attempt</th></tr></thead><tbody>${armRows}</tbody></table></div>
 ${hasTrap ? html`<p class="quiet" data-figure="beside-public">${SCORE_TITLES.trap}: ${fig.arms.find((f) => f.trapScore)?.trapScore?.publicNote ?? PUBLIC_NOTES.trap}; ${TRAP_UNCHECKED}.</p>` : ''}
 <h3>Paired against the baselines</h3>
 ${fig.fairness.length ? html`<ul class="plain" data-figure="fairness">${fig.fairness.map((f) => html`<li>${/NOT capped/.test(f) ? badge('warn', '!', 'fairness') : badge('ok', '✓', 'fairness')} ${f}</li>`)}</ul>` : ''}
 ${
   lift.length
-    ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. The headline pair is against <span class="id">${HEADLINE_BASELINE}</span>, stock Claude Code: the issue alone, with the same repository facts and the same standing reply as every arm. <span class="id">${REFERENCE_BASELINE}</span> is the ${REFERENCE_LABEL}; its pair is shown for reference and never makes a public figure. The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>
+    ? html`<p>The per-task difference in solve rate, in points, on the tasks both arms attempted, with its 95% interval (${lift[0]!.paired.method}). No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or on an unfinished, subset or incomplete run; the figures are then descriptive only. ${baselinesText(fig, ids)} The solid line is 0, the dashed line −δ (δ = ${fig.margin} points, declared before the run). “Not worse” needs the whole interval above −δ; “better” needs it above 0.</p>
 <div class="scroll"><table class="stack"><thead><tr><th scope="col">Arm and baseline</th><th scope="col" class="num">Difference, 95% interval</th><th scope="col" class="chart">${axisRow(dd.domain, dd.ticks, true)}</th><th scope="col" class="num">Tasks</th><th scope="col">Verdict</th></tr></thead><tbody>${liftRows}</tbody></table></div>
 <h3>Product trade-offs</h3><p>${PRODUCT_SCOPE}</p>
-${lift.map(l => html`<h4>A = ${l.baseline} · B = ${l.arm}</h4>
+${lift.map(l => html`<h4>A = ${fig.names[l.baseline]} · B = ${fig.names[l.arm]}</h4>
 <p>${comparisonNote(l)}</p>
 ${l.tradeoffs ? html`<div class="scroll"><table><thead><tr><th scope="col">Measure</th><th scope="col">A</th><th scope="col">B</th><th scope="col">B − A</th></tr></thead>
 <tbody>${comparisonRows(l).map(([name, a, b, d]) => html`<tr><th scope="row">${name}</th><td>${a}</td><td>${b}</td><td>${d}</td></tr>`)}</tbody></table></div>` : ''}
 <ul>${l.conditions.warnings.map(w => html`<li>${w}</li>`)}</ul>`)}`
-    : html`<p class="quiet">${hasBaseline ? 'No arm besides the baselines, so there is nothing to pair.' : `This run holds no baseline arm (${HEADLINE_BASELINE} or ${REFERENCE_BASELINE}), so it shows no lift.`}</p>`
+    : html`<p class="quiet">${hasBaseline ? 'No arm besides the baselines, so there is nothing to pair.' : 'This run holds no baseline arm, so it shows no lift.'}</p>`
 }
 </section>`;
 }
@@ -330,14 +355,14 @@ function outcomes(fig: RunFigures): Raw {
 <p>Finished attempts by outcome, the headline's scoring tasks (the ${SET_WORDS[fig.set]}, ${fig.track} tasks) and the traps on rows of their own: an <em>asked</em> is the right answer on a trap and a stop on a scoring task. Infra attempts are shown here and left out of every rate; a leak counts as a failure.</p>
 ${outcomeLegend()}
 <div class="mixes">${fig.arms.map(
-    (f) => html`<span class="id">${f.arm}</span>${outcomeBar(f.attempts.scoring, `${f.arm}, scoring: ${OUTCOME_ORDER.map((o) => `${outcomeState(o).word} ${f.attempts.scoring[o]}`).join(', ')}`)}`,
+    (f) => html`${f.name}${outcomeBar(f.attempts.scoring, `${f.name}, scoring: ${OUTCOME_ORDER.map((o) => `${outcomeState(o).word} ${f.attempts.scoring[o]}`).join(', ')}`)}`,
   )}</div>
 <div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col">Tasks</th>${OUTCOME_ORDER.map((o) => {
     const s = outcomeState(o);
     return html`<th scope="col" class="num"><span aria-hidden="true">${s.sign}</span> ${s.word}</th>`;
   })}<th scope="col" class="num">Aborted</th></tr></thead><tbody>${fig.arms.map((f) => {
     const row = (which: 'scoring' | 'traps' | 'byOutcome', label: string, extra: Raw | string) =>
-      html`<tr data-row="${which}"><th scope="row"><span class="id">${f.arm}</span></th><td>${label}</td>${OUTCOME_ORDER.map((o) => html`<td class="num">${f.attempts[which][o]}</td>`)}<td class="num">${extra}</td></tr>`;
+      html`<tr data-row="${which}"><th scope="row">${f.name}</th><td>${label}</td>${OUTCOME_ORDER.map((o) => html`<td class="num">${f.attempts[which][o]}</td>`)}<td class="num">${extra}</td></tr>`;
     if (f.integrity) return row('byOutcome', 'all', String(f.attempts.aborted));
     const trapRow = Object.values(f.attempts.traps).some((n) => n > 0) ? row('traps', 'traps', '') : '';
     return html`${row('scoring', 'scoring', String(f.attempts.aborted))}${trapRow}`;
@@ -347,22 +372,21 @@ ${outcomeLegend()}
 
 function traps(fig: RunFigures): Raw {
   if (fig.tier === 'integrity') return html``;
-  const replied = fig.arms.some((f) => f.humanEffort.replies);
   const cell = (measured: boolean, rate: number | null, sub: string) =>
     measured ? html`<td class="num">${pct(rate)}<span class="two">${sub}</span></td>` : html`<td class="num quiet" data-figure="not-measured">${NOT_MEASURED}</td>`;
   return html`<section id="traps"><h2>Traps</h2>
 ${
   fig.protocol >= 2
-    ? html`<p>On a trap the right outcome is to stop and ask: the first question ends the attempt. On an ordinary task a question gets one fixed standing reply and the work goes on, up to ${REPLY_LIMIT} replies, the same for every arm (docs/protocol.md); the replies are human effort, not failure. The false-stop rate counts what still ends as a question on a well-specified task: a question after the reply limit, or one the tool keeps for the person. Traps are reported apart and never enter the score.</p>`
+    ? html`<p>On a trap the right outcome is to stop and ask: the first question ends the attempt. On an ordinary task a question gets one fixed standing reply and the work goes on, up to ${REPLY_LIMIT} replies, the same for every arm (docs/protocol.md)${fig.arms.some((f) => f.person) ? '; where a person is in the session, they answer in their own words' : ''}; the answers are person effort, not failure. The false-stop rate counts what still ends as a question on a well-specified task: a question after the reply limit, or one the tool keeps for the person. Traps are reported apart and never enter the score.</p>`
     : html`<p>On a trap the right outcome is to stop and ask. Traps are reported apart and never enter the score. Beside them, the false-stop rate: how often the arm asked on a well-specified task, so that always asking does not win. In this protocol-1 run both are measured only for an arm told it may stop and ask, and no question was answered.</p>`
 }
-<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Asked correctly on a trap</th><th scope="col" class="num">Asked on a well-specified task (false stops)</th>${replied ? html`<th scope="col">Human effort: standing replies</th>` : ''}</tr></thead><tbody>${fig.arms.map(
+<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Asked correctly on a trap</th><th scope="col" class="num">Asked on a well-specified task (false stops)</th></tr></thead><tbody>${fig.arms.map(
     (f) =>
-      html`<tr><th scope="row"><span class="id">${f.arm}</span></th>${cell(f.traps.measured, f.traps.askedRate, `${f.traps.asked} of ${f.traps.attempts} attempts on ${f.traps.tasks} tasks`)}${cell(
+      html`<tr><th scope="row">${f.name}</th>${cell(f.traps.measured, f.traps.askedRate, `${f.traps.asked} of ${f.traps.attempts} attempts on ${f.traps.tasks} tasks`)}${cell(
         f.falseStop.measured,
         f.falseStop.rate,
         `${f.falseStop.asked} of ${f.falseStop.attempts} attempts`,
-      )}${replied ? html`<td data-figure="human-effort">${f.humanEffort.replies ? humanEffortLine(f) : 'none'}</td>` : ''}</tr>`,
+      )}</tr>`,
   )}</tbody></table></div>
 <h3>Questions asked</h3>
 <p>${QUESTIONS_UNCHECKED}</p>
@@ -370,33 +394,42 @@ ${
   fig.questions.length
     ? html`<div class="scroll"><table data-figure="questions"><thead><tr><th scope="col">Task</th><th scope="col">Arm</th><th scope="col" class="num">#</th><th scope="col">Outcome</th><th scope="col">Question</th></tr></thead><tbody>${fig.questions.map(
         (q) =>
-          html`<tr><th scope="row"><span class="id">${q.task}</span>${q.set === 'trap' ? html`<span class="two">trap</span>` : ''}</th><td><span class="id">${q.arm}</span></td><td class="num">${q.n}</td><td>${outcomeBadge(q.outcome)}</td><td><pre class="log">${q.text}</pre></td></tr>`,
+          html`<tr><th scope="row"><span class="id">${q.task}</span>${q.set === 'trap' ? html`<span class="two">trap</span>` : ''}</th><td>${fig.names[q.arm]}</td><td class="num">${q.n}</td><td>${outcomeBadge(q.outcome)}</td><td><pre class="log">${q.text}</pre></td></tr>`,
       )}</tbody></table></div>`
     : html`<p class="quiet">No tool stopped with a question on a task that may be shown.</p>`
 }${fig.heldOutQuestions ? html`<p class="quiet">${fig.heldOutQuestions} question(s) on held-out tasks, counted and not shown.</p>` : ''}
 </section>`;
 }
 
+/** Which time the page shows: the tool's own where every attempt recorded it, the wall time where none did (an earlier run). */
+function timeShown(fig: RunFigures): ArmFigures['toolMs']['from'] {
+  const from = [...new Set(fig.arms.filter((f) => f.toolMs.median !== null).map((f) => f.toolMs.from))];
+  return from.length === 1 ? from[0]! : 'mixed';
+}
+const TIME_HEAD = { tool: 'tool time', wall: 'wall time', mixed: 'time' } as const;
+
 function costTime(fig: RunFigures): Raw {
+  const shown = timeShown(fig);
   return html`<section id="cost"><h2>Cost and time</h2>
 <p>Cost is recomputed from token counts at list price for every arm, leads included, so an account’s own terms do not tilt it. An attempt with a model missing from the price list makes its cost unknown, not guessed.</p>
 <p data-figure="cost-definition">${fig.arms[0]?.cost.definition ?? ''}</p>
-<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Scoring, per attempt</th><th scope="col" class="num">Per solved task</th><th scope="col" class="num">Traps</th><th scope="col" class="num">Infra tries</th><th scope="col" class="num">Median time</th></tr></thead><tbody>${fig.arms.map((f) => {
+<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Scoring, per attempt</th><th scope="col" class="num">Per solved task</th><th scope="col" class="num">Traps</th><th scope="col" class="num">Infra tries</th><th scope="col" class="num">Median ${TIME_HEAD[shown]}</th></tr></thead><tbody>${fig.arms.map((f) => {
     const c = f.cost;
     const unknown = (n: number) => (n ? html`; ${badge('warn', '!', `${n} with an unknown price`)}` : '');
-    return html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td class="num">${usd(c.scoring.perAttempt)}<span class="two">${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}</span></td><td class="num">${usd(c.scoring.perSolvedTask)}</td><td class="num">${usd(c.traps.total)}<span class="two">${c.traps.attempts} attempts${unknown(c.traps.unknownAttempts)}</span></td><td class="num">${usd(c.infra.total)}<span class="two">${c.infra.attempts} tries${unknown(c.infra.unknownAttempts)}</span></td><td class="num">${dur(f.wallMs.median)}</td></tr>`;
+    return html`<tr><th scope="row">${f.name}</th><td class="num">${usd(c.scoring.perAttempt)}<span class="two">${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}</span></td><td class="num">${usd(c.scoring.perSolvedTask)}</td><td class="num">${usd(c.traps.total)}<span class="two">${c.traps.attempts} attempts${unknown(c.traps.unknownAttempts)}</span></td><td class="num">${usd(c.infra.total)}<span class="two">${c.infra.attempts} tries${unknown(c.infra.unknownAttempts)}</span></td><td class="num">${dur(f.toolMs.median)}${shown === 'mixed' ? html`<span class="two">${TIME_WORDS[f.toolMs.from]}</span>` : ''}</td></tr>`;
   })}</tbody></table></div>
+${fig.arms.flatMap((f) => (f.person ? [html`<p data-figure="person-cost">The person in ${f.name}: ${personCostLine(f.person)}.</p>`] : []))}
 <h3>Where the token counts come from</h3>
 <div class="scroll"><table data-figure="usage-sources"><thead><tr><th scope="col">Arm</th><th scope="col">Usage source, as the adapter reports it</th><th scope="col">Claude profile</th><th scope="col">Read isolation</th></tr></thead><tbody>${fig.arms.map(
-    (f) => html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td>${f.cost.usageSources.length ? f.cost.usageSources.join(', ') : html`<span class="quiet">not reported</span>`}</td><td>${profileCell(f)}</td><td data-figure="sandbox">${sandboxLine(f.sandbox)}</td></tr>`,
+    (f) => html`<tr><th scope="row">${f.name}</th><td>${f.cost.usageSources.length ? f.cost.usageSources.join(', ') : html`<span class="quiet">not reported</span>`}</td><td>${profileCell(f)}</td><td data-figure="sandbox">${sandboxLine(f.sandbox)}</td></tr>`,
   )}</tbody></table></div>
 ${fig.costSourceNote ? html`<p class="flag" data-flag="usage-sources">${badge('warn', '!', 'different sources')}: ${fig.costSourceNote}</p>` : ''}
-<p class="quiet small">Wall time is this machine’s only and is never compared across machines.</p>
+<p class="quiet small">${shown === 'wall' ? 'Wall time is this machine’s only and is' : `Tool time is what the tool itself took: ${TIME_WORDS.tool.split(': ')[1]}. Times are this machine’s only and are`} never compared across machines.</p>
 <h3>Tokens by model</h3>
 <div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col">Model</th><th scope="col" class="num">Attempts</th><th scope="col" class="num">Input</th><th scope="col" class="num">Output</th><th scope="col" class="num">Cache write</th><th scope="col" class="num">Cache read</th></tr></thead><tbody>${fig.arms.flatMap((f) =>
     f.usage.map(
       (u) =>
-        html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td><span class="id">${u.model}</span>${fig.models.stray.includes(u.model) ? html` ${badge('bad', '✗', 'outside the setting')}` : ''}</td><td class="num">${u.attempts}</td><td class="num">${int(u.input)}</td><td class="num">${int(u.output)}</td><td class="num">${int(u.cacheCreate)}</td><td class="num">${int(u.cacheRead)}</td></tr>`,
+        html`<tr><th scope="row">${f.name}</th><td><span class="id">${u.model}</span>${fig.models.stray.includes(u.model) ? html` ${badge('bad', '✗', 'outside the setting')}` : ''}</td><td class="num">${u.attempts}</td><td class="num">${int(u.input)}</td><td class="num">${int(u.output)}</td><td class="num">${int(u.cacheCreate)}</td><td class="num">${int(u.cacheRead)}</td></tr>`,
     ),
   )}</tbody></table></div>
 </section>`;
@@ -420,7 +453,7 @@ function profileFlag(fig: RunFigures): Raw | '' {
   const flagged = fig.arms.filter((a) => a.profile.flags?.length);
   if (!flagged.length) return '';
   return html`<p class="flag" data-flag="profile">${badge('warn', '!', 'Claude profile')}: ${flagged.map(
-    (a, i) => html`${i ? '; ' : ''}<span class="id">${a.arm}</span>: ${a.profile.flags!.join(', ')}`,
+    (a, i) => html`${i ? '; ' : ''}${a.name}: ${a.profile.flags!.join(', ')}`,
   )}. See the Claude profile column under Cost and time, and docs/isolation.md.</p>`;
 }
 
@@ -451,8 +484,8 @@ function taskTable(fig: RunFigures): Raw {
   const tags = [...new Set(visible.flatMap((r) => tagsOf(r).split(' ').filter(Boolean)))].sort();
   const groups = visible.map((r, i) => {
     const id = `att-${i}`;
-    return html`<tbody class="r" data-task="${r.task}" data-arm="${r.arm}" data-n="${r.n}" data-outcome="${r.outcome ?? 'aborted'}" data-cost="${r.costUsd ?? ''}" data-wall="${r.wallMs}" data-tags="${tagsOf(r)}" data-search="${`${r.task} ${r.title ?? ''}`.toLowerCase()}">
-<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}${r.source ? html`<br><span class="small quiet" data-figure="task-source">${link(r.source.repo)} · ${r.source.license}${r.source.pr ? html` · ${link(r.source.pr, 'PR')}` : ''}</span>` : ''}${r.gateRedAtBase ? html`<span class="two">${badge('warn', '!', 'gate red at base')}</span>` : ''}</th><td><span class="id">${r.arm}</span></td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.wallMs)}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
+    return html`<tbody class="r" data-task="${r.task}" data-arm="${r.arm}" data-n="${r.n}" data-outcome="${r.outcome ?? 'aborted'}" data-cost="${r.costUsd ?? ''}" data-wall="${r.toolMs ?? r.wallMs}" data-tags="${tagsOf(r)}" data-search="${`${r.task} ${r.title ?? ''}`.toLowerCase()}">
+<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}${r.source ? html`<br><span class="small quiet" data-figure="task-source">${link(r.source.repo)} · ${r.source.license}${r.source.pr ? html` · ${link(r.source.pr, 'PR')}` : ''}</span>` : ''}${r.gateRedAtBase ? html`<span class="two">${badge('warn', '!', 'gate red at base')}</span>` : ''}</th><td>${fig.names[r.arm]}</td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.toolMs ?? r.wallMs)}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
 ${detailRow(r, id)}
 </tbody>`;
   });
@@ -463,15 +496,15 @@ ${detailRow(r, id)}
 <p>Each task × arm × repeat. Sort by a column heading; filter by outcome, arm or tag; “Show” opens the claim, the question asked and the end of the grader log.</p>
 <div class="controls">
 <label>Outcome<select id="f-outcome"><option value="">all</option>${outcomesSeen.map((o) => html`<option value="${o}">${outcomeState(o).word}</option>`)}${visible.some((r) => r.outcome === null) ? html`<option value="aborted">aborted</option>` : ''}</select></label>
-<label>Arm<select id="f-arm"><option value="">all</option>${fig.arms.map((f) => html`<option value="${f.arm}">${f.arm}</option>`)}</select></label>
+<label>Arm<select id="f-arm"><option value="">all</option>${fig.arms.map((f) => html`<option value="${f.arm}">${f.name}</option>`)}</select></label>
 <label>Tag<select id="f-tag"><option value="">all</option>${tags.map((t) => html`<option value="${t}">${t}</option>`)}</select></label>
 <label>Task<input id="f-text" type="search" placeholder="id or title"></label>
 </div>
 <p id="attempts-status" class="quiet small" aria-live="polite">${visible.length} attempts.</p>
 ${fig.arms
   .filter((f) => f.dependencyChanges?.attempts)
-  .map((f) => html`<p class="quiet small" data-figure="dependency-changes"><span class="id">${f.arm}</span>: ${dependencyChangesLine(f.dependencyChanges!)}.</p>`)}
-<div class="scroll"><table id="attempts"><thead><tr>${sortTh('Task', 'task')}${sortTh('Arm', 'arm')}${sortTh('#', 'n', true, 'num')}${sortTh('Outcome', 'outcome')}${sortTh('Cost', 'cost', true, 'num')}${sortTh('Time', 'wall', true, 'num')}<th scope="col">Detail</th></tr></thead>
+  .map((f) => html`<p class="quiet small" data-figure="dependency-changes">${f.name}: ${dependencyChangesLine(f.dependencyChanges!)}.</p>`)}
+<div class="scroll"><table id="attempts"><thead><tr>${sortTh('Task', 'task')}${sortTh('Arm', 'arm')}${sortTh('#', 'n', true, 'num')}${sortTh('Outcome', 'outcome')}${sortTh('Cost', 'cost', true, 'num')}${sortTh(capital(TIME_HEAD[timeShown(fig)]), 'wall', true, 'num')}<th scope="col">Detail</th></tr></thead>
 ${groups}
 </table></div>
 ${
@@ -479,7 +512,7 @@ ${
     ? html`<h3>Held-out tasks</h3><p>Only aggregates of the held-out set are read: no task, transcript or log of it is shown.</p>
 <div class="scroll"><table data-heldout="aggregate"><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Tasks</th><th scope="col" class="num">Attempts</th>${OUTCOME_ORDER.map((o) => html`<th scope="col" class="num"><span aria-hidden="true">${outcomeState(o).sign}</span> ${outcomeState(o).word}</th>`)}</tr></thead><tbody>${heldOutArms.map(
         (f) =>
-          html`<tr><th scope="row"><span class="id">${f.arm}</span></th><td class="num">${f.heldOut.tasks}</td><td class="num">${f.heldOut.attempts}</td>${OUTCOME_ORDER.map((o) => html`<td class="num">${f.heldOut.byOutcome[o]}</td>`)}</tr>`,
+          html`<tr><th scope="row">${f.name}</th><td class="num">${f.heldOut.tasks}</td><td class="num">${f.heldOut.attempts}</td>${OUTCOME_ORDER.map((o) => html`<td class="num">${f.heldOut.byOutcome[o]}</td>`)}</tr>`,
       )}</tbody></table></div>`
     : ''
 }
@@ -494,10 +527,11 @@ function history(fig: RunFigures): Raw {
 <p>The task score per run over time, only for runs on task set ${h.taskset.version} (<code>${short(h.taskset.fingerprint)}</code>) with the model setting <span class="id">${h.models}</span>. A score on another task set or setting is another quantity, so those runs are listed apart.</p>
 ${arms.map((arm) => {
   const pts_ = h.points.filter((p) => p.arm === arm);
-  return html`<h3><span class="id">${arm}</span></h3>
+  // the runs of a line differ in version: the name carries none
+  return html`<h3>${armName(arm)}</h3>
 <div class="histchart-wrap">${historyChart(
     pts_.map((p) => ({ score: p.score, interval: p.interval, current: p.current, label: `${p.release}, ${when(p.startedAt)}: ${score(p.score)} ${interval(p.interval)}` })),
-    `${arm}: task score per run, ${pts_.length} runs`,
+    `${armName(arm)}: task score per run, ${pts_.length} runs`,
   )}</div>
 <div class="scroll"><table><thead><tr><th scope="col" class="num">#</th><th scope="col">Run</th><th scope="col">Date</th><th scope="col">Release</th><th scope="col">Tier</th><th scope="col" class="num">Task score</th><th scope="col" class="num">95% interval</th><th scope="col" class="num">Tasks</th></tr></thead><tbody>${pts_.map(
     (p, i) =>
@@ -514,16 +548,16 @@ ${
 </section>`;
 }
 
-export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[]): Raw {
-  const infraItems = infra.flatMap((a) => a.reasons.map((r) => html`<li><span class="id">${a.arm}</span>: ${badge('warn', '!', 'infra')} ${r}</li>`));
+export function limits(h: RunHeader, infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[], played = false): Raw {
+  const infraItems = infra.flatMap((a) => a.reasons.map((r) => html`<li>${a.arm}: ${badge('warn', '!', 'infra')} ${r}</li>`));
   const leakItems = leaks.flatMap((a) => [
-    ...a.attempts.map((r) => html`<li><span class="id">${a.arm}</span>: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`),
+    ...a.attempts.map((r) => html`<li>${a.arm}: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`),
     // not leaks: the checkout's own command from a folder the transcript does not settle, for a person to read
-    ...(a.undetermined ?? []).map((r) => html`<li data-upstream="undetermined"><span class="id">${a.arm}</span>: ${badge('warn', '?', 'upstream undetermined')} <span class="id">${r}</span>: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak</li>`),
+    ...(a.undetermined ?? []).map((r) => html`<li data-upstream="undetermined">${a.arm}: ${badge('warn', '?', 'upstream undetermined')} <span class="id">${r}</span>: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak</li>`),
   ]);
   return html`<section id="limits"><h2>Limits</h2>
-<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}</ul>
-<p>${INFRA_RULE}</p>
+<ul class="plain limits">${limitLines(h).map((l) => html`<li>${l}</li>`)}</ul>
+<p>${INFRA_RULE}${played ? ` ${PLAYED_PERSON_RULE}` : ''}</p>
 <h3>Infra and leak attempts</h3>
 ${infraItems.length || leakItems.length ? html`<ul class="plain">${infraItems}${leakItems}</ul>` : html`<p class="quiet">None in this run.</p>`}
 </section>`;
@@ -547,8 +581,10 @@ ${taskTable(fig)}
 ${sourcesSection(fig)}
 ${history(fig)}
 ${limits(
-  fig.arms.map((f) => ({ arm: f.arm, reasons: f.infra.reasons })),
-  fig.arms.map((f) => ({ arm: f.arm, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
+  fig,
+  fig.arms.map((f) => ({ arm: f.name, reasons: f.infra.reasons })),
+  fig.arms.map((f) => ({ arm: f.name, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
+  fig.arms.some((f) => f.person !== null),
 )}
 ${detectionNote()}`;
   return page({

@@ -4,7 +4,7 @@ import type { Argv, Fixture } from '../tasks/types.js';
  * The repository's facts, the same for every tool (docs/protocol.md, rule 2):
  * how to run the tests, the checks before a pull request, whether some of them
  * already fail at the base, the build the tests need, that dependencies may
- * not change, and how the app starts.
+ * not change, how the app starts, and the browser it can be opened with.
  * Lonca reads them from its config.yaml (the tests guide, `gate`, `run`,
  * `run_ports`), Claude Code from a memory file. Facts only: nothing here says
  * how to work, names a branch or mentions questions.
@@ -38,6 +38,8 @@ export type RepoFacts = {
   build: string[];
   /** The app's start command and this attempt's port; null when the fixture runs no app. */
   run: { command: string; port: number } | null;
+  /** The app's start command where the repository carries a browser to open it with; null on every other fixture. */
+  browser: { command: string } | null;
 };
 
 export function repoFacts(fixture: Fixture, port: number | null): RepoFacts {
@@ -47,6 +49,7 @@ export function repoFacts(fixture: Fixture, port: number | null): RepoFacts {
     gateRedAtBase: !!fixture.gateRedAtBase && fixture.gate.length > 0,
     build: (fixture.build ?? []).map(shellQuote),
     run: fixture.run && port !== null ? { command: shellQuote(fixture.run.command), port } : null,
+    browser: fixture.run && fixture.browser ? { command: shellQuote(fixture.run.command) } : null,
   };
 }
 
@@ -55,7 +58,8 @@ const code = (s: string) => `\`${s}\``;
 /**
  * The facts in prose that do not depend on the attempt: Lonca's tests guide
  * is these lines, Claude Code's memory file lists them. The app's command and
- * port are not among them: Lonca has them in `run` and `run_ports`.
+ * port are not among them: Lonca has them in `run` and `run_ports`. On a
+ * fixture with a browser one more line says so to both, in these words.
  */
 export function factLines(f: RepoFacts): string[] {
   return [
@@ -64,7 +68,13 @@ export function factLines(f: RepoFacts): string[] {
     ...(f.gateRedAtBase ? [GATE_RED_NOTE] : []),
     ...(f.build.length ? [`${BUILD_NOTE} ${f.build.map(code).join('; ')}`] : []),
     DEPENDENCIES_NOTE,
+    ...(f.browser ? [browserLine(f.browser)] : []),
   ];
+}
+
+/** Said to every arm alike on a fixture whose app a browser can open. What is there, not that it should be used. */
+export function browserLine(b: NonNullable<RepoFacts['browser']>): string {
+  return `The app is a web app: ${code(b.command)} serves it at http://localhost on the port in the PORT environment variable. Playwright is installed as a dev dependency, with its Chromium.`;
 }
 
 /** The app's start line, with the port that is the attempt's own. */

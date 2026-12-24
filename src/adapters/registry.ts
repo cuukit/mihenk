@@ -11,6 +11,7 @@ export type AdapterFactory = (ctx: { prices: PriceTable }) => Adapter;
 /** Arms Mihenk knows by name. A new tool adds its entries here. */
 export const ADAPTERS: Record<string, AdapterFactory> = {
   'claude-code': ({ prices }) => new ClaudeCodeAdapter({ variant: 'stock', prices }),
+  'claude-code/vibe': ({ prices }) => new ClaudeCodeAdapter({ variant: 'vibe', prices }),
   'claude-code/prompted': ({ prices }) => new ClaudeCodeAdapter({ variant: 'prompted', prices }),
   lonca: ({ prices }) => new LoncaAdapter({ prices }),
 };
@@ -44,12 +45,14 @@ export function makeAdapters(arms: string[], prices: PriceTable): Map<string, Ad
 
 /**
  * The arms of a merge batch (docs/merge-batch.md): Lonca on one app instance,
- * stock Claude Code in one session (the headline baseline), and the fanout
- * reference, N per-task stock sessions Mihenk starts at once.
+ * vibe coding in one session (the headline baseline where a run holds it),
+ * stock Claude Code in one session, handed everything at once, and the
+ * fanout reference, N per-task stock sessions Mihenk starts at once.
  */
 export const BATCH_ADAPTERS: Record<string, (ctx: { prices: PriceTable }) => BatchAdapter> = {
   lonca: ({ prices }) => new LoncaBatchAdapter({ prices }),
   'claude-code': ({ prices }) => new ClaudeCodeBatchAdapter({ prices }),
+  'claude-code/vibe': ({ prices }) => new ClaudeCodeBatchAdapter({ prices, vibe: true }),
   'claude-code/fanout': ({ prices }) =>
     new FanoutBatchAdapter(new ClaudeCodeAdapter({ variant: 'stock', prices }), async (t, branch) =>
       mergeBatchPrompt(await readMergeBatchTemplate(), [{ branch, title: t.issue.title, markdown: t.issue.markdown }]),

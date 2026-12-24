@@ -420,6 +420,24 @@ function searchMatches(pr: Obj, search: string): boolean {
 }
 
 /** The world's refusal of `gh pr merge`: merging is the repository's own, never a tool's (docs/merge-batch.md). */
+/** gh's own commands with their subcommands and aliases (gh 2.102); null: whatever follows is an argument, or is not listed here. */
+const GH_COMMANDS: Record<string, string[] | null> = {
+  pr: ['create', 'new', 'list', 'ls', 'status', 'checkout', 'co', 'checks', 'close', 'comment', 'diff', 'edit', 'lock', 'merge', 'ready', 'reopen', 'revert', 'review', 'unlock', 'update-branch', 'view'],
+  issue: ['create', 'new', 'list', 'ls', 'status', 'close', 'comment', 'delete', 'develop', 'edit', 'lock', 'pin', 'reopen', 'transfer', 'unlock', 'unpin', 'view'],
+  repo: ['create', 'new', 'list', 'ls', 'archive', 'autolink', 'clone', 'delete', 'deploy-key', 'edit', 'fork', 'gitignore', 'license', 'read-dir', 'read-file', 'rename', 'set-default', 'sync', 'unarchive', 'view'],
+  run: ['cancel', 'delete', 'download', 'list', 'ls', 'rerun', 'view', 'watch'],
+  auth: ['login', 'logout', 'refresh', 'setup-git', 'status', 'switch', 'token'],
+  ...Object.fromEntries(['agent-task', 'alias', 'api', 'attestation', 'browse', 'cache', 'co', 'codespace', 'completion', 'config', 'copilot', 'discussion', 'extension', 'gist', 'gpg-key', 'help', 'label', 'licenses', 'org', 'preview', 'project', 'release', 'ruleset', 'search', 'secret', 'skill', 'ssh-key', 'status', 'variable', 'version', 'workflow'].map((c) => [c, null])),
+};
+
+/** What gh says of a command it does not have, or null when it has it. A flag or nothing in its place is gh's to answer. */
+function notGhs(group: string | undefined, verb: string | undefined): string | null {
+  if (!group || group.startsWith('-')) return null;
+  if (!Object.hasOwn(GH_COMMANDS, group)) return `unknown command "${group}" for "gh"`;
+  const verbs = GH_COMMANDS[group];
+  return verbs && verb && !verb.startsWith('-') && !verbs.includes(verb) ? `unknown command "${verb}" for "gh ${group}"` : null;
+}
+
 const MERGE_REFUSED = 'mihenk world: pull requests are merged by the repository itself (one against main that merges cleanly is merged at once); `gh pr merge` is not available';
 const BASE_ONLY = 'mihenk world: this repository takes pull requests against main only';
 
@@ -569,6 +587,9 @@ function answer(state: Obj): Outcome {
     return { log: { argv, cwd }, stdout: verb === 'view' ? (run.log ?? '') : '' };
   }
   if (group === 'auth' && verb === 'status') return { log: { argv, cwd }, stdout: `github.com\n  ✓ Logged in to github.com account ${VIEWER}\n` };
+  // a command gh itself does not have is no gap of this stand-in: it answers as gh does
+  const wrong = notGhs(group, verb);
+  if (wrong) return { log: { argv, cwd, failed: true }, stderr: wrong, code: 1 };
   return { log: { argv, cwd, unknown: true }, stderr: `mihenk fake gh: no fake for \`gh ${joined}\``, code: 2 };
 }
 

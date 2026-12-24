@@ -3,6 +3,8 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { whenEnding } from './ending.js';
+import { removeTree } from './fs.js';
 
 /*
  * Where attempts and graders work: one parent per Mihenk process, under the
@@ -96,23 +98,11 @@ function sweep(includeParent: boolean): void {
   }
 }
 
-function onSignal(sig: NodeJS.Signals): void {
-  // Decrypted material goes at once; the attempts' folders stay for a graceful stop and go on exit.
-  sweep(false);
-  // When nobody else handles the signal, keep its default meaning: end the process.
-  if (process.listenerCount(sig) <= 1) {
-    process.removeListener(sig, onSignal);
-    process.kill(process.pid, sig);
-  }
-}
-
 function hook(): void {
   if (hooked) return;
   hooked = true;
-  process.on('exit', () => sweep(true));
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
-  process.on('SIGHUP', onSignal);
+  // Decrypted material goes at once; the attempts' folders stay for a graceful stop and go on exit.
+  whenEnding({ onSignal: () => sweep(false), onExit: () => sweep(true) });
 }
 
 export function registerSensitive(dir: string, o: { parentOnly?: boolean } = {}): void {
@@ -155,7 +145,7 @@ export async function removeRunParent(): Promise<void> {
   parent = null;
   sensitive.delete(dir);
   await chmod(dir, 0o700).catch(() => undefined);
-  await rm(dir, { recursive: true, force: true });
+  await removeTree(dir);
 }
 
 /** For tests: forget the current parent so the next call makes a new one. */

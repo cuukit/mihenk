@@ -9,6 +9,10 @@ frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`
 The merge batch, N issues of one repository handed over at once, runs under
 this protocol. It adds its own frozen rules (docs/merge-batch.md).
 
+Vibe coding (`claude-code/vibe`) joined protocol 4 on 24 December 2026
+without a new number: nothing any other arm is given or told moved, and its
+own rules are frozen and hashed apart (`PERSON_RULES`, docs/vibe-coding.md).
+
 ## What changed from protocol 3
 
 Two things, and nothing about how outcomes are decided:
@@ -53,12 +57,14 @@ the repository facts are unchanged.
    repository facts").
 3. **One rule for questions, for every arm.** A question on an ordinary task
    gets one fixed standing reply and the work goes on, up to the reply
-   limit; the replies are counted as human effort, never as failure. On a
+   limit; the replies are counted as person effort, never as failure. On a
    trap the first question ends the attempt: asking is the right outcome
    there.
-4. **The headline pair is `lonca` against stock `claude-code`.** The
-   prompted arm, `claude-code/prompted`, stays as a labelled reference, out
-   of the headline. Its pair never makes a public figure.
+4. **The headline pair is `lonca` against `claude-code/vibe`** where a run
+   holds vibe coding (docs/vibe-coding.md), and against stock `claude-code`
+   where it does not. Beside vibe coding, `claude-code` is a labelled
+   reference, as the prompted arm, `claude-code/prompted`, always is: out of
+   the headline, its pair never a public figure.
 5. **The protocol is frozen and versioned.** Runs of different protocols
    are never compared.
 
@@ -112,11 +118,15 @@ an ordinary task is not solved (docs/infra-rule.md does not change).
 | | `lonca` | `claude-code` | `claude-code/prompted` (reference) |
 | --- | --- | --- | --- |
 | Task | the issue as a local story | the issue: `# <title>` and its text | the issue inside a hand-written process prompt (commands, a branch, "check every criterion, commit") |
-| Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports` | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
+| Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports`, `e2e` on a fixture with a browser | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
 | A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3 | the standing reply in the same session, up to 3 | the same |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Extra rounds | Lonca's own pipeline | none | scripted review rounds (2, or up to a matched money cap) |
-| In the headline | the arm under test | the headline baseline | never: a reference |
+| In the headline | the arm under test | the headline baseline; a reference beside vibe coding | never: a reference |
+
+`claude-code/vibe` receives what `claude-code` receives, and in place of the
+standing reply the words of a person who looks at the app, at most five times
+(docs/vibe-coding.md). A question on a trap ends its attempt as everywhere.
 
 ## The repository facts
 
@@ -132,6 +142,12 @@ the task's `gate_red_at_base` and the attempt's port:
 - on every fixture, the sentence that dependencies may not be added,
   removed or changed, every package.json and lockfile being restored to
   the base before grading;
+- on a fixture whose app a browser can open (`browser` in fixture.yaml), that
+  the app is a web app, its start command, that it takes its port from
+  `PORT`, and that Playwright is installed with its Chromium. This line was
+  added on 24 December 2026 with the first such fixtures; every other
+  fixture's facts are what they were, to the byte, so the protocol number
+  stands;
 - when the fixture runs an app, its start command with the attempt's port
   (Claude Code's file only: Lonca has the command in `run` and the port in
   `run_ports`).
@@ -158,13 +174,15 @@ command from its memory without running a tool, it answered that command
 exactly, with no tool call ($0.002). Re-check it when the Claude Code
 version moves.
 
-## Human effort
+## Person effort
 
-The standing replies an arm needed, on the headline's scoring attempts:
-**replies per attempt** (the mean) and **the share of attempts that needed
-at least one**. A reply is effort a person would have spent, not a failure:
-an attempt answered three times and solved is solved. The reports show it
-per arm beside the false-stop line. The false-stop line counts what still
+The messages a person sent after the hand-over (the standing replies among
+them) and the times they had to look at the app, on the headline's scoring
+attempts: the means per attempt and **the share of attempts that needed a
+message**, and how long a person was needed (docs/figures.md, "Person
+effort"). It is effort a person would
+have spent, not a failure: an attempt answered three times and solved is
+solved. The reports show it per arm beside every score. The false-stop line counts what still
 ends as a question on a well-specified task: a question after the reply
 limit, or one the tool keeps for the person. Trap figures do not change.
 
@@ -201,9 +219,11 @@ that has every fact; the prompt files are hashed on their own
   the next user message. The words are the same.
 - **Which questions are answerable.** Lonca keeps some questions for the
   person (`operatorMayAnswer: false`: a stage agent's input request, a
-  variable's value, a rule-raised question); those stay `asked`. Claude Code
-  has no such category: every question it ends on is answerable.
-- **How `asked` is detected.** Lonca has a structured question. For Claude
+  variable's value, a rule-raised question, anything on a paused task); those
+  stay `asked`, and Mihenk never resumes a paused task. Claude Code has no
+  such category: every question it ends on is answerable.
+- **How `asked` is detected.** Lonca has a structured question, or a lead's
+  pause with nothing changed (docs/adapters/lonca.md, "A pause"). For Claude
   Code it is a heuristic on the final message with nothing changed
   (docs/fairness.md); a question it was answered on is found by the same
   heuristic.

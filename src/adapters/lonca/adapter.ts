@@ -14,11 +14,12 @@ import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
 import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
-import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
+import { endedByProvider, modelCallsIn } from '../provider.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage, PersonAct } from '../types.js';
 import { toolEnv } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
-import { cardAnswer, questionCard, readTaskView, verdictOf, type TaskView, type Verdict } from './claim.js';
+import { cardAnswer, heldOverNothing, PAUSE, questionCard, readTaskView, VARIABLES, verdictOf, type TaskView, type Verdict } from './claim.js';
 import { configTemplate, instantiate, QUERY_LABEL, settingsFile, shellQuote, storyFile, STORY_KEY } from './config.js';
 import { copyDb, readLoncaView, type LoncaView } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
@@ -27,7 +28,9 @@ import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } fr
 import { installShim } from './install.js';
 import { installerProblem, loncaManager } from './preflight.js';
 import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
+import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
+import { nothingChanged } from './work.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
 
@@ -374,7 +377,7 @@ export class LoncaAdapter implements Adapter {
 
   private async runOnce(input: AttemptInput): Promise<AttemptResult> {
     const started = Date.now();
-    const deadline = started + input.budget.minutes * 60_000;
+    let deadline = started + input.budget.minutes * 60_000;
     const versions = await this.versions();
     const toolVersion = `Lonca ${versions.lonca}`;
     const L = layout(input.attemptDir);
@@ -393,7 +396,7 @@ export class LoncaAdapter implements Adapter {
     const details: Record<string, unknown> = {
       conditions: {
         permissions: 'auto for stage agents', delivery: 'open PR',
-        providerErrors: 'tool failure after hand-off', capEnforcement: 'periodic transcript check',
+        providerErrors: 'structured signal', capEnforcement: 'periodic transcript check',
       },
       leads,
       autonomy: leads ? 'autopilot' : 'assistant',
@@ -417,7 +420,7 @@ export class LoncaAdapter implements Adapter {
     details.config = { hash: template.hash, install: template.install, frozen: 'transcripts/lonca/config.frozen.yaml' };
     await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads)));
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
-    await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue));
+    await writeFile(path.join(L.issues, 'local', STORY_KEY, `${STORY_KEY}.md`), storyFile(input.issue, { e2e: !!input.fixture.browser }));
     await writeFile(path.join(L.ghState, 'gh.json'), JSON.stringify({ remote: path.resolve(input.remoteDir), repo: `mihenk/${template.repoId}`, nextNumber: 1, prs: [], runs: {}, faults: [] }, null, 2));
     await writeFile(path.join(L.bin, 'gh'), `#!/bin/sh\nMIHENK_GH_STATE=${shellQuote([L.ghState])} exec ${shellQuote(await installFakeGh(L.bin))} "$@"\n`);
     await chmod(path.join(L.bin, 'gh'), 0o755);
@@ -474,6 +477,16 @@ export class LoncaAdapter implements Adapter {
     let op: Operator | null = null;
     const replies: AttemptReply[] = [];
     const replyLog: Record<string, unknown>[] = [];
+    const acts: PersonAct[] = [];
+    let stopSeen: StopSeen | null = null;
+    /** When the stop it ended in was first seen: a call that failed while Mihenk waited on it is not why it stopped. */
+    let stoppedAt: number | undefined;
+    /** The wait on a stop that was a card is Mihenk's, not Lonca's: out of its time, and given back to its limit. */
+    const offHold = (s: StopSeen) => {
+      const now = Date.now();
+      input.offClock?.(s.since, now);
+      deadline += now - s.since;
+    };
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
 
@@ -510,13 +523,14 @@ export class LoncaAdapter implements Adapter {
       let cursor = (first.data as { next?: string } | null)?.next;
       const workspaces = await op.call('list_workspaces');
       await followLog('workspaces', workspaces.data);
+      const handedAt = Date.now();
       const handed = await op.call('hand_off', { issueKey: STORY_KEY, queryLabel: QUERY_LABEL, source: 'local', repoId: template.repoId });
       await followLog('hand_off', handed);
       if (handed.isError) throw new LoncaHarnessError(`hand_off refused: ${handed.text.slice(0, 1000)}`);
       handedOff = true;
+      acts.push({ kind: 'handover', at: handedAt, issues: [input.issue.key] });
 
       const settleMs = this.opts.settleMs ?? (leads ? 60_000 : 5_000);
-      let stopSeen: { key: string; since: number } | null = null;
       let verdict: Verdict = { kind: 'running' };
       let lastBudgetCheck = Date.now();
       for (;;) {
@@ -566,21 +580,22 @@ export class LoncaAdapter implements Adapter {
           input.onProgress({ ...(view.stage ? { stage: view.stage } : {}), ...(view.round !== null ? { round: view.round } : {}), ...(view.status && view.status !== 'active' ? { note: view.status } : {}) });
         }
         lastView = view;
-        verdict = verdictOf(view);
+        verdict = await heldOverNothing(verdictOf(view), () => nothingChanged(input.repoDir, input.baseSha, null));
         if (verdict.kind === 'done') {
           claim = 'done';
           break;
         }
         if (verdict.kind === 'stopped') {
           // The leads may still take the stop up; only a stop that holds is final.
-          const key = `${view.stage}|${view.status}|${verdict.questionKind}|${view.question?.text ?? ''}`;
-          if (!stopSeen || stopSeen.key !== key || fresh.length > 0) stopSeen = { key, since: Date.now() };
+          stopSeen = seeStop(stopSeen, view, verdict, movedIn(fresh, STORY_KEY));
           if (Date.now() - stopSeen.since >= settleMs) {
             // A question on an ordinary task gets the standing reply through the card, where Lonca lets an assistant answer it (docs/protocol.md, rule 3).
             if (verdict.claim === 'asked' && input.replies) {
               const r = await this.reply(op, input.replies, replies, verdict.question ?? '', verdict.questionKind, followLog);
               replyLog.push(r.log);
               if (r.replied) {
+                acts.push({ kind: 'answer', at: Date.now() });
+                offHold(stopSeen);
                 stopSeen = null;
                 continue;
               }
@@ -629,6 +644,11 @@ export class LoncaAdapter implements Adapter {
         details.failureBeforeHandOff = err.stack ?? err.message;
       }
     } finally {
+      stoppedAt = stopSeen?.first;
+      if (claim !== 'done' && stopSeen?.card) {
+        acts.push(...leftOpen(stopSeen));
+        offHold(stopSeen);
+      }
       await op?.close().catch(() => undefined);
       renderer?.close();
       // 5. Stop the app, keep what is worth reading, forget the Claude entries.
@@ -657,6 +677,15 @@ export class LoncaAdapter implements Adapter {
       throw harness;
     }
 
+    // nothing was delivered: whether the provider ended it is read from the calls themselves, whatever Lonca says of its stop
+    const capGraded = budgetCapped !== null && finished.branch.name !== null;
+    const provider = claim === 'done' || capGraded || error === 'aborted' ? null : endedByProvider(await modelCallsIn([L.claudeTranscripts]), stoppedAt);
+    if (provider) {
+      details.stoppedAs = { claim, ...(error ? { error } : {}), ...(question ? { question } : {}) };
+      claim = 'provider-error';
+      error = `Lonca's last model call failed at the provider: ${provider}`;
+    }
+
     const where = finished.branch.where;
     const base: Omit<AttemptResult, 'claim'> = {
       branch: finished.branch.name,
@@ -666,9 +695,10 @@ export class LoncaAdapter implements Adapter {
       toolVersion,
       details,
       replies,
+      acts,
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
-    if (budgetCapped) {
+    if (budgetCapped && !provider) {
       details.endedBy = 'budget-cap';
       details.budgetCap = budgetCapped;
       if (finished.branch.name) return { ...base, claim: 'done' };
@@ -820,6 +850,8 @@ export async function replyOnCard(
   const log: Record<string, unknown> = { question, questionKind };
   const no = (why: string, extra: Record<string, unknown> = {}) => ({ replied: false, why, log: { ...log, ...extra, answered: false, why } });
   if (replies.length >= rule.limit) return no(`the reply limit (${rule.limit}) was reached`);
+  // Lonca takes neither from an assistant, and to resume the task would be steering it (docs/protocol.md)
+  if (questionKind === VARIABLES || questionKind === PAUSE) return { ...no(`only the person ${questionKind === PAUSE ? 'resumes a task a lead paused' : "gives a variable's value"}: there is no card to answer`), personOnly: true };
   const cards = await op.call('list_cards', {});
   await followLog('cards', cards.data);
   if (cards.isError) return no(`list_cards failed: ${cards.text.slice(0, 300)}`);

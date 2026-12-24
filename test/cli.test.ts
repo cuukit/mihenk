@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -28,7 +29,8 @@ describe('help and version (m11)', () => {
   it('mihenk --version prints the version', async () => {
     const r = await call(['--version']);
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^mihenk 0\.1\.0/);
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+    expect(r.out.startsWith(`mihenk ${version}`)).toBe(true);
   });
 });
 

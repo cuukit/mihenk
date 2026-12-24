@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { headlinePredicate } from '../src/figures/counted.js';
+import type { LiftFigure } from '../src/figures/index.js';
 import { tradeoffs } from '../src/figures/tradeoffs.js';
+import { comparisonRows } from '../src/report/tradeoffs.js';
 import { planAttempts } from '../src/runner/plan.js';
 import type { AttemptRecord, TaskMeta } from '../src/runner/types.js';
 import { fakeMeta, fakeRecord } from './helpers/env.js';
@@ -37,6 +39,9 @@ describe('paired tradeoffs', () => {
       costUsd: { a: 1, b: 2, delta: 1 },
       withinBudget: { a: 25, b: 50, delta: 25 },
       replies: { a: 1, b: 0, delta: -1 },
+      looks: { a: 0, b: 0, delta: 0 },
+      // the left side's record says it was answered and not when: nothing is made up for it
+      neededMs: null,
     });
     const reverse = read('right', 'left')!;
     expect(reverse).toMatchObject({ wins: 0, ties: 1, losses: 1 });
@@ -44,6 +49,16 @@ describe('paired tradeoffs', () => {
       const { a, b, delta } = read()![k]!;
       expect(reverse[k]).toEqual({ a: b, b: a, delta: 0 - delta });
     }
+  });
+
+  it('compares how long a person was needed where every attempt says it, and shows the row only where one was', () => {
+    const { records, read } = run();
+    const rows = () => comparisonRows({ tradeoffs: read() } as LiftFigure).map((r) => r.join('  '));
+    for (const r of records) if (r.arm === 'left') r.neededMs = 90_000;
+    expect(read()!.neededMs).toEqual({ a: 90_000, b: 0, delta: -90_000 });
+    expect(rows()).toContain('Time a person was needed per attempt  90.0 s  0.0 s  -90.0 s');
+    for (const r of records) Object.assign(r, { neededMs: 0, replies: undefined });
+    expect(rows().join()).not.toContain('a person was needed');
   });
 
   it.each<Partial<AttemptRecord>>([{ outcome: 'infra' }, { status: 'aborted' }, { n: 2 }, { n: 3 }, { taskHash: 'other' }])(

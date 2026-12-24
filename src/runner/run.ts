@@ -18,13 +18,16 @@ import { packageDir, settingHash, type ModelSetting } from '../models/settings.j
 import { openssl } from '../tasks/seal.js';
 import { isHeldOut, type LoadedTask, type TaskRepo, type TaskSet } from '../tasks/types.js';
 import type { RunView } from '../ui/live.js';
+import { ToolClock } from '../util/clock.js';
 import { exec } from '../util/exec.js';
 import { exists, isDir, listFiles, readJson, sha256, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
 import { removeRunParent, runParent, toolStarted } from '../util/private.js';
+import { mihenkVersion } from '../util/version.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { capsOf, matchBudget } from './budget.js';
+import { personTime } from './person-time.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { PROTOCOL, protocolHash, protocolOf, repliesFor } from './protocol.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
@@ -58,14 +61,6 @@ function newRunId(): string {
 async function toolVersion(argv: string[]): Promise<string> {
   const r = await exec(argv, { cwd: os.tmpdir(), timeoutMs: 10_000 });
   return r.code === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : 'unknown';
-}
-
-async function mihenkVersion(): Promise<string> {
-  try {
-    return (await readJson<{ version: string }>(path.join(packageDir(), 'package.json'))).version;
-  } catch {
-    return 'unknown';
-  }
 }
 
 /**
@@ -104,22 +99,26 @@ function stable(v: unknown): unknown {
  */
 export const BATCH_ONLY_PROMPTS = new Set(['claude-code/merge-batch.md']);
 
+/** The arm whose attempts also read the simulated person's files (prompts/person/): hashed for it alone, so no other arm's runs differ by them. */
+const PERSON_ARM = 'claude-code/vibe';
+
 /**
  * The prompt files an arm reads: everything under prompts/<tool>/, where the
  * tool is the arm's first segment (claude-code and claude-code/prompted read prompts/claude-code/).
- * A merge batch run (`batch`) hashes the batch-only prompts too.
+ * The vibe coding arm reads the simulated person's too. A merge batch run (`batch`) hashes the batch-only prompts too.
  */
 export async function promptHashes(arms: string[], root = path.join(packageDir(), 'prompts'), o: { batch?: boolean } = {}): Promise<Record<string, Record<string, string>>> {
   const out: Record<string, Record<string, string>> = {};
   for (const arm of arms) {
-    const tool = arm.split('/')[0]!;
-    const dir = path.join(root, tool);
     out[arm] = {};
-    if (!(await isDir(dir))) continue;
-    for (const f of await listFiles(dir)) {
-      const key = `${tool}/${f}`;
-      if (BATCH_ONLY_PROMPTS.has(key) && !o.batch) continue;
-      out[arm][key] = sha256(await readFile(path.join(dir, f)));
+    for (const tool of [arm.split('/')[0]!, ...(arm === PERSON_ARM ? ['person'] : [])]) {
+      const dir = path.join(root, tool);
+      if (!(await isDir(dir))) continue;
+      for (const f of await listFiles(dir)) {
+        const key = `${tool}/${f}`;
+        if (BATCH_ONLY_PROMPTS.has(key) && !o.batch) continue;
+        out[arm][key] = sha256(await readFile(path.join(dir, f)));
+      }
     }
   }
   return out;
@@ -213,6 +212,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     track: t.track,
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+    ...(t.fixture.spec.browser ? { browser: true as const } : {}),
     ...(t.spec.heldout ? { heldout: true } : {}),
     sealed: isSealed(t),
   };
@@ -377,27 +377,27 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     const ac = new AbortController();
     const onRunAbort = () => ac.abort();
     ctx.signal.addEventListener('abort', onRunAbort, { once: true });
-    const hard = setTimeout(() => {
+    const clock = new ToolClock(t.budget.minutes * 60_000 + HARD_STOP_GRACE_MS, () => {
       hardStopped = true;
       ac.abort();
-    }, t.budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
+    });
     // marked here as well as in the adapters: the grader never starts while this tool works, whatever the adapter does
     const release = toolStarted();
     const start = performance.now();
     try {
-      t.result = await adapter.run({ ...input, signal: ac.signal });
+      t.result = await adapter.run({ ...input, signal: ac.signal, pauseClock: () => clock.pause(), offClock: (from, to) => clock.hold(from, to) });
       t.resultBeforeStop = !ctx.signal.aborted;
     } catch (e) {
       t.adapterThrew = (e as Error).message;
       const d = (e as { details?: unknown }).details;
       if (d && typeof d === 'object') t.thrownDetails = d as Record<string, unknown>;
     } finally {
-      t.toolMs = performance.now() - start;
+      t.toolMs = Math.max(0, performance.now() - start - clock.pausedMs());
       release();
-      clearTimeout(hard);
+      clock.stop();
       ctx.signal.removeEventListener('abort', onRunAbort);
     }
-    if (t.result && hardStopped) t.result = { ...t.result, claim: 'timeout' };
+    if (t.result && hardStopped && t.result.claim !== 'provider-error') t.result = { ...t.result, claim: 'timeout' };
     await collectTry(ctx, t, ws);
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;
@@ -448,14 +448,14 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
   const decision = decideOutcome({
     prepError: t.prepError,
     preflightError: t.preflightError,
-    adapterThrew: t.adapterThrew,
+    adapterThrew: t.adapterThrew ?? result?.infra,
     claim: result?.claim,
     error: result?.error,
     branch: t.branch,
     canaryHits: t.canaryHits,
     grade: grade
       ? {
-          graderError: grade.graderError,
+          graderError: grade.graderError ?? grade.setupError,
           installOk: grade.installOk,
           baseInstallOk: grade.baseInstallOk,
           ...(grade.buildOk !== undefined ? { buildOk: grade.buildOk, baseBuildOk: grade.baseBuildOk } : {}),
@@ -466,6 +466,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
       : undefined,
   });
   const usage = result?.usage ?? [];
+  const needed = personTime(result?.acts);
   const endedAt = new Date();
   const stopped = ctx.signal.aborted && !t.resultBeforeStop;
   const rec: AttemptRecord = {
@@ -487,6 +488,8 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     usage,
     // the typed one-hour cache writes on each usage entry win; details.cacheCreate1h is the older fallback
     costUsd: costOf(usage, ctx.prices, oneHourWrites(result?.details)),
+    ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
+    ...(needed ? { neededMs: needed.neededMs } : {}),
     turns: result?.turns ?? null,
     toolVersion: result?.toolVersion ?? null,
     ...(t.port !== undefined ? { port: t.port } : {}),
@@ -503,7 +506,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
           hiddenPassed: grade.hiddenPassed,
           existingExit: grade.existingExit,
           hiddenExit: grade.hiddenExit,
-          ...(grade.graderError ? { graderError: grade.graderError } : {}),
+          ...(grade.graderError || grade.setupError ? { graderError: grade.graderError ?? grade.setupError } : {}),
           ...(grade.dependencies ? { dependencies: grade.dependencies } : {}),
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
         }
@@ -536,7 +539,7 @@ async function keepTry(dir: string): Promise<void> {
   for (const e of await readdir(dir)) if (!e.startsWith('infra-try-')) await rename(path.join(dir, e), path.join(keep, e));
 }
 
-const triesOf = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd }];
+const triesOf = (r: AttemptRecord) => [...(r.infraTries ?? []), { reason: r.reason, costUsd: r.costUsd, ...(r.person ? { personCostUsd: r.person.costUsd } : {}) }];
 
 /**
  * One try waiting to run. A first try whose outcome is infra is retried once,
@@ -657,6 +660,25 @@ export function assertResumable(meta: RunMeta): void {
   }
 }
 
+/** An arm that does not exist on a chosen task's fixture: refused before anything is spent, never skipped, so no run compares arms on different tasks. */
+export class ArmRefused extends Error {
+  constructor(reasons: string[]) {
+    super(`refused: ${reasons.join('; ')}`);
+    this.name = 'ArmRefused';
+  }
+}
+
+/** Why an arm cannot run on these tasks, one line per arm and fixture. */
+export function refusals(tasks: LoadedTask[], adapters: { refuses?(fixture: LoadedTask['fixture']['spec']): string | null }[]): string[] {
+  const fixtures = new Map(tasks.map((t) => [t.fixture.spec.id, t.fixture.spec]));
+  return adapters.flatMap((a) =>
+    [...fixtures.values()].flatMap((f) => {
+      const why = a.refuses?.(f);
+      return why ? [`${why} (tasks: ${tasks.filter((t) => t.fixture.spec.id === f.id).map((t) => t.spec.id).join(', ')})`] : [];
+    }),
+  );
+}
+
 export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: RunMeta; records: AttemptRecord[] }> {
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
@@ -704,6 +726,8 @@ export async function runBenchmark(o: RunOptions): Promise<{ dir: string; meta: 
     const sets = o.sets?.length ? o.sets : def.sets;
     const repeats = o.repeats ?? def.repeats;
     const tasks = selectTasks(o.repo, sets, o.taskIds ?? null);
+    const refused = refusals(tasks.map((t) => o.repo.tasks.get(t)!), o.arms.map((a) => o.adapters.get(a)).filter((a): a is Adapter => !!a));
+    if (refused.length) throw new ArmRefused(refused);
     if (!tasks.length) throw new Error(`No tasks to run: the ${o.tier} tier selects sets ${sets.join(', ')} and none of the loaded tasks is in them`);
     if (o.tier === 'full') {
       const problems = fullTierProblems(tasks.map((t) => o.repo.tasks.get(t)!), o.arms.map((a) => o.adapters.get(a)).filter((a): a is Adapter => !!a));

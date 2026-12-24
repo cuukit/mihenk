@@ -80,7 +80,7 @@ describe('the fairness line and the lift label', () => {
       ['claude-code', null],
       ['claude-code/prompted', 'not capped'],
     ]);
-    expect(renderRun(painter('none'), fig)).toMatch(/lonca − claude-code\/prompted {2}\[NOT capped at another arm's median cost\]/);
+    expect(renderRun(painter('none'), fig)).toMatch(/Lonca \+ Claude − claude-code\/prompted {2}\[NOT capped at another arm's median cost\]/);
     expect(renderRunHtml(fig)).toContain('data-budget="not-capped"');
     // the old wording, which read as a claim that both arms spent alike, is gone (abuse case)
     expect(renderRun(painter('none'), fig)).not.toMatch(/budget-matched|budget NOT matched/);
@@ -93,7 +93,7 @@ describe('the fairness line and the lift label', () => {
     expect(fig.fairness).toEqual(["claude-code/prompted: capped at lonca's median cost per tier from run run-lonca (low $2.00, medium $2.00, high $2.00 (overall median))"]);
     expect(fig.lift.find((l) => l.baseline === 'claude-code/prompted')!.budget).toBe('capped');
     const text = renderRun(painter('none'), fig);
-    expect(text).toMatch(/lonca − claude-code\/prompted {2}\[capped at lonca's median cost per tier\]/);
+    expect(text).toMatch(/Lonca \+ Claude − claude-code\/prompted {2}\[capped at lonca's median cost per tier\]/);
     expect(text).toContain("fairness  claude-code/prompted: capped at lonca's median cost per tier from run run-lonca");
     const page = renderRunHtml(fig);
     expect(page).toContain('data-budget="capped"');

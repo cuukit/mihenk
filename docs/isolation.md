@@ -137,6 +137,11 @@ and every report says so in its footer.
   is the only check on what it read, and it reports a trespass after the
   fact instead of preventing it.
 
+  The transcripts of vibe coding's simulated person lie under
+  `transcripts/person/`. They are Mihenk's own calls, never the tool's, so
+  the scans do not read them as the tool's reads. What that call itself can
+  reach is in docs/vibe-coding.md, "What the person can reach".
+
 - **Upstream access (real tasks).** A tool with network access could fetch
   a real task's fix from where it was merged. For a task on a git-sourced
   fixture the scan also reads every tool call in the transcripts (Claude

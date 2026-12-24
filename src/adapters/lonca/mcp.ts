@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { mihenkVersion } from '../../util/version.js';
 
 /*
  * Lonca's connected-assistants channel: its launcher speaks MCP over stdio
@@ -26,7 +27,7 @@ export async function connectOperator(launcher: string, clientId: string): Promi
   transport.stderr?.on('data', (d: Buffer) => {
     stderr = (stderr + d.toString()).slice(-20_000);
   });
-  const client = new Client({ name: 'mihenk', version: '0.1.0' });
+  const client = new Client({ name: 'mihenk', version: await mihenkVersion() });
   await client.connect(transport);
   return {
     async call(name, args = {}, timeoutMs = 120_000) {

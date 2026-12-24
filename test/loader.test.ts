@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadModelSetting, parseModelSetting, settingHash } from '../src/models/settings.js';
 import { TaskFormatError } from '../src/tasks/check.js';
-import { runBenchmark } from '../src/runner/run.js';
+import { runBenchmark, taskMeta } from '../src/runner/run.js';
 import { loadTaskRepo, parseFixture, parseTask } from '../src/tasks/loader.js';
 import { complexityFor, complexitySources } from '../src/validate.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
@@ -72,6 +72,9 @@ describe('fixture.yaml', () => {
     [{ ...good, test: 'npm test' }, 'f.yaml: test: must be a non-empty list of strings (an argv), got "npm test"'],
     [{ ...good, gate: [] }, 'f.yaml: gate: must hold at least one command'],
     [{ ...good, run: { command: ['npm', 'start'], port: 99999 } }, 'f.yaml: run.port: must be a port number, got 99999'],
+    [{ ...good, browser: 'cypress' }, 'f.yaml: browser: must be playwright, got "cypress"'],
+    [{ ...good, browser: true }, 'f.yaml: browser: must be playwright, got true'],
+    [{ ...good, run: undefined, browser: 'playwright' }, 'f.yaml: browser: goes with run (the app the browser opens); this fixture has none'],
     [{ ...good, protected: 'test/**' }, 'f.yaml: protected: must be a list of strings, got "test/**"'],
     [{ ...good, test_files: { command: ['npx', 'jest'] } }, 'f.yaml: test_files.command: must hold exactly one element "{files}", where the test files go; it holds 0'],
     [{ ...good, test_files: { command: ['jest', '{files}', '{files}'] } }, 'f.yaml: test_files.command: must hold exactly one element "{files}", where the test files go; it holds 2'],
@@ -96,6 +99,11 @@ describe('fixture.yaml', () => {
     [{ ...good, test_file: ['npx', 'jest', '{{file}}'], test_prepare: Array.from({ length: 101 }, () => 'a') }, 'f.yaml: test_prepare: must hold at most 100 arguments, got 101'],
   ])('reports %# clearly', (doc, message) => {
     expect(parseFixture(doc, 'f.yaml').errors).toContain(message);
+  });
+
+  it('takes browser, the tool the repository itself carries to open its app with', () => {
+    expect(parseFixture({ ...good, browser: 'playwright' }, 'f.yaml').spec?.browser).toBe('playwright');
+    expect(parseFixture(good, 'f.yaml').spec).not.toHaveProperty('browser');
   });
 
   it('takes test_file, the one-file command, with {{file}} as an element or inside one', () => {
@@ -181,6 +189,18 @@ describe('loading a task repository', () => {
     expect(after.fixtures.get('tiny-shop')!.hash).not.toBe(before.fixtures.get('tiny-shop')!.hash);
     expect(after.tasks.get('ex-bulk-discount')!.hash).not.toBe(before.tasks.get('ex-bulk-discount')!.hash);
     expect(after.fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it('refuses a browser the repository does not declare: the arms are told it is installed (abuse case)', async () => {
+    const file = path.join(root, 'fixtures/tiny-shop/fixture.yaml');
+    await writeFile(file, `${await readFile(file, 'utf8')}run: { command: [node, server.js], port: 4310 }\nbrowser: playwright\n`);
+    await expect(loadTaskRepo(root)).rejects.toThrow(/browser: playwright is not a dependency in .*package\.json/);
+    const pkgFile = path.join(root, 'fixtures/tiny-shop/repo/package.json');
+    await writeFile(pkgFile, JSON.stringify({ ...(JSON.parse(await readFile(pkgFile, 'utf8')) as object), devDependencies: { playwright: '1.65.2' } }));
+    const loaded = await loadTaskRepo(root);
+    expect(loaded.fixtures.get('tiny-shop')!.spec.browser).toBe('playwright');
+    // run.json says so of the task, for the report to read
+    expect(taskMeta(loaded.tasks.get('ex-bulk-discount')!).browser).toBe(true);
   });
 
   it('keeps test_prepare in the hashes, as test_file is: adding it changes the task hashes and the fingerprint', async () => {

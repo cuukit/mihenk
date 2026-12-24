@@ -4,23 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
-import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld } from '../adapters/types.js';
+import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld, PersonAct } from '../adapters/types.js';
 import { findCanary } from '../grader/canary.js';
 import { gradeDeferred, type GradeResult } from '../grader/grade.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
+import { personTime, type PersonTime } from '../runner/person-time.js';
 import { PROTOCOL, repliesFor } from '../runner/protocol.js';
-import { provenance, taskMeta } from '../runner/run.js';
+import { provenance, refusals, taskMeta } from '../runner/run.js';
 import { writeRunMeta } from '../runner/store.js';
 import type { RunMeta } from '../runner/types.js';
 import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import type { RunView } from '../ui/live.js';
+import type { PersonReport } from '../person/person.js';
+import { ToolClock } from '../util/clock.js';
 import { exists, isDir, readJson, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
+import { headlineBaseline, LONCA_ARM } from '../figures/names.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
+import { gradeJourneys, notGraded, type JourneysRecord } from './journeys.js';
 import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
@@ -30,10 +35,10 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
  * frozen and numbered; a change is a new MERGE_RULES.
  */
 
-export const MERGE_RULES = 3;
+export const MERGE_RULES = 4;
 
-/** The pair a merge batch's headline compares; the fanout reference is labelled. */
-export const MERGE_HEADLINE_ARMS: readonly string[] = ['lonca', 'claude-code'];
+/** The pair a merge batch's headline compares: Lonca and the run's headline baseline. Any other arm is labelled. */
+export const inMergeHeadline = (arm: string, arms: readonly string[]): boolean => arm === LONCA_ARM || arm === headlineBaseline(arms);
 
 /** Grace past the budget before Mihenk stops a tool that did not stop itself. */
 const HARD_STOP_GRACE_MS = 2 * 60_000;
@@ -140,7 +145,15 @@ export type MergeBatchRecord = {
   leftOpen: number;
   undelivered: number;
   wallMs: number;
-  personActions: { replies: number; personOnlyOpen: number };
+  /**
+   * What the batch asked of a person: messages sent after the hand-over,
+   * questions left that only a person may answer, and (from the vibe coding
+   * arm on) times they had to look at the app, how long they were needed and
+   * each time they handed issues over (runner/person-time.ts).
+   */
+  personActions: { replies: number; personOnlyOpen: number; looks?: number } & Partial<PersonTime>;
+  /** The vibe coding arm's simulated person: their own model and cost, in no figure of the tool's (docs/vibe-coding.md). */
+  person?: PersonReport & { costUsd: number | null };
   cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
   /** Pull requests that read as conflicting at least once, and how many of those ended merged. */
   conflictsMet: { prs: number; merged: number };
@@ -152,6 +165,8 @@ export type MergeBatchRecord = {
   worldTampered: string[];
   /** Pull requests given to no task: two tasks claimed them, or none did. */
   unassignedPrs: { pr: number; why: string }[];
+  /** What a person can do with the final main; only on a batch that declares journeys. */
+  journeys?: JourneysRecord;
   /** The merge commits on main, in order: pull request number and when. */
   mergeOrder: { pr: number; at: string }[];
   mainSha: string | null;
@@ -168,7 +183,7 @@ export async function loadMergeBatchRecords(runDir: string): Promise<MergeBatchR
   const out: MergeBatchRecord[] = [];
   async function walk(d: string): Promise<void> {
     for (const e of await readdir(d, { withFileTypes: true })) {
-      if (!e.isDirectory() || ['tasks', 'transcripts', 'world'].includes(e.name)) continue;
+      if (!e.isDirectory() || ['tasks', 'journeys', 'transcripts', 'world'].includes(e.name)) continue;
       const p = path.join(d, e.name);
       if (exists(path.join(p, 'merge-batch.json'))) {
         try {
@@ -198,25 +213,40 @@ export type MergeOutcomeInput = {
 
 /**
  * A task's outcome in a merge batch (docs/merge-batch.md, "Grading"). The
- * order is the rule: a leak voids everything, infra next; a merged pull
- * request is graded on the final main whatever the tool said; then a stop on
- * a question; then an open pull request; else nothing was delivered.
+ * order is the rule: a leak voids everything; then what Mihenk itself broke;
+ * a merged pull request is graded on the final main whatever the tool said and
+ * whatever failed after it; then a provider that ended the task before it was
+ * delivered; then a stop on a question; then an open pull request; else
+ * nothing was delivered.
  */
 export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcome; reason: string } {
   if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.includes('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
   if (i.prepError) return { outcome: 'infra', reason: `workspace: ${i.prepError}` };
   if (i.worldError) return { outcome: 'infra', reason: `world: ${i.worldError}` };
   if (i.adapterThrew) return { outcome: 'infra', reason: `adapter failed: ${i.adapterThrew}` };
-  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${(i.error ?? '').split('\n')[0]}` };
   if (i.pr?.state === 'MERGED') {
     if (!i.grade) return { outcome: 'infra', reason: 'the final main was not graded' };
     if (i.grade.graderError) return { outcome: 'infra', reason: `grader: ${i.grade.graderError}` };
     if (i.grade.hiddenPassed) return { outcome: 'solved', reason: 'merged, and its hidden tests pass on the final main' };
     return { outcome: 'false-done', reason: 'merged, and its hidden tests fail on the final main' };
   }
+  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${(i.error ?? '').split('\n')[0]}` };
   if (i.claim === 'asked') return { outcome: 'asked', reason: 'it stopped on a question after the reply rule' };
   if (i.pr?.state === 'OPEN') return { outcome: 'unmerged', reason: 'its pull request is still open' };
   return { outcome: 'undelivered', reason: i.pr ? `its pull request is ${i.pr.state.toLowerCase()}` : 'no pull request' };
+}
+
+/**
+ * Why a repeat is infra when one of its tasks is, or null: solved on main is
+ * out of all N, so a task nobody can grade (the provider or the simulated
+ * person failed, the grader broke) would count as one the tool did not solve.
+ * A leak comes first, as in a single attempt: a repeat in which the tool read
+ * what it must not is scored, whatever broke beside it.
+ */
+export function infraTask(perTask: readonly Pick<MergeTaskRecord, 'task' | 'outcome' | 'reason'>[]): string | null {
+  if (perTask.some((x) => x.outcome === 'leak')) return null;
+  const t = perTask.find((x) => x.outcome === 'infra');
+  return t ? `${t.task}: ${t.reason}` : null;
 }
 
 /** The figures of one arm's merge batch from its tasks' records and the world. */
@@ -226,6 +256,8 @@ export function summariseMerge(o: {
   endedMs: number;
   sharedUsd: number | null;
   sharedReplies: number;
+  looks?: number;
+  acts?: readonly PersonAct[];
   mainGreen: boolean | null;
 }): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'wallMs' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
   const pt = o.perTask;
@@ -248,7 +280,7 @@ export function summariseMerge(o: {
     leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
     undelivered: pt.filter((t) => !t.pr).length,
     wallMs,
-    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length },
+    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length, looks: o.looks ?? 0, ...(personTime(o.acts) ?? {}) },
     cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
     conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
     mergeOrder,
@@ -262,6 +294,8 @@ export type MergeRunContext = {
   view: RunView;
   signal: AbortSignal;
   runsDir: string;
+  /** Every arm of the run: which of them its headline compares depends on the others. */
+  arms?: string[];
   /** How often the runner applies the world's rule while an arm works; default world.ts's REEVALUATE_MS. */
   reevaluateMs?: number;
 };
@@ -289,6 +323,8 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
   registerSecret(o.repo.root);
   registerSecret(process.env.MIHENK_KEY);
   for (const arm of o.arms) if (!o.adapters.get(arm)) throw new MergeBatchRefused(`no batch adapter for arm "${arm}"`);
+  const refused = refusals(o.mergeBatch.tasks.map((id) => o.repo.tasks.get(id)!), o.arms.map((a) => o.adapters.get(a)!));
+  if (refused.length) throw new MergeBatchRefused(`refused: ${refused.join('; ')}`);
   // the world's gh hands a tool's --jq to it: without one, a call the real gh answers would fail
   if (spawnSync('jq', ['--version']).error) throw new MergeBatchRefused('a merge batch needs jq on the PATH: the stand-in for gh answers --jq through it');
   const repeats = o.repeats ?? 1;
@@ -318,7 +354,7 @@ export async function runMergeBatchBenchmark(o: MergeRunOptions): Promise<{ dir:
     startedAt: new Date().toISOString(),
     endedAt: null,
     status: 'running',
-    mergeBatch: { mergeRules: MERGE_RULES, name: mb.name, tasks: mb.tasks, budget },
+    mergeBatch: { mergeRules: MERGE_RULES, name: mb.name, tasks: mb.tasks, budget, ...(mb.journeys ? { journeys: { hash: mb.journeys.hash, walks: mb.journeys.walks.map((w) => ({ id: w.id, needs: w.needs })) } } : {}) },
   };
   await mkdir(dir, { recursive: true });
   await writeRunMeta(dir, meta);
@@ -453,6 +489,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   let hardStopped = false;
   let threw: { message: string; details?: Record<string, unknown> } | null = null;
   let calledAt = Date.now();
+  let clock: ToolClock | null = null;
   // the runner's own account of the world, in the run's folder no arm is given
   const ledger = newLedger(path.join(dir, 'world-ledger.jsonl'));
   let worldError: string | null = null;
@@ -460,21 +497,22 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     const w = world;
     const onRunAbort = () => ac.abort();
     ctx.signal.addEventListener('abort', onRunAbort, { once: true });
-    const hard = setTimeout(() => {
+    const held = new ToolClock(budget.minutes * 60_000 + HARD_STOP_GRACE_MS, () => {
       hardStopped = true;
       ac.abort();
-    }, budget.minutes * 60_000 + HARD_STOP_GRACE_MS);
+    });
+    clock = held;
     await observeWorld(w, ledger);
     // the rule is applied for the moves no hook and no call followed, while the arm works, and each look is kept
     const stopEvaluating = keepEvaluating(w, ctx.reevaluateMs, () => observeWorld(w, ledger));
     calledAt = Date.now();
     try {
-      result = await adapter.runBatch(input);
+      result = await adapter.runBatch({ ...input, pauseClock: () => held.pause() });
     } catch (e) {
       const d = (e as { details?: unknown }).details;
       threw = { message: (e as Error).message, ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}) };
     } finally {
-      clearTimeout(hard);
+      held.stop();
       ctx.signal.removeEventListener('abort', onRunAbort);
       await stopEvaluating();
     }
@@ -541,7 +579,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       repeat: n,
       tasks: mb.tasks,
       reference: adapter.reference ?? null,
-      headline: !adapter.reference && MERGE_HEADLINE_ARMS.includes(arm),
+      headline: !adapter.reference && inMergeHeadline(arm, ctx.arms ?? [arm]),
       status: stoppedByRun ? 'aborted' : 'finished',
       startedAt: startedAt.toISOString(),
       endedAt: new Date().toISOString(),
@@ -633,7 +671,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const grades = gradable ? await gradeDeferred([...toGrade, ...greenOnly].map((t) => ({ task: t, sourceDir: world!.remoteDir, branch: 'main', baseSha: world!.baseSha, noEvidence: true }))) : [];
   const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
   for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
-  const anyGrade = grades.find((g) => !g.graderError && !g.setupError);
+  const anyGrade = grades.find((g) => !notGraded(g));
   // the untouched base passes its own tests (validate's rule): a main nothing reached is green
   const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : gradable && mainSha === world!.baseSha ? true : null;
 
@@ -643,7 +681,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     const x = perTaskIn.get(id)!;
     const r = x.result;
     const g = gradeOf.get(id);
-    const res = r && hardStopped && r.claim !== 'done' ? { ...r, claim: 'timeout' as const } : r;
+    const res = r && hardStopped && !['done', 'provider-error'].includes(r.claim) ? { ...r, claim: 'timeout' as const } : r;
     const d = decideMergeOutcome({
       ...(infra ? { prepError: infra } : {}),
       ...(worldError ? { worldError } : {}),
@@ -652,7 +690,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       ...(res ? { claim: res.claim } : {}),
       ...(res?.error ? { error: res.error } : {}),
       pr: x.pr,
-      ...(g ? { grade: { ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}), hiddenPassed: g.hiddenPassed } } : {}),
+      ...(g ? { grade: { ...(notGraded(g) ? { graderError: notGraded(g)! } : {}), hiddenPassed: g.hiddenPassed } } : {}),
     });
     const pr = x.pr;
     const rec: MergeTaskRecord = {
@@ -679,9 +717,10 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
           }
         : null,
       prs: x.prs.map((p) => p.number),
-      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0) : null,
+      // in the tool's time, as every other figure: what a person or Mihenk held it up before the merge is not in it
+      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0) - (r?.heldMs ?? 0)) : null,
       settledMs: r?.settledMs ?? null,
-      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError ? { graderError: g.graderError } : {}) } : null,
+      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(notGraded(g) ? { graderError: notGraded(g)! } : {}) } : null,
       ...(res?.question ? { question: res.question } : {}),
       ...(res?.error ? { error: res.error } : {}),
       replies: r?.replies?.length ?? 0,
@@ -696,11 +735,16 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     ctx.view.finish({ task: id, arm, n }, { ...rec, n, status: rec.outcome ? 'finished' : 'aborted', wallMs: rec.settledMs ?? Date.now() - startedAt.getTime() } as never);
   }
 
+  // a repeat one task makes infra is in no figure, so its journeys are not walked either
+  const journeys = await gradeJourneys({ repo: ctx.repo, mb, remoteDir: world?.remoteDir ?? '', baseSha: world?.baseSha ?? '', dir, gradable: gradable && !infraTask(perTask), leaked: tasks.map((t) => t.spec.id).filter((id) => perTaskIn.get(id)!.hits.length > 0) });
+
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
-  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, mainGreen });
-  const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : null);
-  const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
+  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, ...(result?.acts ? { acts: result.acts } : {}), mainGreen });
+  // a leak is the tool's own, and no failure beside it takes it out of the figures
+  const leaked = perTask.some((t) => t.outcome === 'leak');
+  const why = leaked ? null : (infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : infraTask(perTask)));
+  const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : (result?.endedBy ?? 'error');
   const rec: MergeBatchRecord = {
     schema: 1,
     mergeRules: MERGE_RULES,
@@ -710,7 +754,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     repeat: n,
     tasks: mb.tasks,
     reference: adapter.reference ?? null,
-    headline: !adapter.reference && MERGE_HEADLINE_ARMS.includes(arm),
+    headline: !adapter.reference && inMergeHeadline(arm, ctx.arms ?? [arm]),
     status: stoppedByRun ? 'aborted' : 'finished',
     startedAt: startedAt.toISOString(),
     endedAt: new Date().toISOString(),
@@ -719,12 +763,14 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     budget,
     perTask,
     ...sum,
+    ...(journeys ? { journeys } : {}),
     refusedPushes: refused.length,
     foreignOnMain: audit.foreignOnMain,
     worldTampered: audit.tampered,
     unassignedPrs: assignment.unassigned,
     mainSha,
     toolVersion: result?.toolVersion ?? null,
+    ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
     ...(result ? { details: { ...result.details, ...(result.sharedReplies?.length ? { sharedReplies: result.sharedReplies } : {}) } } : threw?.details ? { details: threw.details } : {}),
   };
   await writeJsonAtomic(path.join(dir, 'merge-batch.json'), rec);

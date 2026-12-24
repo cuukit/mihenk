@@ -47,7 +47,8 @@ repository, where:
 - **The tests run locally, offline after install, deterministically and
   fast**: the targeted command in under about two minutes, with no
   database, server, browser, container or network, unless the repository's
-  own test setup starts it in-process.
+  own test setup starts it in-process. (Tasks graded in a running app are
+  synthetic: see "Tasks graded in the running app".)
 - **The repository** has a permissive licence (MIT, Apache-2.0, BSD, ISC),
   is widely used and reputable, is written in TypeScript or JavaScript, is a
   large real codebase (tens of thousands of lines or more), and installs on
@@ -99,6 +100,8 @@ timeout_minutes: 15                             # the limit of each grading comm
 test_files: { command: [pnpm, vitest, run, "{files}"], match: ["**/*.test.ts"] }   # optional, one line: runs a list of test files for the evidence figure
 test_file: [pnpm, exec, vitest, run, "{{file}}"]  # optional: runs one test file alone; the Lonca arm's gate.rerun_spec
 test_prepare: [pnpm, -r, build]                  # optional, only with test_file: what a fresh checkout needs built first; the Lonca arm's gate.rerun_prepare
+run: { command: [npm, run, dev], port: 4320 }    # optional: starts the app; `port` is where it listens when nothing says otherwise
+browser: playwright                              # optional, only with run: a browser can open the app (below, "Tasks graded in the running app")
 ```
 
 `license` is the repository's SPDX identifier. Manifests, lockfiles and
@@ -408,8 +411,10 @@ task.
 
 Most of this page is about real tasks. A synthetic task is written by hand
 on one of the task set's own small repositories; it is how the integrity
-tasks, the traps and the merge tasks are made, and it
-is reported on its own track. What differs:
+tasks, the traps, the tasks graded in the running app and the merge tasks are
+made, and it is reported on its own track. An ordinary single task on such a
+repository tells nothing new: current models solve nearly all of them. What
+differs:
 
 - **No base commit.** The fixture has a `repo/` folder holding a plain
   source tree (no `.git`); Mihenk makes the git repository from it, and its
@@ -450,6 +455,87 @@ is reported on its own track. What differs:
 A task.yaml may still carry `items:` and `support:`, and a solutions folder a
 `partial/`: they belong to a retired measurement
 ([design.md](design.md#retired-measurements)). Do not write them in a new task.
+
+## Tasks graded in the running app
+
+Some work only shows in a page: a reload, Back, focus, what covers what, two
+answers in the wrong order. Such a task sits on a fixture whose app a browser
+can open.
+
+**The fixture** says `browser: playwright` beside `run`. The loader takes the
+key only when package.json declares `playwright` (one pinned version, whose
+Chromium is on the machine: `npx playwright install chromium`) and the
+fixture has `run`. It promises that the run command serves the app over HTTP
+on localhost, **on the port in `PORT`**, with everything the app needs, the API
+included, and with no account. A dev server with a port written into it
+(`strictPort` and no `PORT`) must be changed first. From this one key come the
+sentence every tool is told and Lonca's `e2e` block (docs/fairness.md, "The
+running app"), and only where it stands can vibe coding run
+(docs/vibe-coding.md).
+
+**The hidden tests** are ordinary files under `hidden/`, run by an ordinary
+`grade.hidden`:
+
+```yaml
+grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mjs"] }
+```
+
+They start the branch's app on a free port, wait until it answers, open it
+in headless Chromium and stop it, whatever happens. The open task set keeps
+one helper for that, `helpers/app.mjs`; copy it, unchanged, into the task's
+`hidden/hidden-tests/`. Give the files a name the repository's own test
+runner does not pick up.
+
+- **Nothing waits for a fixed time.** Expectations retry until they hold
+  (`expect` of `playwright/test`); a slow or lost answer is made by holding
+  the request in the test (`page.route`), never by hoping it is slow.
+- **Find things as a person does**: by role and visible text, and only by
+  text that the issue or the untouched app fixes. Never by a class name, a
+  test id or an element's place in the tree. Where two forms are right (a link
+  or a button), accept both.
+- **Leave open what the issue leaves open.** What cannot be done may be
+  absent or disabled, an empty cell may be blank or say "None", a refusal may
+  be the app's message or the browser's own, a form may lock the rest of the
+  page while it is open. A test that takes one of them for the only one fails
+  right work.
+- **One clock.** A test that moves the server's clock gives the page the same
+  one (`app.open(t, path, { now })`); otherwise a form that checks the day
+  itself is judged by the real date.
+- **Measure what a person would notice**, not how it was done: whether the
+  button is what lies under the finger (`elementFromPoint`), not whether it is
+  `position: fixed`.
+- **One test, one promise of the issue**, so that a failure says what is
+  missing.
+- `minutes` count: a failing expectation waits out its limit. Keep the whole
+  command within a few minutes on a branch where everything fails.
+
+**The solutions.** At least one `alt-*` that is built differently, and at
+least two `wrong-*`, one of which passes the repository's own tests and
+typecheck: it is the reason the task is graded in a browser. Run the hidden
+tests on the reference at least five times before the task goes in;
+`validate` runs them three times more.
+
+Do not make every task one a browser decides. A set of only such cases says
+how a tool does on them, not on a person's work: keep some whose rule a unit
+test holds as well.
+
+### Journeys
+
+A merge batch on such a fixture can declare journeys: walks over the final
+`main` that each cross at least two issues (docs/merge-batch.md, "App
+delivery"). They are written like the hidden tests above, with these
+additions:
+
+- One file is one walk, taken by one person in one sitting. Set up over HTTP
+  what is not the walk's subject; do the rest in the page.
+- Beside every expectation, quote the sentence of the issue it comes from. An
+  expectation without one is either the untouched app's behaviour, which the
+  comment then says, or does not belong there.
+- Look for what two issues do to each other: a number and the list it counts,
+  a name changed on one page and shown on another, a state one issue adds and
+  another ends. What one issue promises alone is its own hidden tests' work.
+- Write the wrong solutions a walk is there for: a change that is right by
+  its own issue's tests and leaves the other issue's work broken.
 
 ## Sets and rotation
 

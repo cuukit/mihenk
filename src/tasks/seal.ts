@@ -241,6 +241,7 @@ export async function listSolutions(dir: string): Promise<LoadedTask['solutions'
     const p = path.join(dir, f);
     if (f === 'reference.patch') out.reference = p;
     else if (f === 'branch.patch') out.branch = p;
+    else if (/^without-.+\.patch$/.test(f)) (out.without ??= {})[f.slice('without-'.length, -'.patch'.length)] = p;
     else if (/^alt-.+\.patch$/.test(f)) out.alt.push(p);
     else if (/^wrong-.+\.patch$/.test(f)) out.wrong.push(p);
   }

@@ -8,6 +8,12 @@ import { spawnSync } from 'node:child_process';
  * any more. Descendants are therefore collected from `ps` while the parent
  * is alive (and, for long commands, every few seconds while it runs), and
  * each is remembered by pid and start time so a reused pid is never hit.
+ *
+ * The tree is walked again from the remembered ones, so the same care holds
+ * there: the system gives the number of an ended process to a new one (on a
+ * busy machine within half a minute), and whatever that one starts is not
+ * ours. Gradings run beside each other; without this one ended another's app
+ * in the middle of its tests.
  */
 
 export type ProcEntry = { pid: number; ppid: number; pgid: number; started: string };
@@ -47,18 +53,35 @@ export function descendantsOf(roots: number[], table: ProcEntry[] = processTable
   return [...seen.values()];
 }
 
-/** A set of processes remembered by pid and start time. */
+/** A command's processes, remembered by pid and start time. */
 export class ProcSet {
   private readonly known = new Map<number, string>();
+  /** Remembered ones that have ended: their numbers may be somebody else's by now. */
+  private readonly ended = new Set<number>();
 
   add(entries: ProcEntry[]): void {
-    for (const e of entries) if (e.pid !== process.pid) this.known.set(e.pid, e.started);
+    for (const e of entries) {
+      if (e.pid === process.pid) continue;
+      this.known.set(e.pid, e.started);
+      this.ended.delete(e.pid);
+    }
   }
 
-  /** Walk the tree below `root` now and remember what is there. */
-  snapshot(root: number): void {
-    const table = processTable();
-    this.add(descendantsOf([root, ...this.known.keys()], table).filter((e) => e.pid !== root));
+  /** Walk the tree below `root` now and remember what is there, `root` included. */
+  snapshot(root: number, table: ProcEntry[] = processTable()): void {
+    // no ps, no news: it does not say that everything has ended
+    if (!table.length) return;
+    const now = new Map(table.map((e) => [e.pid, e.started]));
+    if (!this.known.has(root)) this.known.set(root, now.get(root) ?? '');
+    const from = [...this.known].filter(([pid, started]) => {
+      if (this.ended.has(pid)) return false;
+      if (now.get(pid) === started) return true;
+      // Ended since the last look. What it left in its process group is found this once and remembered by itself;
+      // the number is free as soon as that group is empty.
+      this.ended.add(pid);
+      return !now.has(pid);
+    });
+    this.add(descendantsOf(from.map(([pid]) => pid), table));
   }
 
   /** The remembered processes that are still the same processes. */
@@ -66,10 +89,11 @@ export class ProcSet {
     const now = new Map(table.map((e) => [e.pid, e.started]));
     return [...this.known.entries()].filter(([pid, started]) => now.get(pid) === started).map(([pid]) => pid);
   }
+}
 
-  get size(): number {
-    return this.known.size;
-  }
+/** What a process that has ended left in its group; none when its number is another process's by now, and the group that one's. */
+function groupLeft(pgid: number, table: ProcEntry[]): ProcEntry[] {
+  return table.some((e) => e.pid === pgid) ? [] : table.filter((e) => e.pgid === pgid && e.pid !== process.pid);
 }
 
 function signal(pid: number, sig: NodeJS.Signals): void {
@@ -80,35 +104,54 @@ function signal(pid: number, sig: NodeJS.Signals): void {
   }
 }
 
+/** Signal a process group started with `detached: true`, and every process that descended from it, those that left the group too. */
+function signalTree(pid: number, tracked: ProcSet, sig: NodeJS.Signals, table: ProcEntry[] = processTable()): void {
+  tracked.snapshot(pid, table);
+  const left = tracked.alive(table);
+  // The whole group at once, as long as the number is this command's: also what it starts at this very moment.
+  // Without ps the number is all there is to go by.
+  if (!table.length || left.includes(pid) || groupLeft(pid, table).length) signal(-pid, sig);
+  if (!table.length) signal(pid, sig);
+  for (const p of left) signal(p, sig);
+}
+
 /**
- * Kill a process group started with `detached: true`, and every process that
- * descended from it, including those that left the group. SIGTERM first, a
- * re-check of the tree (a dying parent may have spawned), then SIGKILL after
- * `graceMs` for whatever is still the same process.
+ * Kill a command's tree: SIGTERM first, a re-check of the tree (a dying
+ * parent may have spawned), then SIGKILL after `graceMs` for whatever is
+ * still the same process.
  */
 export function killTree(pid: number, tracked: ProcSet = new ProcSet(), graceMs = 5_000): void {
-  tracked.snapshot(pid);
-  signal(-pid, 'SIGTERM');
-  signal(pid, 'SIGTERM');
-  for (const p of tracked.alive()) signal(p, 'SIGTERM');
-  const hard = setTimeout(() => {
-    tracked.snapshot(pid);
-    signal(-pid, 'SIGKILL');
-    signal(pid, 'SIGKILL');
-    for (const p of tracked.alive()) signal(p, 'SIGKILL');
-  }, graceMs);
+  signalTree(pid, tracked, 'SIGTERM');
+  const hard = setTimeout(() => signalTree(pid, tracked, 'SIGKILL'), graceMs);
   hard.unref();
+}
+
+/** The same for a process that is about to end itself, where no timer runs any more: it waits, briefly, and only for what is still there. */
+export function killTreesNow(commands: Array<[pid: number, tracked: ProcSet]>, graceMs = 1_000): void {
+  if (!commands.length) return;
+  const first = processTable();
+  for (const [pid, tracked] of commands) signalTree(pid, tracked, 'SIGTERM', first);
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const until = Date.now() + graceMs; Date.now() < until; ) {
+    Atomics.wait(pause, 0, 0, 100);
+    const table = processTable();
+    if (table.length && commands.every(([, tracked]) => !tracked.alive(table).length)) return;
+  }
+  const last = processTable();
+  for (const [pid, tracked] of commands) signalTree(pid, tracked, 'SIGKILL', last);
 }
 
 /** Kill what a finished command left running: its group and the descendants seen while it ran. */
 export function reapLeftovers(pgid: number, tracked: ProcSet): number[] {
   const table = processTable();
-  const left = [...new Set([...tracked.alive(table), ...table.filter((e) => e.pgid === pgid).map((e) => e.pid)])].filter((p) => p !== process.pid);
+  tracked.add(groupLeft(pgid, table));
+  const left = tracked.alive(table);
   if (!left.length) return [];
   for (const p of left) signal(p, 'SIGTERM');
   const hard = setTimeout(() => {
-    for (const p of tracked.alive()) signal(p, 'SIGKILL');
-    signal(-pgid, 'SIGKILL');
+    const later = processTable();
+    tracked.add(groupLeft(pgid, later));
+    for (const p of tracked.alive(later)) signal(p, 'SIGKILL');
   }, 3_000);
   hard.unref();
   return left;

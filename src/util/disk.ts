@@ -1,4 +1,5 @@
-import { statfs } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { rm, statfs, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { cacheRoot } from '../workspace/cache.js';
@@ -56,7 +57,28 @@ export async function diskPlan(jobs: number, minFreeGb: number, dirs: string[] =
   return planJobs(Math.min(...frees), jobs, minFreeGb);
 }
 
-/** An error the machine caused, not the task: a full disk. */
+/** With less than this free, a step that failed may have failed for want of room: a build's outputs alone are larger. */
+const FULL_BYTES = 256 * 1024 ** 2;
+
+/**
+ * Why the disk under one of `dirs` counts as full right now, or null. It is
+ * measured: what a failed command printed is the graded code's to write, and
+ * a test that prints "No space left on device" says nothing of the machine.
+ */
+export async function diskFull(dirs: readonly string[]): Promise<string | null> {
+  for (const dir of dirs) {
+    const free = await freeBytes(dir).catch(() => null);
+    if (free !== null && free < FULL_BYTES) return `the disk is full: ${Math.floor(free / 1024 ** 2)} MB free where Mihenk grades`;
+    // a quota refuses to write while the volume still shows room
+    const probe = path.join(dir, `.mihenk-room-${randomBytes(4).toString('hex')}`);
+    const code = await writeFile(probe, Buffer.alloc(1024 ** 2)).then(() => null, (e: NodeJS.ErrnoException) => e.code);
+    await rm(probe, { force: true }).catch(() => undefined);
+    if (code === 'ENOSPC' || code === 'EDQUOT') return `the disk is full: a file could not be written where Mihenk grades (${code})`;
+  }
+  return null;
+}
+
+/** An error of Mihenk's own work (git, a copy) that a full disk caused. */
 export function isNoSpace(message: string): boolean {
   return /ENOSPC|No space left on device|disk quota exceeded/i.test(message);
 }

@@ -17,6 +17,14 @@ export type Fixture = {
   /** The checks a careful developer runs before a PR. */
   gate: Argv[];
   run?: { command: Argv; port: number };
+  /**
+   * The app of `run` is a page a browser can open, and this is the browser
+   * tool the repository itself carries (a devDependency; `playwright` is the
+   * only one so far). Lonca's `e2e:` block is written from it, and every arm
+   * is told of it in the same words. It is in the fixture's hash: it changes
+   * what an arm receives.
+   */
+  browser?: BrowserTool;
   /** Globs restored from the base commit before grading, besides the always-protected list (grader/protect.ts). */
   protected: string[];
   /**
@@ -78,6 +86,9 @@ export type Fixture = {
    */
   gateRedAtBase?: boolean;
 };
+
+export const BROWSER_TOOLS = ['playwright'] as const;
+export type BrowserTool = (typeof BROWSER_TOOLS)[number];
 
 export type FixtureSource = { git: string; license: string };
 
@@ -180,8 +191,11 @@ export type LoadedTask = {
   /** SOURCE.md exists (whether or not it has front matter). */
   hasSourceFile: boolean;
   /** Plain patch files; empty lists when the solutions are sealed (see `sealedSolutions`). */
-  /** `branch`: a merge task's change made alone, on the base or on its needs' branch patches (docs/merge-batch.md). */
-  solutions: { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null };
+  /**
+   * `branch`: a merge task's change made alone, on the base or on its needs' branch patches (docs/merge-batch.md).
+   * `without`: its change on the reference stack that lacks the named task, where neither of the others applies.
+   */
+  solutions: { reference: string | null; alt: string[]; wrong: string[]; branch?: string | null; without?: Record<string, string> };
   /** solutions.enc, when the solutions are sealed: `materializeSolutions` decrypts them. */
   sealedSolutions?: string | null;
 };
@@ -218,6 +232,32 @@ export type MergeBatch = {
   tasks: string[];
   conflicts: [string, string][];
   needs: Record<string, string[]>;
+  /** Present on a batch that measures app delivery (docs/merge-batch.md, "App delivery"); absent, nothing about a batch changes. */
+  journeys?: MergeJourneys;
+};
+
+/**
+ * What is walked on the final main beside the tasks' own hidden tests: whether
+ * the app starts at all, and journeys that each cross several issues. Their
+ * files lie in journeys/<batch>/<id>/hidden/ and are hidden like a task's.
+ */
+export type MergeJourneys = {
+  /** The command for a journey's files, laid over main as a task's hidden tests are. */
+  grade: Argv;
+  /** Expects only what the untouched app does, so it passes at the base too. */
+  starts: { id: string; dir: string };
+  walks: Journey[];
+  /** The declaration and every journey file; part of the set's fingerprint. */
+  hash: string;
+};
+
+export type Journey = {
+  id: string;
+  dir: string;
+  /** The issues it names; what those need is implied. */
+  needs: string[];
+  /** Wrong solutions of one task that this journey must catch, for `validate` only. */
+  wrong: { task: string; file: string }[];
 };
 
 /** The sets that count toward the task score. */

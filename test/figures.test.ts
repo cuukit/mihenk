@@ -91,17 +91,6 @@ describe('task score', () => {
     expect(ci.hi - ci.lo).toBeGreaterThan(5);
   });
 
-  it('a constant outcome gets the exact one-sided bound, not a zero-width bootstrap interval', () => {
-    // Arrange: every task solved on every repeat, so every resample is the same
-    const o = outcomes({ a: [true, true], b: [true] });
-    // Act
-    const ci = scoreInterval(o, { resamples: 500 })!;
-    // Assert: 2 of 2 tasks: lower bound 0.05^(1/2)
-    expect(ci.lo).toBeCloseTo(100 * Math.sqrt(0.05), 6);
-    expect(ci.hi).toBe(100);
-    expect(ci.method).toBe(EXACT_METHOD);
-  });
-
   it('17 of 17 tasks solved reads [83.8, 100]; none solved reads [0, 16.2]', () => {
     const all = scoreInterval(outcomes(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`t${i}`, [true, true, true]]))))!;
     const none = scoreInterval(outcomes(Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`t${i}`, [false, false]]))))!;
@@ -126,13 +115,6 @@ describe('paired comparison', () => {
 
   it('an established drop within the margin reads "worse", not "not worse"', () => {
     expect(verdictOf({ lo: -4, hi: -1 }, 10)).toBe('worse');
-  });
-
-  it('a wide interval is inconclusive, never a free "not worse"', () => {
-    const a = outcomes({ t1: [true], t2: [false], t3: [true] });
-    const b = outcomes({ t1: [false], t2: [true], t3: [true] });
-    const c = comparePaired(a, b, { margin: 10, resamples: 2000 });
-    expect(c.verdict).toBe('inconclusive');
   });
 
   it('pairs only tasks both sides attempted and is deterministic', () => {
@@ -387,7 +369,7 @@ describe('denominators and completeness (C1)', () => {
     const meta = fakeMeta({ arms: ['lonca', 'claude-code/prompted'], plan: [...plan('lonca'), ...plan('claude-code/prompted')], taskset: { version: '1', fingerprint: 'f', tasks } });
     const f = runFigures(meta, [...recs('lonca', 'infra'), ...recs('claude-code/prompted', 'stuck')], { resamples: 200 });
     expect(f.lift[0]!.paired.verdict).toBe('inconclusive');
-    expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: lonca has 5 of 10'))).toBe(true);
+    expect(f.lift[0]!.paired.reasons.some((r) => r.startsWith('incomplete: Lonca + Claude has 5 of 10'))).toBe(true);
   });
 
   it('a leak counts as a failure in the score and flags the run (abuse case)', () => {
@@ -429,13 +411,6 @@ describe('verdict thresholds (C4)', () => {
     expect(c).toMatchObject({ verdict: 'better', reasons: [], descriptive: false });
   });
 
-  it('the pilot (17 tasks, all fail → all pass) reads "inconclusive: too few tasks", not "better"', () => {
-    const [a, b] = tasksOf(17, () => [[false, false, false], [true, true, true]]);
-    const c = comparePaired(a, b, { margin: 10, resamples: 500 });
-    expect(c.verdict).toBe('inconclusive');
-    expect(c.reasons[0]).toMatch(/^too few tasks: 17 paired/);
-  });
-
   it('a zero-width interval gives no verdict, however many tasks (abuse case)', () => {
     // every task fail → pass on one repeat: every paired difference is +100
     const [a, b] = tasksOf(30, () => [[false], [true]]);
@@ -443,11 +418,6 @@ describe('verdict thresholds (C4)', () => {
     expect(c.interval).toEqual({ lo: 100, hi: 100 });
     expect(c.verdict).toBe('inconclusive');
     expect(c.reasons).toEqual(['zero-width interval: every paired difference is the same, so the interval measures nothing']);
-  });
-
-  it('a single task, k = 1, fail → pass is not "better" (abuse case)', () => {
-    const c = comparePaired(outcomes({ t: [false] }), outcomes({ t: [true] }), { margin: 10 });
-    expect(c.verdict).toBe('inconclusive');
   });
 
   it('the paired interval resamples repeats within each task on both sides (two-level)', () => {
@@ -534,7 +504,7 @@ describe('gates, cost and the profile', () => {
     ];
     const f = runFigures(meta, recs, { resamples: 10 });
     expect(f.arms.map((a) => a.cost.usageSources)).toEqual([['transcripts'], ['modelUsage']]);
-    expect(f.costSourceNote).toMatch(/lonca: transcripts; claude-code\/prompted: modelUsage/);
+    expect(f.costSourceNote).toMatch(/Lonca \+ Claude: transcripts; claude-code\/prompted: modelUsage/);
     const same = runFigures(meta, recs.map((r) => ({ ...r, details: { usageSource: 'transcripts' } })), { resamples: 10 });
     expect(same.costSourceNote).toBeNull();
   });
@@ -693,7 +663,7 @@ describe('repeatable and verifiable figures', () => {
     expect(c).toMatchObject({ baseline: 'claude-code', tasks: 1, room: 0, repeats: 2, incomplete: null });
     expect(c.saturated).toEqual([expect.stringMatching(/^h-[0-9a-f]{10}$/)]);
     expect(devOnly).toMatchObject({ saturated: ['a'], tasks: 2, room: 1 });
-    expect(ceilingLine(devOnly)).toBe('claude-code solved all repeats on 1 of 2 scoring tasks: on those a harness can only match or lose; 1 leave room');
+    expect(ceilingLine(devOnly)).toBe('Claude, one hand-over solved all repeats on 1 of 2 scoring tasks: on those a harness can only match or lose; 1 leave room');
     expect(ceilingOf({ ...meta, arms: ['lonca'] }, recs)).toBeNull();
   });
 

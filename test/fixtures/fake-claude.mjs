@@ -107,7 +107,41 @@ const commitOn = (branch) => {
 const commit = () => commitOn(/`(mihenk\/[^`]+)`/.exec(prompt)?.[1] ?? 'feature/fake');
 // a merge batch prompt (prompts/claude-code/merge-batch.md): each issue's branch and title, in one clone
 const mergeTasks = [...prompt.matchAll(/Branch: `([^`]+)`\n\n# ([^\n]+)/g)].map((m) => ({ branch: m[1], title: m[2] }));
-if (mode === 'merge-batch-pr') {
+if (mode === 'script') {
+  // FAKE_CLAUDE_STEPS: one entry per call of the session (the last repeats), counted in FAKE_CLAUDE_COUNT:
+  // `write` puts files in the clone, `replace` changes words in one, `pr` delivers them from the branch the prompt names
+  // (or `branch`) as a pull request, `conflict` first merges other words into main so that it cannot merge, `unpush`
+  // deletes the delivered branch from the remote, `say` is the last message, `fail` ends the call with an error, `hang` never ends it.
+  let k = 0;
+  try {
+    k = Number(readFileSync(process.env.FAKE_CLAUDE_COUNT, 'utf8'));
+  } catch {}
+  writeFileSync(process.env.FAKE_CLAUDE_COUNT, String(k + 1));
+  const steps = JSON.parse(process.env.FAKE_CLAUDE_STEPS);
+  const s = steps[Math.min(k, steps.length - 1)];
+  const branch = s.branch ?? mergeTasks[0]?.branch;
+  const deliver = (b) => {
+    git('add', '-A');
+    git('commit', '-q', '-m', 'work');
+    git('push', '-q', 'origin', b);
+    spawnSync('gh', ['pr', 'create', '--head', b, '--title', b, '--body', 'fake'], { encoding: 'utf8' });
+  };
+  if (s.conflict) {
+    git('switch', '-q', '-c', 'other', 'main');
+    for (const [f, text] of Object.entries(s.conflict)) writeFileSync(f, text);
+    deliver('other');
+  }
+  if (s.pr) git('switch', '-q', ...(git('branch', '--list', branch).trim() ? [branch] : ['-c', branch, 'main']));
+  for (const [f, text] of Object.entries(s.write ?? {})) writeFileSync(f, text);
+  for (const [f, from, to] of s.replace ?? []) writeFileSync(f, readFileSync(f, 'utf8').replace(from, to));
+  if (s.pr) deliver(branch);
+  if (s.unpush) git('push', '-q', 'origin', '--delete', branch);
+  if (s.hang) setInterval(() => {}, 1000);
+  else if (s.fail) {
+    result(s.say ?? 'it broke', { is_error: true, subtype: 'error_during_execution' });
+    process.exit(1);
+  } else result(s.say ?? 'Done.');
+} else if (mode === 'merge-batch-pr') {
   // each issue on its branch from main, a file of its own, pushed and opened as a pull request with the gh on PATH
   for (const [i, m] of mergeTasks.entries()) {
     git('switch', '-q', '-c', m.branch, 'main');
@@ -143,6 +177,15 @@ if (mode === 'merge-batch-pr') {
   result('', { is_error: true, subtype: 'error_max_budget_usd' });
   process.exit(1);
 } else if (mode === 'hang') {
+  setInterval(() => {}, 1000);
+} else if (mode === 'provider-hang' || mode === 'provider-back-hang') {
+  // a call fails for good, one is answered again or not, and the turn never ends: only the transcript says why
+  const call = (extra, model) => transcript({ type: 'assistant', timestamp: new Date().toISOString(), ...extra, message: { id: `m${Math.random()}`, model, content: [], usage } });
+  call({}, 'claude-haiku-5-5');
+  await new Promise((r) => setTimeout(r, 5));
+  call({ isApiErrorMessage: true, error: 'server_error' }, '<synthetic>');
+  await new Promise((r) => setTimeout(r, 5));
+  if (mode === 'provider-back-hang') call({}, 'claude-haiku-5-5');
   setInterval(() => {}, 1000);
 } else if (mode === 'overloaded') {
   // free text only: no structured API-error signal

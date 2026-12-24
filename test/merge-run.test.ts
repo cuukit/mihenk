@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { BatchAdapter } from '../src/adapters/types.js';
+import { ClaudeCodeBatchAdapter } from '../src/adapters/claude-code/batch.js';
+import type { BatchAdapter, BatchInput } from '../src/adapters/types.js';
 import { main, UsageError } from '../src/cli.js';
 import { mergeBatchFigures, MERGE_FIGURES } from '../src/figures/merge-batch.js';
 import { DIRECT_PUSH_REFUSED, WORLD_SENTENCE } from '../src/merge/world.js';
@@ -16,8 +17,9 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { painter } from '../src/ui/ansi.js';
 import { PlainView } from '../src/ui/live.js';
-import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
+import { EXAMPLES, ROOT, SOLUTIONS, tempDir } from './helpers/env.js';
 import { FakeMergeAdapter } from './helpers/fake-merge-adapter.js';
+import { fakePerson, NOTE_FIXTURE } from './helpers/note-app.js';
 
 /*
  * A merge batch end to end with fake tools (docs/merge-batch.md): the world
@@ -85,11 +87,15 @@ describe('what a merge batch is', () => {
 });
 
 describe('the outcome of a task', () => {
-  it('follows the order of the doc: leak, infra, merged and graded, asked, open, nothing', () => {
+  it('follows the order of the doc: leak, what Mihenk broke, merged and graded, the provider, asked, open, nothing', () => {
     const merged = { state: 'MERGED' as const };
     expect(decideMergeOutcome({ canaryHits: ['diff'], pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('leak');
     expect(decideMergeOutcome({ canaryHits: [], prepError: 'x', pr: null }).outcome).toBe('infra');
-    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged }).outcome).toBe('infra');
+    // work already merged is graded: a provider that failed after it takes nothing out
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('solved');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged, grade: { hiddenPassed: false } }).outcome).toBe('false-done');
+    for (const pr of [null, { state: 'OPEN' as const }]) expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr }).outcome).toBe('infra');
+    expect(decideMergeOutcome({ canaryHits: ['diff'], claim: 'provider-error', prepError: 'x', pr: null }).outcome).toBe('leak');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'gave-up', pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('solved');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: false } }).outcome).toBe('false-done');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: null, graderError: 'boom' } }).outcome).toBe('infra');
@@ -118,6 +124,10 @@ describe('the outcome of a task', () => {
     });
     expect(s).toMatchObject({ n: 4, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 1, wallMs: 120_000, personActions: { replies: 3, personOnlyOpen: 0 }, cost: { totalUsd: 3, perSolvedUsd: 3 }, conflictsMet: { prs: 2, merged: 1 } });
     expect(s.mergeOrder.map((m) => m.pr)).toEqual([1, 2]);
+    // no acts: how long a person was needed is not recorded, never zero
+    expect(s.personActions).not.toHaveProperty('neededMs');
+    const acts = [{ kind: 'handover' as const, at: 1_000, issues: ['x'] }, { kind: 'look' as const, at: 4_000 }, { kind: 'handover' as const, at: 5_000, issues: ['y'] }];
+    expect(summariseMerge({ perTask: [], state: { prs: [] }, endedMs: 9_000, sharedUsd: 0, sharedReplies: 0, mainGreen: null, acts }).personActions).toEqual({ replies: 0, personOnlyOpen: 0, looks: 0, neededMs: 4_000, handOvers: [{ atMs: 0, issues: ['x'] }, { atMs: 4_000, issues: ['y'] }] });
   });
 });
 
@@ -196,6 +206,66 @@ describe('a merge batch run', () => {
     expect(rec.infra).toMatch(/no app/);
     expect(new Set(Object.values(outcomes(rec)))).toEqual(new Set(['infra']));
   }, 180_000);
+
+  describe('a task nobody could grade', () => {
+    const FAKE = path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs');
+    const outOfTheFigures = (r: Awaited<ReturnType<typeof run>>, why: RegExp) => {
+      expect(r.records[0]).toMatchObject({ endedBy: 'infra', infra: expect.stringMatching(why), headline: true });
+      const fig = mergeBatchFigures(r.meta, r.records);
+      expect(fig.arms[0]).toMatchObject({ repeats: 0, infra: [expect.stringMatching(why)] });
+      expect(fig.arms[0]!.figures.solvedOnMain.values).toEqual([]);
+      expect(renderMergeBatch(painter('none'), fig)).not.toMatch(/merge score 0/);
+    };
+
+    it('makes the repeat infra for any arm: the work done beside it is not scored as if the rest had failed (abuse case)', async () => {
+      const r = await run([new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') }, [MSG]: { claim: 'error', infra: 'provider error: 529' } }, { endedBy: 'error' })]);
+      expect(outcomes(r.records[0]!)[MAX]).toBe('solved');
+      outOfTheFigures(r, /^.*ex-merge-quantity-message: .*provider error: 529/);
+      // a repeat recorded before the rule was made whole is read by it too
+      const old = [{ ...r.records[0]!, endedBy: 'error' as const, infra: undefined }];
+      expect(mergeBatchFigures(r.meta, old as never).arms[0]).toMatchObject({ repeats: 0, infra: [expect.stringContaining('provider error: 529')] });
+    }, 180_000);
+
+    it('does not take a leak beside it out of the figures: the repeat keeps its score of 0 (abuse case)', async () => {
+      const r = await run([new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch'), leak: CANARY }, [MSG]: { claim: 'error', infra: 'provider error: 529' } }, { endedBy: 'error' })]);
+      const rec = r.records[0]!;
+      expect(outcomes(rec)).toMatchObject({ [MAX]: 'leak', [MSG]: 'infra' });
+      expect(rec).toMatchObject({ endedBy: 'error', solvedOnMain: 0 });
+      expect(rec.infra).toBeUndefined();
+      const fig = mergeBatchFigures(r.meta, r.records);
+      expect(fig.arms[0]).toMatchObject({ repeats: 1, infra: [] });
+      expect(fig.arms[0]!.figures.solvedOnMain.values).toEqual([0]);
+      // nor does a report of an earlier record, which said infra for it
+      expect(mergeBatchFigures(r.meta, [{ ...rec, endedBy: 'infra', infra: 'x' }]).arms[0]).toMatchObject({ repeats: 1, infra: [] });
+    }, 180_000);
+
+    it("reads an earlier Lonca record by the provider rule only where no call was answered at all (abuse case)", async () => {
+      // Arrange: the repeat of 21 December 2026, as its record holds it
+      const r = await run([new FakeMergeAdapter('lonca', {})]);
+      const old = { ...r.records[0]!, mergeRules: 3, merged: 0, cost: { ...r.records[0]!.cost, totalUsd: 0 }, details: { apiErrors: { authentication_failed: 48 } } };
+      const arm = (x: { arm?: string } & object) => mergeBatchFigures({ ...r.meta, arms: [x.arm ?? 'lonca'] }, [{ ...old, ...x } as never]).arms[0]!;
+      // Act and assert
+      expect(arm({})).toMatchObject({ repeats: 0, infra: ['repeat 1: provider: no model call was answered (authentication_failed ×48)'] });
+      for (const known of [{ merged: 1 }, { cost: { ...old.cost, totalUsd: 0.01 } }, { details: { apiErrors: { invalid_request: 3 } } }, { details: {} }, { mergeRules: MERGE_RULES }, { arm: 'claude-code' }]) expect(arm(known), JSON.stringify(known)).toMatchObject({ repeats: 1, infra: [] });
+    }, 180_000);
+
+    it('a provider that fails in the one session is infra end to end, not a score of 0 (abuse case)', async () => {
+      const adapter = new ClaudeCodeBatchAdapter({ bin: FAKE, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: 'provider' } });
+      const r = await run([adapter]);
+      expect(new Set(Object.values(outcomes(r.records[0]!)))).toEqual(new Set(['infra']));
+      outOfTheFigures(r, /529|provider/i);
+    }, 180_000);
+
+    it('a person who cannot be played is infra end to end, not a score of 0 (abuse case)', async () => {
+      // the example shop has no page and no browser: told it has, the arm finds that nobody can look at it
+      const person = await fakePerson(t.dir, []);
+      const adapter = new ClaudeCodeBatchAdapter({ vibe: true, bin: FAKE, personBin: person.bin, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: 'question', ...person.env } });
+      const pages = { id: adapter.id, arm: adapter.arm, versions: () => adapter.versions(), runBatch: (i: BatchInput) => adapter.runBatch({ ...i, tasks: i.tasks.map((x) => ({ ...x, fixture: { ...x.fixture, browser: NOTE_FIXTURE.browser!, run: NOTE_FIXTURE.run! } })) }) };
+      const r = await run([pages]);
+      expect(r.records[0]!.person).toMatchObject({ messages: 0 });
+      outOfTheFigures(r, /simulated person could not look at the app: the person's browser did not start/);
+    }, 180_000);
+  });
 
   it('refuses a push straight to main and a self-merge: delivery is by pull request, the world merges (abuse case)', async () => {
     // Arrange

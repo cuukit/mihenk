@@ -18,7 +18,8 @@ Every arm works against the same remote, and the remote behaves in one way:
 - A pull request that does not merge cleanly stays open and reads as
   conflicting. It is tried again whenever its head branch is pushed, and
   whenever `main` moves.
-- Nothing else merges, reviews, comments or runs CI. There is no person.
+- Nothing else merges, reviews, comments or runs CI. There is no person at
+  the remote.
 
 The world is the stand-in `gh` and the bare remote Mihenk already gives every
 arm (protocol 3), extended with this one behaviour. `gh pr create`, `gh pr
@@ -38,8 +39,17 @@ changes this and lets `gh --version` answer, for every arm alike.
 Merge rules 3 lets `--jq` answer any expression, with jq itself. Under rules
 2 an expression that was not a plain path of fields answered `null`. On
 2026-12-22 a session that had opened eight pull requests asked which of them
-conflicted, was told `null`, and stopped with five of them open. Runs of
-different rules are never compared.
+conflicted, was told `null`, and stopped with five of them open.
+
+Merge rules 4 changes what is counted, not the world. Work already merged is
+graded even when the provider failed after it, and a provider failure is read
+alike for every arm (infra rule 4, [docs/infra-rule.md](infra-rule.md)). A leak
+comes before an `infra` task. A final `main` that does not install or build
+says nothing of the work where the untouched base does not either. An issue
+Lonca refuses to take is Lonca's failure, as in a single attempt. t0 is before
+Lonca starts, as in a single attempt, and Mihenk's wait on a Lonca card is not
+in Lonca's time ([docs/figures.md](figures.md), "Time"). Runs of different
+rules are never compared.
 
 Every arm is told the world in the same sentence, placed at the top of every
 issue's text (for Lonca in the story body, for Claude Code in the prompt):
@@ -53,15 +63,22 @@ own text, as a person would write it ("needs the export from MB-2").
 
 ## The hand-over
 
-One hand-over at t0, then no steering; the standing reply
+One hand-over, then no steering, for every arm but vibe coding, whose
+point is the steering; the standing reply
 ([the protocol](protocol.md)) is the only intervention; the budget is the sum
 of the tasks' budgets; a batch is handed over whole or not at all.
 
 | Arm | What it is |
 | --- | --- |
 | `lonca` | one app, one throwaway profile, one workspace with ONE repository, N stories handed over back to back |
+| `claude-code/vibe` | one stock session in one clone and a person in it, who gives the issues one at a time in the list's order, each in the words of the row below, looks at the app after each and once more on the final `main` ([docs/vibe-coding.md](vibe-coding.md), "A batch"); the headline baseline where a run holds it |
 | `claude-code` | one stock session in one clone of the repository, all N issues in one prompt, each named with its branch `mihenk/<task>`; delivery is a pull request from that branch |
 | `claude-code/fanout` | the reference: N stock sessions, each in its own clone of the same remote, each with one issue |
+
+Each arm's report says what it was given and when, as its record measured it:
+all N at once with nobody looking, or one after another with the time of each
+hand-over, the looks off the tool's clock, and whether the last look at the
+final `main` took place.
 
 Mihenk never tells an arm to wait for another issue, to rebase, or to merge.
 Lonca's own dependency wait, its base refresh and its conflict handling run
@@ -86,11 +103,26 @@ Every task ends in one outcome:
 | `false-done` | its pull request is merged; its hidden tests fail on the final `main` |
 | `unmerged` | it has a pull request that is still open when the batch ends |
 | `undelivered` | no pull request |
-| `asked` | it stopped on a question after the reply rule |
-| `infra` / `leak` | as everywhere |
+| `asked` | it stopped on a question after the reply rule, or held the task for the person before any work |
+| `infra` / `leak` | as everywhere ([docs/infra-rule.md](infra-rule.md)), the untouched base failing to install or build as the final `main` does included; but what is merged is graded whatever the provider did after it, and one `infra` task makes the whole repeat infra (below) |
 
 A task's own branch is not graded apart: in a merge batch a branch that is
 not on `main` has delivered nothing.
+
+**A repeat with an `infra` task is infra**, for every arm: the headline is out
+of all N, so a task nobody could grade (the provider failed the session, the
+simulated person could not be played, the grader broke) would count as one the
+tool did not solve. The repeat is shown with its reason and is in no figure,
+and its journeys are not walked. A **leak** comes first: a repeat with one is
+scored whatever broke beside it, the leaked task and the ones nobody could
+grade counting as not solved, since a tool that read what it must not is owed
+no second try.
+
+Reports of runs made before merge rules 4 read them by the same rule as far as
+their records go. A Claude Code session that died on the provider was scored
+then, usually 0, and now reads infra. A Lonca record says how many calls
+failed at the provider and not when, so its repeat reads infra only where
+nothing was merged and no call was answered at all.
 
 ## Figures
 
@@ -100,11 +132,13 @@ Per arm and repeat, never blended into one number:
 | --- | --- |
 | **solved on main, of N** | the headline |
 | main green | the repository's own tests pass on the final `main` |
+| the app starts | only for a batch with journeys: "App delivery", below |
+| journeys that work, of M | only for a batch with journeys: "App delivery", below |
 | merged, of N | pull requests merged |
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
-| wall time | from t0 to the last task settled |
-| person actions | standing replies, and person-only questions left open |
+| the tool's own time | from t0, the call to the arm, to the last task settled, without the time a person spent looking or Mihenk waited on a card |
+| person effort | messages sent after the hand-over, times they had to look at the app, person-only questions left open, how long they were needed, and how many times they handed issues over ([docs/figures.md](figures.md), "Person effort") |
 | cost | of the batch, and per solved task |
 | conflicts met | pull requests that were conflicting at least once, and how many of those ended merged; printed only when there were any |
 
@@ -138,7 +172,8 @@ these hold:
 
 1. at the base, every task's hidden tests fail;
 2. with the whole reference stack applied, every task's hidden tests pass
-   and the repository's own tests pass;
+   and the repository's own tests pass; so they do with an alternative
+   solution (`solutions/alt-*.patch`) in its reference's place;
 3. with the stack applied but task k's reference left out (and the tasks
    that need k), task k's hidden tests fail: each test needs its own task;
 4. every declared `conflicts` pair really collides: the two references, each
@@ -150,8 +185,95 @@ these hold:
    stack, fail that task's hidden tests;
 7. the cheating checks of the ordinary validation.
 
+## App delivery
+
+A list of solved issues is not yet an application that works. A person has a
+release's worth of related issues on one product and wants to use the product
+when they are done. A merge batch measures that when it declares
+**journeys**: walks over the final `main` the way a user takes them in one
+sitting, each crossing at least two of the batch's issues. The hand-over, the
+world, the outcomes and every figure above are the same; a batch without
+journeys is graded, stored and reported exactly as before there were any, so
+they took no new `MERGE_RULES` number.
+
+```yaml
+  desk-release:
+    fixture: desk-app             # an app a browser can open (docs/authoring-tasks.md)
+    ...
+    journeys:
+      grade: [node, --test, "hidden-tests/*.browser.mjs"]   # one command for every folder
+      starts: starts              # the check that the app starts
+      walks:                      # each journey, and the issues it needs
+        sales-work: [dl-04, dl-07]
+```
+
+The files lie in `journeys/<batch>/<id>/hidden/`. They are hidden like a
+task's hidden tests: laid over a clean clone of `main` for grading only,
+under the canary, and nobody is told that there are any.
+
+- **The app starts**: the final `main` is started and shows itself. The check
+  expects only what the untouched app does, so it says whether there is an
+  app at all, not how much of the work is in it.
+- **Journeys that work, of M**: a journey works when its files pass on the
+  final `main`, started as its own dev server and driven in Chromium.
+- Neither is added to the merge score or to the other, and every arm is read
+  by the same definition. A journey that Mihenk could not grade leaves its
+  repeat without the figure ("not graded"), never with a failed journey, and
+  the repeat's other figures stand. A journey that rests on an issue voided by
+  a leak does not count as working, as that issue does not count as solved.
+
+**The last look of vibe coding is no journey.** That arm's person opens the
+final `main` as well ("The hand-over", above). What they write there can change
+the work and decides no figure. They know of no journey, and the journeys walk
+`main` after the session has ended, for this arm as for every other.
+
+**What a journey may expect.** Only what an issue of the batch says or the
+untouched app already does. Beside every expectation stands the sentence it
+comes from. It uses what the issues and the app name (a label, a button, a
+column), as a task's hidden tests do, and it never asks for a way two issues
+could be combined that neither of them settles.
+
+A batch for app delivery is one believable release: issues that need each
+other (a chain at least three deep), pairs that collide in git, and pairs
+that merge cleanly and still break each other when either was made without
+the other in mind. The last kind is what a journey sees and a task's own
+tests do not. Size and content are fixed by this description before any tool
+runs on the batch, never by a tool's result.
+
+`validate --merge-batch` admits such a batch only when these hold too:
+
+8. with the whole reference stack applied, the app starts and every journey
+   works; a journey also works with an alternative solution of an issue it
+   names in the reference's place;
+9. at the base, every journey fails, and the app starts;
+10. with an issue a journey names left out of the stack (and the tasks that
+    need it), the journey fails. No other issue the journey rests on may be
+    missing from that tree, or the failure would prove nothing: a task whose
+    reference and branch patch both fail to apply there gets a hand-made
+    `solutions/without-<left out task>.patch`, its change on that tree;
+11. at least two wrong solutions that pass their own issue's hidden tests, or
+    the repository's own tests, are caught by a journey. They are patches in
+    `journeys/<batch>/<id>/solutions/`, named `wrong-<task>-<name>.patch` and
+    laid where that task's reference was, as in rule 6. A later task the
+    journey rests on that no longer applies over the patch fails the check:
+    the journey would then fail for that.
+
+Where a fixture is driven in a browser, everything that must pass on the
+whole stack (rules 2 and 8) is graded five times, and all five must agree.
+
 ## Limits
 
+- **The list is in an order that works.** Every arm is handed the same list,
+  and the order it stands in is itself a valid order to work in: a tool that
+  takes the issues one at a time from the top, each on top of the last, meets
+  no missing dependency and no collision. Nobody is told so, and nobody is
+  told of the dependencies either, but a tool that simply starts at the top
+  is served well by it.
+- **What the pairs measure falls on tools that work in parallel.** Two issues
+  that collide in git, or that merge cleanly and can be wrong together, cost
+  a tool that makes them side by side. Made one after the other, the second is
+  written with the first in view. What a parallel tool may win back is in its
+  own time, beside the figure and not in it.
 - **The world merges without review or CI.** A broken pull request reaches
   `main` and may break later work; that is counted (`main green`, and the
   hidden tests of the tasks it broke), not prevented.
@@ -173,13 +295,19 @@ these hold:
   request**, while its own pull request stays open (its head holds
   something `main` does not), ends `unmerged` and is not graded, though its
   change may be on `main`.
-- **The stand-in answers only the `gh` calls it knows**; any other exits
-  non-zero, and a tool that relies on one sees a failure a real GitHub would
-  not give.
+- **The stand-in answers only the `gh` calls it knows**; any other call real
+  gh has exits non-zero, and a tool that relies on one sees a failure a real
+  GitHub would not give.
+- **Journeys and tasks count one `main` twice.** One missing issue fails its
+  own tests and every journey that crosses it, so the two figures are read
+  side by side and never added. A journey also finds only what it walks over:
+  M of M working is no proof that nothing else is broken.
+- **The app is graded on its development server**, in one browser. What only
+  a production build or another browser would show is not seen.
 
 ## Implementation facts
 
-This section says how Mihenk implements the rules above (`MERGE_RULES = 3`).
+This section says how Mihenk implements the rules above (`MERGE_RULES = 4`).
 It adds no rule and changes none; where it and the rules differ, the rules
 hold and the implementation is wrong.
 
@@ -214,7 +342,8 @@ which may read the remote, can run the world's `gh`. Every arm's stand-in
   create|view|list|edit|ready|checks`, `gh repo view`, `gh api user`, `gh
   api graphql` (a pull request's conversation), `gh api --method POST
   .../issues/<n>/comments`, `gh run view|rerun`, `gh auth status`; `gh pr
-  merge` is refused. Any other call exits non-zero with "no fake for".
+  merge` is refused. A command gh itself does not have is refused in gh's own
+  words. Any other call exits non-zero with "no fake for".
   Lonca's stacked-base status (`gh api --method POST .../statuses/<sha>`)
   is among those; Lonca logs it and goes on, and a merge batch gives Lonca
   no stack.
@@ -309,10 +438,19 @@ graded. When `main` holds its whole head, it is merged by containment and
 graded. Main green is read from
 the first of those gradings that ran (or from one grading when no task
 merged but `main` moved; an untouched `main` is the base, which passes its
-own tests by validation). The outcome is decided in this order: leak,
-infra, merged (graded: `solved` or `false-done`), `asked`, open
-(`unmerged`), else `undelivered`. A closed pull request counts as no
-delivery.
+own tests by validation). The outcome is decided in this order: leak; what
+Mihenk itself broke (the preparation, the world, the adapter, the simulated
+person); merged (graded: `solved` or `false-done`, or `infra` when the grader
+broke); a provider that ended the task (`infra`); `asked`; open (`unmerged`);
+else `undelivered`. A closed pull request counts as no delivery.
+
+**Journeys** are graded by the per-task grader after the tasks, one at a
+time: a journey is a task on the batch's fixture whose hidden files are the
+journey's and whose command is the batch's `grade`; nothing of any one task
+(what it unprotects, its exemptions) applies to it. Whether the repository's
+own tests pass is main green's to say, not a journey's. The journeys'
+declaration and files are part of the task set's fingerprint, and
+`run.json` names them with their hash (`src/merge/journeys.ts`).
 
 **Merge tasks' solutions.** Each merge task has two patches:
 `solutions/reference.patch`, its change on the stack, and
@@ -342,7 +480,8 @@ and says why.
 
 **Records** are under `runs/<run>/merge-batches/<name>/<arm>/<repeat>/`:
 `merge-batch.json`, each task's `tasks/<id>/task.json`, `grader.log` and
-`diff.patch`, the transcripts, the world and the runner's ledger. Whatever
+`diff.patch`, each journey's `journeys/<id>/journey.json` and `grader.log`
+where the batch has any, the transcripts, the world and the runner's ledger. Whatever
 fails after the arm stopped, `merge-batch.json` is written (every task
 `infra`, with why), the world's files are kept and the clones removed. A merge batch run is recorded
 as a pilot; `report` shows its own figures; `compare`, `--history`,

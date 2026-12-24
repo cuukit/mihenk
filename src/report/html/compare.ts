@@ -4,8 +4,9 @@ import { diffDomain, intervalStrip, axisRow } from './charts.js';
 import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
-import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
-import { repeatableLines } from '../terminal.js';
+import { conditions, limitLines, INFRA_RULE, PLAYED_PERSON_RULE, reasonsOf, supersededFlag } from './run.js';
+import { headlineBaseline, VIBE_ARM } from '../../figures/names.js';
+import { humanEffortLine, repeatableLines } from '../terminal.js';
 import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { SCORE_NAMES, SCORE_TITLES, scoreValueText, type MeasurementScore } from '../../figures/scores.js';
 
@@ -54,14 +55,15 @@ export function renderComparisonHtml(c: Comparison): string {
     const st = b > a ? badge('bad', '✗', 'more') : b < a ? badge('ok', '✓', 'fewer') : badge('quiet', '=', 'same');
     return html`<tr><th scope="row">${word}</th><td class="num">${a}</td><td class="num">${b}</td><td>${st}</td></tr>`;
   };
+  const sentinel = c.headers.b.names[headlineBaseline(Object.keys(c.headers.b.names))];
   const title = `B minus A: ${pts(p.difference)} ${interval(p.interval, true)}, margin ${p.margin}`;
   const body = html`<section class="first" id="runs"><h2>The two runs</h2>
 ${supersededFlag(c.headers.a)}${c.headers.b.superseded !== c.headers.a.superseded ? supersededFlag(c.headers.b) : ''}
 <p>A comparison is made only between runs on the same task set and model setting, made under the same protocol by the same Mihenk build, prompts, prices, infra rule and sealed state; Mihenk refuses any other unless forced. It reads the <span data-figure="set">${SET_WORDS[c.set]}</span>, ${c.track} tasks.</p>
 ${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad', '✗', 'FORCED')}: ${f}. The runs are not comparable as made; no verdict is given.</p>`)}
 <div class="side">
-<div><h3>A: <span class="id">${c.a.run}</span>, arm <span class="id">${c.a.arm}</span></h3>${conditions(c.headers.a, [c.a.arm])}</div>
-<div><h3>B: <span class="id">${c.b.run}</span>, arm <span class="id">${c.b.arm}</span></h3>${conditions(c.headers.b, [c.b.arm])}</div>
+<div><h3>A: <span class="id">${c.a.run}</span>, ${c.a.name}</h3>${conditions(c.headers.a, [c.a.arm])}</div>
+<div><h3>B: <span class="id">${c.b.run}</span>, ${c.b.name}</h3>${conditions(c.headers.b, [c.b.arm])}</div>
 </div>
 <div class="stone" data-figure="paired">
 <p class="label">B − A, the per-task difference in solve rate, in points, paired on ${p.tasks} tasks, with its 95% interval</p>
@@ -78,6 +80,7 @@ ${c.forced.map((f) => html`<p class="flag bad" data-flag="forced">${badge('bad',
     signed: true,
   })}</div>
 <p class="facts">Margin δ ${p.margin} points, declared with run B before it ran. ${SCORE_TITLES.task}s: A ${score(c.a.score)}${sideFlags(c.a)}, B ${score(c.b.score)}${sideFlags(c.b)}. Interval: ${p.method}.</p>
+<p class="facts" data-figure="person-effort">Person effort: A ${humanEffortLine(c.a.effort)}; B ${humanEffortLine(c.b.effort)}.</p>
 <p>${verdictBadge(p.verdict)}${reasonsOf(p)}</p>
 ${c.missing.length ? html`<p class="flag" data-flag="missing-tasks">${badge('warn', '!', 'incomplete')}: ${c.missing.length} task(s) both runs planned have no counted attempt on one side: ${c.missing.map((m, i) => html`${i ? ', ' : ''}${m.heldOut ? 'a held-out task' : html`<span class="id">${m.task}</span>`}`)}.</p>` : ''}
 <p class="facts">“Not worse” needs the whole interval above −δ, “better” above 0, “worse” below 0; anything else is inconclusive, never “no difference”. No verdict is given below ${MIN_PAIRED_TASKS} paired tasks, on a zero-width interval, or when either run is unfinished, a subset or incomplete.</p>
@@ -116,13 +119,13 @@ ${
 ${held.length ? html`<p>Held-out tasks, aggregates only: ${held.length} paired, mean change ${pts(heldDiff)} points; ${held.filter((t) => t.difference < 0).length} fell, ${held.filter((t) => t.difference > 0).length} rose.</p>` : ''}
 </section>
 <section id="limits"><h2>Limits</h2>
-<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}<li>The headline baseline (claude-code) is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
-<p>${INFRA_RULE}</p>
+<ul class="plain limits">${limitLines(c.headers.b).map((l) => html`<li>${l}</li>`)}<li>The headline baseline${sentinel ? ` (${sentinel})` : ''} is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
+<p>${INFRA_RULE}${[c.a.arm, c.b.arm].includes(VIBE_ARM) ? ` ${PLAYED_PERSON_RULE}` : ''}</p>
 </section>`;
   return page({
     title: `Mihenk compare ${c.a.run} and ${c.b.run}`,
     heading: 'Mihenk comparison',
-    sub: html`A <span class="id">${c.a.run}</span> (${c.a.arm}) against B <span class="id">${c.b.run}</span> (${c.b.arm}), task set ${c.taskset.version} <code>${short(c.taskset.fingerprint)}</code>, ${when(c.headers.b.startedAt)}`,
+    sub: html`A <span class="id">${c.a.run}</span> (${c.a.name}) against B <span class="id">${c.b.run}</span> (${c.b.name}), task set ${c.taskset.version} <code>${short(c.taskset.fingerprint)}</code>, ${when(c.headers.b.startedAt)}`,
     body,
   });
 }

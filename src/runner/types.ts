@@ -1,4 +1,5 @@
 import type { AttemptReply, Claim, ModelUsage } from '../adapters/types.js';
+import type { PersonReport } from '../person/person.js';
 import type { DependencyChange } from '../grader/manifests.js';
 import type { Evidence } from '../grader/evidence.js';
 import type { Outcome } from '../grader/outcome.js';
@@ -23,6 +24,8 @@ export type TaskMeta = {
   source?: TaskSource;
   /** A gate command already fails on the untouched base (task.yaml gate_red_at_base). */
   gateRedAtBase?: boolean;
+  /** Its fixture's app is one a browser opens, and its hidden tests may (fixture.yaml `browser`); absent on every other task. */
+  browser?: true;
   /** A held-out trap (task.yaml `heldout: true` on a trap); absent on every other task, and in runs stored before it existed. */
   heldout?: boolean;
   /** Its hidden tests and solutions were sealed (encrypted) when the run started; plain files lie readable on disk. Absent in runs stored before it was recorded: not known. */
@@ -172,6 +175,8 @@ export type MergeBatchMeta = {
   name: string;
   tasks: string[];
   budget: { minutes: number; usd?: number };
+  /** The journeys walked on the final main, and the hash of their files; only on a batch that declares them. */
+  journeys?: { hash: string; walks: { id: string; needs: string[] }[] };
 };
 
 export type GraderSummary = {
@@ -210,8 +215,12 @@ export type AttemptRecord = {
   claim: Claim | null;
   error?: string;
   question?: string;
-  /** The standing replies the tool was given (docs/protocol.md); absent: none, or a run made before protocol 2. */
+  /** What the tool was told after the hand-over (docs/protocol.md): the standing replies, or the simulated person's messages; absent: none, or a run made before protocol 2. */
   replies?: AttemptReply[];
+  /** The vibe coding arm's simulated person: what they did, their model and their own cost, which is in no figure of the tool's (docs/vibe-coding.md). */
+  person?: PersonReport & { costUsd: number | null };
+  /** How long a person was needed, in ms from the hand-over to the last thing they had to do (runner/person-time.ts); absent: not recorded. */
+  neededMs?: number;
   branch: string | null;
   where: 'remote' | 'clone' | null;
   usage: ModelUsage[];
@@ -235,7 +244,7 @@ export type AttemptRecord = {
   /** Earlier tries of this attempt that ended as infra, kept under infra-try-<k>/. */
   infraRetries: number;
   /** The earlier infra tries' cost, so money spent on them is reported, never lost. */
-  infraTries?: { reason: string; costUsd: number | null }[];
+  infraTries?: { reason: string; costUsd: number | null; /** the simulated person's, where the try had one */ personCostUsd?: number | null }[];
   startedAt: string;
   endedAt: string;
   /** Runner monotonic timer around adapter.run alone. Absent on earlier runs. */

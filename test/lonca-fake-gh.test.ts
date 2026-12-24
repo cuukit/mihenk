@@ -61,4 +61,27 @@ describe('the stand-in gh', () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain('no fake');
   });
+
+  it("refuses a command gh does not have in gh's words, and it is no gap; a real one it cannot answer is (abuse case)", async () => {
+    // Arrange
+    const log = path.join(t.dir, 'gh-state', 'gh-calls.jsonl');
+    const last = async () => JSON.parse((await readFile(log, 'utf8')).trim().split('\n').at(-1)!) as { unknown?: boolean; failed?: boolean };
+    for (const [argv, words] of [
+      [['pr', 'mrege'], 'unknown command "mrege" for "gh pr"'],
+      [['prr', 'list'], 'unknown command "prr" for "gh"'],
+      [['run', 'lst', '--json', 'x'], 'unknown command "lst" for "gh run"'],
+      [['constructor', 'x'], 'unknown command "constructor" for "gh"'],
+    ] as const) {
+      // Act
+      const r = await gh([...argv]);
+      // Assert
+      expect(r, argv.join(' ')).toMatchObject({ code: 1 });
+      expect(r.stderr).toContain(words);
+      expect(await last()).not.toHaveProperty('unknown');
+    }
+    for (const argv of [['pr', 'merge', '1'], ['issue', 'list'], ['workflow', 'whatever'], ['release', 'list'], ['pr', '--nonsense']]) {
+      await gh(argv);
+      expect(await last(), argv.join(' ')).toMatchObject({ unknown: true });
+    }
+  });
 });

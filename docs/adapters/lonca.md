@@ -32,7 +32,8 @@ login-shell wrapper.
    does not start.
 2. **The story.** The issue becomes `issues/local/MH-1/MH-1.md`: the bullets
    under an "Acceptance criteria" heading become the author's criteria
-   (`e2e: false`), the rest is the story's text.
+   (`e2e: false`, or `true` on a fixture with a browser, see "The E2E
+   stage"), the rest is the story's text.
 3. **Launch.** `open -n -g -a <app> --env … --args --remote-debugging-port=<free port> --use-mock-keychain`,
    hidden (`LONCA_E2E_HIDDEN=1` with an absolute `LONCA_E2E_TMP`). Not the
    binary as a child of Mihenk: Lonca's seat check would then refuse the MCP
@@ -84,14 +85,23 @@ login-shell wrapper.
 | `repos[0].gate.rerun_spec` | `fixture.test_file`, unchanged; only when the fixture has one (below) |
 | `repos[0].gate.rerun_prepare` | `fixture.test_prepare`, unchanged; only when the fixture has one, which it may only beside `test_file` (below) |
 | `repos[0].tests` | `match`: the leading words of `fixture.test` (`^node\s+--test(\s\|$)`); `forbidden`: none; `guide`: the test and gate commands, and, when the task says `gate_red_at_base`, the same sentence the Claude Code arms get in `CLAUDE.local.md` (the shared renderer, `src/adapters/repo-facts.ts`): some checks already fail on the base and a failure the change did not cause is not the tool's to fix |
-| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run` |
+| `repos[0].run`, `run_ports` | `fixture.run.command` as a shell line, `PORT` from a pool of one port: `AttemptInput.port` when the runner gives one (each concurrent attempt its own), else a free one; only when the fixture has `run`. In a merge batch on a fixture with a browser the pool is 5 free ports, since Lonca works on several issues at once and each task's app needs its own |
+| `repos[0].e2e` | `{}`: every setting at Lonca's default; only when the fixture has `browser` |
 | `agents` | `claude-stage` (terminal stage agents: `claude --permission-mode auto --setting-sources project,local --strict-mcp-config {{model}} {{hooks}} {{systemPrompt}} {{readDirs}}`) and `claude-lead` (the leads: `claude` and placeholders only, as Lonca requires) |
 | `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
 | `orchestration.stage_agents.*` | model and effort from `models.roles.<role>`, else `models.default` |
 | `orchestration.workspace_lead` | `claude-lead`, `models.roles.lead`, transport `cli`; the task leads take the same |
 | `orchestration.concurrency` | 1 |
 
-No `e2e` block: fixtures carry no E2E routine, so Lonca has no E2E stage.
+**The E2E stage.** On a fixture that says `browser: playwright` the config
+has an empty `e2e` block, which with `run` and `run_ports` turns Lonca's E2E
+stage on: Lonca starts the app on a port of the pool, and its own runner
+opens scenarios its `test_scenario` role writes in the Chromium of
+Playwright's cache. No routine, no scenario and no sign-in is written for
+it. A criterion's E2E switch is what a person gets who leaves the story form
+as it opens: on where the repository has an `e2e` block, off elsewhere. The
+criteria Lonca infers itself are its own to mark. A fixture without
+`browser` has no `e2e` block, so no E2E stage.
 
 **`rerun_spec`.** The frozen config carries the fixture's `test_file`, the
 repository's own command for one test file (`{{file}}`: its path from the
@@ -167,20 +177,22 @@ first in the gate and is named in the tests guide.
 | stage `watch` (PR open in the stand-in gh) or `done` | `done` |
 | in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
 | question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary) |
-| paused for a variable (`pause.by: variables`) | `asked` |
 | question `loop`, `retries`, `timeout`, `e2e-unverified` | `gave-up` |
-| another pause, status `done` before a PR | `gave-up` |
+| paused, with a question open (`pendingCards` has `question`) | what that question's kind says in this table, whoever paused the task |
+| paused, held for a variable (`pendingCards` has `variableAsks`) | `asked` |
+| paused by one of Lonca's leads, no question open, with nothing changed in the task's branch or worktree | `asked`, with the reason the lead wrote for the person (below) |
+| any other pause, status `done` before a PR | `gave-up` |
 | question `environment`, `base-sync`, `remote-branch`, `pr-closed`, `dependency-ended`, `dependency-cycle`, `bases-conflict` | `gave-up` with the question's text and evidence (table below); `infra` only through a gap in the stand-in gh |
 | a kind not in this table | `error` naming it (`stuck`), so a new kind is seen |
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
 | `signal` aborted | `error: aborted` |
 | the package manager Lonca's setup will pick (by lock file) does not start in the clone with Lonca's PATH (`<manager> --version`), checked before the launch | the adapter throws: `infra`, `details.installerProblem` |
-| launch, DevTools, MCP or hand-off failed **before** a successful hand-off | the adapter throws: `infra` |
+| launch, DevTools, MCP, the client or a hand-off failed **before** every task was handed off (the preflight had passed) | `error` with the reason (`stuck`), in a merge batch `gave-up` for every task; `details.failureBeforeHandOff` keeps the stack |
 | after the hand-off: the app crashed, an MCP call timed out | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
 | `task_status` unreadable 15 times in a row (spaced reads, below), and the app's process had exited | `gave-up`, the error says the app had exited; `details.unreadableStatus` |
 | `task_status` unreadable 15 times in a row, and the app's process still running | the adapter throws: `infra` (Mihenk could not reach an app that had not stopped); `details.unreadableStatus` is kept in the record |
 
-**Outside stops, by kind** (Infra rule version 2). Lonca's questions carry
+**Outside stops, by kind**. Lonca's questions carry
 free text and an optional place, never a structured cause, and the text can
 hold what a test, a dev server or a model wrote, so it is never read for a
 provider signature. Each kind was checked in Lonca's source against what
@@ -189,25 +201,51 @@ stand-in gh, one task) can produce:
 
 | Kind | What raises it in Lonca | Can Mihenk's setup cause it? | Claim |
 | --- | --- | --- | --- |
-| `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and the attempt is the harness's (the adapter throws: `infra`, `details.ghGaps`). A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
+| `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and a stop that names the call is the harness's (the adapter throws: `infra`, `details.ghGaps`). A command gh itself does not have is no gap: the stand-in refuses it as gh does. A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
 | `pr-closed` | the PR was closed without merging | Only the stand-in gh can close one; the same gh-gap rule applies | `gave-up` |
 | `base-sync` | retired kind (kept for old records) | No | `gave-up` |
 | `remote-branch` | setup found a branch of the task's name already on the remote | No: the bare remote is fresh and holds only `main` | `gave-up` |
 | `dependency-ended`, `dependency-cycle`, `bases-conflict` | dependencies between tasks | No: an attempt hands off one task with no dependencies | `gave-up` |
 
+**A pause.** `task_status` says that a task is paused, not by whom or why. Its
+`decisions`, the newest twenty entries of Lonca's decision log, do: a lead's
+own pause is `leads-pause`, with the lead as `actor` and the reason that the
+paused card shows the person. A lead that pauses a task before any work and
+says why has done what a Claude Code session does when it changes nothing and
+says that it did not begin, so it is `asked` by the same test
+(docs/fairness.md, "The `asked` heuristic"). "Nothing changed" is read with git
+(`src/adapters/lonca/work.ts`): no branch of the task differs from the main it
+was cut from, and `git status` in its worktree is empty. It stays `gave-up`
+over any change; where git cannot say; where the branch was cut from another
+task's unmerged work; where the log names no lead or no reason (load control's
+pause has none, and a pause older than twenty entries is not in the list).
+Transcripts are never read for it, so such a stop counts against Lonca. A
+proposal the task does not wait for (`proposedDecision`, `proposedVariables` and
+their kin) is no question.
+
 **Provider errors.** Lonca keeps a stage run's error as text only
 (`ai/streamJson.ts`), and no field in `task_status` or `pipeline_run` says a
-run failed on the provider. So after the hand-off Lonca never gets `infra`
-for a provider outage, while the Claude Code arms do (from Claude Code's
-structured `api_error` signal). `details.apiErrors` counts the API-error
-messages Claude Code wrote into the attempt's transcripts, by kind, as
-evidence for a human; it does not change the outcome. docs/fairness.md lists
-this asymmetry.
+run failed on the provider. The adapter therefore reads it where it reads it
+for Claude Code, in the transcripts Claude Code writes for each of Lonca's
+sessions, by the one rule for every arm (docs/infra-rule.md): a task that
+opened no pull request and whose last model call failed at the provider is
+claimed `provider-error`, and Lonca's own words for the stop are kept in
+`details.stoppedAs`. In a merge batch a task's sessions are those that ran in a
+folder named after its story (its worktree, its story folder) and its task
+lead's, in `leads/lead-<task id>` (`targetKey` in Lonca's
+`orchestrator/lead/machine/rules.ts`; `lonca.db` says which story the id is).
+The workspace lead's, in `leads/ws-<workspace id>`, count for every task. Only
+calls up to the moment the stop was first seen can be why it stopped.
+`details.apiErrors` counts the API-error messages by kind, as evidence.
 
 A stop counts only while the question waits for the person: `consulting`
 (the leads hold it) is still running, and a stop must hold for 60 s with no
-new event before it is final (5 s with the leads off), since the leads may
-still take it up.
+new event of its own task before it is final (5 s with the leads off), since
+the leads may still take it up. Another task's events do not start the wait
+again. That wait is Mihenk's: where the stop was a card, answered or left
+open, or a lead's pause for the person, it is not in Lonca's time (docs/figures.md, "Time"). A card dates from
+when it was first seen, which is before the wait (docs/figures.md, "Person
+effort").
 
 **The standing reply** (docs/protocol.md). When a stop that holds maps to
 `asked` and the task is not a trap (`AttemptInput.replies` is set), the
@@ -217,8 +255,9 @@ adapter reads `list_cards {}` and finds the task's `question` card:
   `details.replyStop` says why. In Lonca 12.5.7 an outside assistant may
   answer only a `needs-human` question that is not the person's own, or a
   `timeout`/`retries` one, while the task is awaiting or looped
-  (`orchestrator/core/operatorAnswer.ts`); a `stage-agent-input` question
-  or a variable pause is the person's.
+  (`orchestrator/core/operatorAnswer.ts`); a `stage-agent-input` question,
+  an ask for a variable and anything on a paused task are the person's. Mihenk
+  never resumes a paused task: that would be steering it.
 - with `options`: `answer_card {task, option}` with the option marked
   `recommended: true`, else the first. Lonca 12.5.7 marks none: an option is
   `{ id, label }` (`answerOptions` in `operator/view.ts`, from
@@ -323,11 +362,12 @@ does the same for the clone, and forgets it afterwards.
 - The leads' effort and model come from `roles.lead`; the task leads have no
   separate role.
 - `budget.usd` is checked once a minute, from the transcripts.
-- An outside stop is the tool's unless Mihenk's stand-in gh had a gap; a
-  provider outage after the hand-off counts against Lonca (see "Provider
-  errors").
+- An outside stop is the tool's unless Mihenk's stand-in gh had a gap or the
+  provider ended the work (see "Provider errors"). Lonca runs its agents
+  apart, so a call that failed for one task while others got answers is the
+  provider's only when neither its own lead nor the workspace lead was
+  answered after it.
 - Only one release (12.5.7) has been driven. The renderer's operator calls,
   `task_status`'s shape and the database columns read in `db.ts` are
-  Lonca's internals and may change between releases; a change shows as an
-  `infra` attempt (before the hand-off), a `stuck` one (after it), or as an
-  empty `details.lonca`.
+  Lonca's internals and may change between releases; a change shows as a
+  `stuck` attempt or as an empty `details.lonca`.

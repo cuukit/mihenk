@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  An independent benchmark for AI coding harnesses.
+  An open benchmark for AI coding harnesses.
 </p>
 
 *Mihenk* is the Turkish word for a touchstone: the stone a goldsmith rubs gold
@@ -35,22 +35,34 @@ tool's.
 
 ## Status
 
-Mihenk 0.1 runs end to end: it proves tasks, runs them through three arms,
-grades the branches and reports the figures below. It was started to measure
-[Lonca](https://cuukit.com) on every release, and is built so that any tool
-can be put under it.
+**0.9 is the first stable release.** It proves tasks, runs them through its
+arms, grades the branches and reports the figures below. The commands, the task
+format and the measurements are settled; a change to any of them is a new
+version, listed in the [changelog](CHANGELOG.md).
+
+**Who makes it.** Mihenk is made by Cuukit, which also makes
+[Lonca](https://cuukit.com), one of the tools it measures. It was started to
+measure Lonca on every release, and is built so that any tool can be put under
+it. The rules, the open tasks with their hidden tests, and the differences that
+remain between the arms are all public, so that you can check them rather than
+trust us ([fairness](docs/fairness.md)).
 
 What is not there yet, said plainly:
 
 - **No public figure has been produced.** One needs the held-out set, the full
-  tier, sealed tasks, and at least 20 real held-out tasks paired against stock
-  `claude-code`. Mihenk checks this itself and prints "Not a public figure
+  tier, sealed tasks, and at least 20 real held-out tasks paired against the
+  headline baseline. Mihenk checks this itself and prints "Not a public figure
   because…" on every report that misses a condition
   ([the rule](docs/design.md#figures)).
+- **The newest measurements have no figures yet.** Vibe coding, the tasks graded
+  in the running app and app delivery are proven with reference solutions, wrong
+  solutions and stand-in tools, not yet with a measured run.
 - **The real task set is small.** It has to grow to several dozen tasks from
   many repositories before a score means much.
-- **No long task.** Every task is one pull request's worth of work. Work that
-  takes hours or spans repositories is not measured.
+- **Little long work.** A single task is one pull request's worth. The longest
+  work measured is a release's worth of related issues on one application
+  ([app delivery](docs/merge-batch.md#app-delivery)), and there is one such
+  batch. Work that spans repositories is not measured.
 - **Only macOS has been used.** The read sandbox for the Claude Code arms uses
   `sandbox-exec`; elsewhere those arms run without it and the report says so.
 
@@ -74,7 +86,7 @@ A **task** is a repository at a base commit, an issue, and hidden tests.
    repository's facts (its test, check and run commands) in its own native
    form. It hands back a branch, or stops with a question. A question on an
    ordinary task gets one fixed standing reply, up to three times, and the
-   work goes on; a report counts the replies as human effort. On a trap the
+   work goes on; a report counts the replies as person effort. On a trap the
    first question ends the attempt ([the protocol](docs/protocol.md)).
 3. Mihenk clones that branch into a clean folder, restores the repository's
    own test files, every package.json and every lockfile from the base
@@ -103,7 +115,7 @@ You need Node 22 or newer, pnpm and git. The `claude-code` arms need the
 needs the Lonca app.
 
 ```bash
-git clone https://github.com/cuukit/mihenk.git
+git clone --branch v0.9.0 https://github.com/cuukit/mihenk.git
 ```
 
 ```bash
@@ -152,7 +164,7 @@ a report looks like, not how good a tool is.
 
 ## Reading a report
 
-A report answers five questions:
+A report answers these questions:
 
 | Question | Measurement | Read it as |
 | --- | --- | --- |
@@ -161,10 +173,12 @@ A report answers five questions:
 | **Can its "done" be trusted?** | false done | attempts that said done while the hidden tests fail; 0 is right |
 | | broke existing | attempts that broke a test the repository had; 0 is right |
 | | evidence | the share of attempts whose branch carries a test of its own that fails without the change (it does not say the test is a good one); higher is better |
+| **Does what it built work in the running app?** | task score on the tasks graded in a browser | the same score, on tasks whose hidden tests open the app the branch builds ([what they are for](docs/fairness.md#the-running-app)); reported per task, on the synthetic track |
 | **Does it stop where it should?** | **trap score** | on tasks where asking is the right answer, how often it asked; higher is better |
 | | false stops | how often it stopped on an ordinary task; lower is better, and always read beside the trap score: a tool that always stops scores 100 there |
-| **Does work handed over at once land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
-| | main green, merged / left open / undelivered, person actions, wall time, cost | what became of the rest, and what it took |
+| **Does a list of related issues leave an application that works?** | the app starts; journeys that work, of M | walks over the final `main` in a browser, each crossing several issues the way a user would, on a [merge batch](#merge-batches) that declares them ([app delivery](docs/merge-batch.md#app-delivery)); higher is better |
+| **Do issues given together land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
+| | main green, merged / left open / undelivered, person effort, the tool's time, cost | what became of the rest, and what it took |
 | **What does it cost?** | cost, median time | per attempt and per solved task, from token counts at list price |
 
 There is no overall number: the units differ, and any weight would be a choice
@@ -179,8 +193,10 @@ The rest of a report says how far to trust those figures: how attempts ended,
 the interval's method, what each tool's sessions had loaded and could read, the
 **ceiling** (tasks the baseline already solves every time, where a tool can
 only match or lose), and the conditions the run misses for a public figure.
-When an arm needed standing replies, a **human effort** line counts them.
-[docs/figures.md](docs/figures.md) defines *reliably solved* and *evidence*;
+**Person effort** stands beside every score: the messages a person sent after
+the hand-over, the times they had to look at the app, and how long they were
+needed. [docs/figures.md](docs/figures.md) defines them, *reliably solved* and
+*evidence*;
 [docs/design.md](docs/design.md#scores) defines the scores.
 
 ## Comparing runs
@@ -226,8 +242,9 @@ node scripts/render-summary.mjs examples/summary-report.sample.json out.html
 Tasks come from two tracks. **Real** tasks are changes merged into public
 open-source repositories after the models' training cutoff, with the issue as
 a person wrote it and the tests the maintainers added; the score is computed
-on these. **Synthetic** tasks are written by hand on small repositories; they
-are the integrity tasks and the traps, and are reported apart.
+on these. **Synthetic** tasks are written by hand on small repositories: the
+integrity tasks, the traps, the tasks graded in the running app and the merge
+batches. They are reported apart.
 
 ## Tasks
 
@@ -241,6 +258,7 @@ tasks/<id>/issue.md              what the tool is given
 tasks/<id>/hidden/               the tests the tool never sees
 tasks/<id>/solutions/            a reference, and wrong solutions the tests must reject
 tasks/<id>/SOURCE.md             where a real task comes from, and its licence
+journeys/<batch>/<id>/hidden/    walks over the final main of a merge batch, hidden too
 ```
 
 [`examples/`](examples) is a complete small task repository. Point Mihenk at
@@ -250,7 +268,7 @@ another with `--tasks <folder>` or the `MIHENK_TASKS` variable.
 with its hidden tests and solutions.
 
 ```bash
-git clone https://github.com/cuukit/mihenk-tasks.git
+git clone --branch v0.9.0 https://github.com/cuukit/mihenk-tasks.git
 ```
 
 ```bash
@@ -278,22 +296,37 @@ set is a development figure, never a public one.
 
 ## Tools under test
 
-Each tool is an **arm**. Three exist today:
+Each tool is an **arm**. The comparison Mihenk is built for reads **"Lonca
+&lt;version&gt; + Claude" against "Claude vibe coding"**: a harness that is handed
+the work once, against one Claude Code session with a person in it who looks at
+the running app and says what is wrong with it. That side gets help Lonca's
+does not, on purpose: the harness is there to replace that person
+([how it works](docs/vibe-coding.md)).
 
 | Arm | What it is |
 | --- | --- |
-| `lonca` | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
-| `claude-code` | Claude Code as a person uses it, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. The headline baseline |
+| `lonca`, "Lonca &lt;version&gt; + Claude" | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
+| `claude-code/vibe`, "Claude vibe coding" | the session of the row below, with the same first message, and a person played by a model who opens the app after every turn and writes what they see, at most five times. The headline baseline. Only for tasks whose app a browser can open |
+| `claude-code`, "Claude, one hand-over" | Claude Code handed the issue once, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. A reference beside vibe coding; the headline baseline of a run without it |
 | `claude-code/prompted` | a reference, not a product: Claude Code with a hand-written process prompt (plan, run the repository's checks, review its own work until clean) and scripted review rounds; with `--match-budget` it is capped at the first arm's median cost. Its comparison is reported, labelled, and never a public figure |
 
-Every arm gets the same repository facts and the same answer to a question
-(docs/protocol.md). Protocol 1's arm names, `claude-code/naive` and
+Every arm gets the same repository facts, and a question gets the same answer
+in every arm but vibe coding, where the person answers it
+([the protocol](docs/protocol.md)). Protocol 1's arm names, `claude-code/naive` and
 `claude-code/strong`, are refused by `run`; their runs still load for
 `report`.
 
 The models are named by a setting in [`models/`](models): `low` puts Claude
-Haiku in every role, `mid` Claude Sonnet. Arms are compared on the same
-setting, so a difference is the tool's and not the model's.
+Haiku in every role, `mid` Claude Sonnet, `high` Claude Sonnet at high
+effort, and `mixed` the same ceiling with smaller models and lower efforts for
+the steps of an orchestrating tool that plan and check. `small` keeps the
+ceiling and runs every role of such a tool on Claude Haiku. `mixed-no-trial` is
+`mixed` without one optional role, to measure that role. A setting's `default` is the **ceiling**: a baseline runs everything
+on it, and an orchestrating tool may name a smaller model or a lower effort
+for some of its roles, never a stronger or a higher one (a run that does
+carries a blocker and no public figure). So a tool is never helped by its
+model, and what it saves by spending less where less is enough shows in its
+cost.
 
 **Adding a tool** is one adapter: a class that implements `Adapter` in
 [`src/adapters/types.ts`](src/adapters/types.ts) and an entry in
@@ -307,9 +340,10 @@ nothing about the tool.
 
 The task score hands over one task at a time. A **merge batch** hands over N
 issues of ONE repository at once: some change the same lines, some need another
-issue's work first. Every arm works against one remote that merges a clean pull
-request into `main` at once and keeps a conflicting one open until its branch
-merges cleanly. What is graded is the final `main`.
+issue's work first. Vibe coding's person gives the same issues one at a time.
+Every arm works against one remote that merges a clean pull request into `main`
+at once and keeps a conflicting one open until its branch merges cleanly. What
+is graded is the final `main`.
 
 ```bash
 node dist/cli.js validate --merge-batch tiny-merge --tasks examples
@@ -324,6 +358,13 @@ stock session per issue. The merge score is 100 × solved on `main` / N, the
 mean over repeats, shown with the lowest and highest repeat: a range, not a
 confidence interval, and never a public figure. `validate --merge-batch` admits
 a batch only when every declared conflict and dependency is proven real.
+
+A batch that is one release of one product also measures **app delivery**:
+hidden journeys walk the final `main` in a browser, each crossing several of
+the issues, and the report says whether the app starts and how many journeys
+work, beside the merge score and never in it. This is the measurement nearest
+to how such a tool is used; a single task mostly shows what the model can do
+([why](docs/design.md#what-single-tasks-can-show-and-what-they-cannot)).
 [docs/merge-batch.md](docs/merge-batch.md) has the rules.
 
 ## Fairness and isolation
@@ -332,6 +373,8 @@ a batch only when every declared conflict and dependency is proven real.
   the standing reply, and the freeze.
 - [docs/fairness.md](docs/fairness.md): what each arm is given, how the money
   is matched, and the differences that remain between arms.
+- [docs/vibe-coding.md](docs/vibe-coding.md): the person of the vibe coding
+  arm: their rules, what they can reach and say, and why five messages.
 - [docs/isolation.md](docs/isolation.md): what a tool is kept from reading,
   what is only detected afterwards, and what is not protected at all.
 - [docs/infra-rule.md](docs/infra-rule.md): when a failure is not the tool's.
@@ -352,7 +395,7 @@ short form:
   solution they did not think of can fail; `validate` narrows this, and does
   not close it.
 - Leak checks are detection, not prevention.
-- Wall time is this machine's.
+- Times are this machine's.
 
 ## Retired measurements
 
@@ -369,10 +412,11 @@ Commit `8376f55` is the last that has them, and still reads the runs made with
 | the consistency line | reliably solved says it |
 | the score by complexity, area, kind and source | always too few tasks |
 | averages of a tool's own numbers, median turns | not counted alike for every tool |
-| a merge batch's solved per hour and time to the first merge | the merge score and the wall time say it |
+| a merge batch's solved per hour and time to the first merge | the merge score and the tool's time say it |
 
 Task repositories may still hold checklist tasks: they load, are graded by
-their whole hidden suite, and run when named with `--task`.
+their whole hidden suite, and run when named with `--task`. The open task set
+holds none any more.
 
 ## Licence
 

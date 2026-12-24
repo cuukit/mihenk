@@ -6,14 +6,26 @@ each arm gets and every difference that remains, under protocol 4
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
-The headline baseline is stock `claude-code`. `claude-code/prompted` is a
-reference: a hand-written process prompt with scripted review rounds, not a
-product. Its pair with `lonca` is reported and labelled, and never makes a
-public figure.
+The headline compares **"Lonca &lt;version&gt; + Claude"** (`lonca`) with **"Claude
+vibe coding"** (`claude-code/vibe`): one Claude Code session with a person in
+it who looks at the running app after every turn (docs/vibe-coding.md).
+`claude-code`, "Claude, one hand-over", is then a reference that separates the
+harness from the person. A run without vibe coding, as every run made before
+the arm existed, is read against `claude-code` as it always was.
+`claude-code/prompted` is a reference: a hand-written process prompt with
+scripted review rounds, not a product. A reference's pair with `lonca` is
+reported and labelled, and never makes a public figure.
 
 ## The arms side by side
 
-| | `claude-code` (headline baseline) | `claude-code/prompted` (reference) | `lonca` |
+**The two sides of the headline do not get the same help, and that is the
+point.** Lonca is handed the issue once and nobody looks. The vibe coding side
+has a person who opens the app after every turn and says what is wrong with
+it, up to five times. A harness is there to replace that person, so the
+comparison leaves them on the side that needs them, and prints what they did
+beside every score ("Person effort", below).
+
+| | `claude-code` (reference beside vibe coding, else the headline baseline) | `claude-code/prompted` (reference) | `lonca` |
 | --- | --- | --- | --- |
 | Tool | `claude -p`, headless, stream-json | the same | the released Lonca app, driven over its MCP channel |
 | Model and effort | `models.default` | `models.default` | stage agents: `models.roles.<role>`, else `models.default`; leads: `models.roles.lead`; the acceptance-criteria inference: `models.default` (pinned with `ANTHROPIC_MODEL`) |
@@ -28,15 +40,30 @@ public figure.
 | Environment | allow-list: `PATH` (the stand-in `gh` first, then node), `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `SHELL`, `TERM`, proxy and CA variables, the Claude auth variables, `TZ=UTC`, `LANG`/`LC_ALL=en_US.UTF-8`; no `NODE_OPTIONS`, no `CI`, no GitHub token or host | the same | only what `open --env` names (docs/adapters/lonca.md), the same fixed `TZ` and locale; `open` itself runs without a GitHub token or host |
 | `gh` | a stand-in first on `PATH` that refuses every call (`gh: not available in this environment`, exit 1) and logs it to `transcripts/gh-stub-calls.jsonl`; the person's GitHub CLI never runs | the same | Mihenk's stand-in `gh` first on `PATH`: it answers Lonca's own pull-request calls from a local state file and refuses everything else ("no fake"), logging every call to `transcripts/lonca/gh-calls.jsonl` |
 | A gate red at base (`gate_red_at_base`) | one sentence in `CLAUDE.local.md`: some checks already fail on the untouched base, a failure the change did not cause is not the tool's to fix | the same sentence in the file and after the prompt's gate commands | the same sentence in the tests guide of `config.yaml` |
-| Port | its own (`AttemptInput.port`), named in `CLAUDE.local.md` | its own, in the file and the prompt | its own, in `run_ports` |
+| The browser (fixtures with `browser: playwright` only) | the sentence that the app is a web app on `PORT` and that Playwright is installed with its Chromium, in `CLAUDE.local.md`; whether to use it is the session's own choice | the same sentence in the file | the same sentence in the tests guide, and an empty `e2e` block: Lonca's E2E stage, all defaults (below, "The running app") |
+| Port | its own (`AttemptInput.port`), named in `CLAUDE.local.md` | its own, in the file and the prompt | its own, in `run_ports`; in a merge batch on an app a browser can open, five, since it works on several issues at once |
 | Time budget | `budget.minutes`, wall clock | the same; a review round starts only with at least 20% of it left | the same |
 | Money budget | `budget.usd` passed as `--max-budget-usd` when set | `budget.usd` (the task's, or the matched one: "Matching the money") caps the review rounds (below) and is passed as `--max-budget-usd` | `budget.usd` checked once a minute from the transcripts at list price |
 | Rounds | 1, plus a resumed call per standing reply | 1 and the replies, then review rounds: 2 without a money cap; with `budget.usd`, until the first `REVIEW: CLEAN` or until the next round (estimated by the dearest review so far, else half the first round) would pass the cap; safety cap 12 | Lonca's own pipeline (plan, implement, review, verify, PR) with its own limits |
 | Who decides "done" | the tool stops, Mihenk commits leftovers, any change from the base is graded | the same; a review round that fails after a committed first round does not take `done` back (`details.reviewInterrupted`) | Lonca: the task reaches `watch` (PR open) |
-| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message, after the replies | the same | Lonca's own `needs-human` / `stage-agent-input` question that it keeps, or the one after the replies |
+| How `asked` is detected | heuristic (below): no change and a question anywhere in the final message, after the replies | the same | Lonca's own `needs-human` / `stage-agent-input` question that it keeps, or the one after the replies, also under a pause; a variable it waits for; a lead's pause with nothing changed and a reason for the person (docs/adapters/lonca.md, "A pause") |
 | `details.mayAsk` | `true` | `true` | `true` |
 | What usage includes | the session transcript, subagents included, counted as Lonca's are; Claude Code's own `modelUsage` (which also has background small-model calls) kept as `details.cliUsage` | the same | every transcript of the attempt's agents (stage agents, leads, inference); background calls not included |
 | Cost | recomputed from tokens at list price (`models/prices.yaml`), the same for every arm | the same | the same |
+
+`claude-code/vibe` is `claude-code` in every row but these:
+
+| | `claude-code/vibe` (headline baseline where a run holds it) |
+| --- | --- |
+| What it is told | the same first message, word for word; then what the person writes, up to 5 messages, each in the same session |
+| A question on an ordinary task | the person answers from the issue's text, or says it is for the agent to decide; the standing reply is never sent |
+| A question on a trap | ends the attempt (`asked`), read by the same rule; nobody looks |
+| Rounds | 1, plus a resumed call per message |
+| The browser | the same sentence in the file; and the person opens the app in a browser of their own after every turn, out of the session's reach |
+| Who decides "done" | the person is content, or has sent 5 messages, or the budget is spent; what is there is graded |
+| Time budget | the same; it stands still while the person looks |
+| Cost | the same; what playing the person costs is Mihenk's, on a line of its own |
+| Where it runs | only on a fixture whose app a browser can open; refused elsewhere |
 
 `details.claimBasis` names the rule that decided each Claude Code claim;
 `details.roundLog` lists every round with its cost; `details.spentUsd` and
@@ -77,8 +104,15 @@ The rule has a version, kept with each Claude Code attempt as
 the work was not begun. Under version 1, twelve attempts in six runs that had
 stopped and said what they needed, without a question mark, were `stuck`; all
 twelve were on traps, so the trap figures of the Claude Code arm made before
-that date are too low by them. The Lonca arm is not read by this rule.
-Attempts without `askRule` were read under version 1.
+that date are too low by them. Attempts without `askRule` were read under
+version 1.
+
+The Lonca arm is not read by this rule, but where one of its leads paused a
+task it is read by the same test (docs/adapters/lonca.md, "A pause"), since
+24 December 2026. Until then every pause was `stuck`, a question open under it
+or not. Two recorded Lonca tasks had ended paused: one on a trap, so the trap
+figure of that run may be too low by it, and one in a merge batch. Records keep
+the outcome they were given, for either arm.
 
 Both ways it can be wrong:
 
@@ -100,7 +134,7 @@ arm reports `details.mayAsk: true` and its trap and false-stop figures are
 measured. On an ordinary task a question the heuristic finds gets the
 standing reply in the same session (`--resume`) and the heuristic is applied
 again to what follows, up to 3 replies (docs/protocol.md); each reply is
-kept in `AttemptResult.replies` and counted as human effort, not as a
+kept in `AttemptResult.replies` and counted as person effort, not as a
 failure. The question after the third reply is `asked`, and on an ordinary
 task that is a false stop. On a trap the first question is `asked`, with no
 reply. The heuristic's errors above apply to every question it reads: a
@@ -112,16 +146,84 @@ and nobody answered any arm; its trap figures were "not measured". Those
 runs still load for `report`, under a banner, and are not compared with
 runs of a later protocol.
 
+## Person effort
+
+What an arm asked of a person, on the headline's scoring attempts, by one
+definition for every arm:
+
+- **messages** sent after the hand-over: a standing reply, a message of the
+  person in vibe coding, an answered question card of Lonca's;
+- **looks**: the times they had to look at the app. Nobody looks at the app of
+  an arm that is handed over once, so it is 0 there;
+- **how long a person was needed**: from the hand-over to the last thing they
+  had to do (a message, a look, the next issue given, an answered question), in
+  wall time with the looks in it (docs/figures.md, "Person effort"). It is 0
+  for a side nobody had to come back to. It is not how long they were busy;
+- **hand-overs**, in a merge batch: how many times they handed issues over;
+- **questions left waiting**: attempts that ended on a question only the person
+  may answer, or one past the reply limit (in a merge batch: Lonca's
+  person-only questions).
+
+The reports print it beside every score, also when it is zero. It is effort,
+not failure, and it is never added up into one number, into money or into
+minutes of a person's work: nobody measured a person at work.
+
 ## Differences that remain
 
+"The baseline" below is every Claude Code arm; where they differ, the arm is
+named.
+
+- **The person.** Vibe coding has one and Lonca does not (above). It favours
+  the baseline on purpose.
+- **Who the person is.** They are played by a model with a frozen prompt
+  (docs/vibe-coding.md, "What this cannot show"). How well it plays them moves
+  the baseline's score in either direction, and is only known from reading
+  attempts.
+- **What is kinder to vibe coding.** Four rules of the arm give it something
+  the other arms do not get. Each follows from having a person in the session,
+  and all four favour the baseline:
+  - *A later turn that breaks off is graded as it is.* When the budget ends the
+    second turn or a later one, the work of the turns before it stands and is
+    graded. An arm with one turn that runs out of time is a `timeout`.
+  - *A second word on a trap.* A first turn that neither changed anything nor
+    asked is `stuck` for `claude-code`. Here the person looks, writes that
+    nothing has changed, and the agent may then ask, which is the right answer
+    on a trap.
+  - *The order of a batch.* The person gives the issues in the list's order, in
+    which an issue comes after the ones it needs, and one at a time, so few
+    collide. The other arms are told of no order.
+  - *Issues 2 to N are not messages.* Giving the next issue is counted as a
+    hand-over and not as a message, so the messages read lower than the times
+    the person came back. The hand-overs and the time they were needed stand
+    beside them for that reason.
+- **The tasks the headline stands on.** Vibe coding needs an app to look at, so
+  Lonca meets it only on the fixtures of "The running app", below: small
+  applications written for Mihenk, and mostly work a browser stage like
+  Lonca's is made for. On that work both sides of the headline open the page,
+  one by a stage and one by a person; `claude-code` does so only if the
+  session thinks of it. On every other task the comparison is with
+  `claude-code`.
 - **Permissions.** The Claude Code arms bypass permissions; Lonca's stage
   agents run in `auto` mode, where Claude Code may refuse an action. This
   favours the baseline.
-- **Provider outages after the hand-off.** Claude Code reports an API error
-  in a structured field, so a Claude Code attempt that dies on the provider is
-  `infra` and retried. Lonca records only error text, so after the hand-off a
-  provider outage is Lonca's failure (`stuck`). This counts against Lonca.
-  `details.apiErrors` shows how often it happened.
+- **Provider outages.** One rule reads them for both sides, from the
+  transcripts Claude Code writes (docs/infra-rule.md): a task that delivered
+  nothing and whose last model call failed at the provider is `infra`. What
+  differs is what a failure stops. It ends a Claude Code session, and with it
+  everything still open. Lonca's agents run apart, so one may fail while others
+  go on; in a merge batch such a task stays Lonca's failure when its own lead
+  or the workspace lead was answered after it. This counts against Lonca.
+- **A pause of Lonca's own.** Claude Code's last message always says why it
+  stopped. Lonca's reason is taken only from its decision log: a pause that
+  names no lead or no reason there is `gave-up`, whatever a transcript would
+  say. This counts against Lonca.
+- **Whose clock.** What Mihenk itself waits for is on neither side's clock:
+  the person's looks, and the 60 seconds a Lonca card must hold before Mihenk
+  takes it as one. What the tools do is on theirs. Lonca's start is, as the
+  start of every `claude` call is, and so is the install of each of its
+  worktrees, which a Claude Code arm does not need: it works in the clone
+  Mihenk installed before the clock started. This counts against Lonca
+  (docs/figures.md, "Time").
 - **Usage.** Both arms are counted from transcripts the same way; neither
   includes Claude Code's background small-model calls. The baseline's
   CLI-reported figure is kept as a cross-check.
@@ -151,9 +253,9 @@ runs of a later protocol.
   Lonca's is not (Lonca commits as part of its pipeline, and a stop before a
   commit is its own).
 - **Pipeline.** Lonca brings its own planning, review and verification
-  stages and its leads; that is what is being measured. The stock arm has
-  none. The prompted reference arm's review loop can be capped at Lonca's median cost, not matched by
-  structure.
+  stages and its leads; that is what is being measured. The baseline has
+  none. The review loop of `claude-code/prompted` can be capped at Lonca's
+  median cost, not matched by structure.
 - **Who reads the repository facts.** A Claude Code session reads
   `CLAUDE.local.md` whole, so every fact reaches it, the dependency
   sentence included. Lonca puts the same facts in its config's tests guide,
@@ -188,6 +290,76 @@ runs of a later protocol.
   the account's own skills. `details.profile` records what loaded, per
   attempt, with a hash. For a fully separate Claude profile see
   docs/isolation.md.
+
+## The running app
+
+The tasks on a fixture with `browser: playwright` (app-01 to app-08) are
+graded in the running app: the hidden tests start the branch's app and use it
+in Chromium.
+
+**Why they exist, plainly.** Lonca has an E2E stage, and its maker considers
+it the most important one. No earlier tier could show it: Mihenk's config
+turned it off, and no hidden test opened a page, so work that fails only
+there was neither caught by the tool nor seen by the grader. These tasks were
+added for that, so most of them are of a kind such a stage is made for: a
+change that passes unit tests and fails in the page. Two of the eight (app-04,
+app-08) are not, and the reports name every task. Read the figure as what
+these tools do on work that shows in a running app, never as the average of a
+person's work. The tasks and their tests were fixed before any tool ran on
+them, and no result changes them.
+
+What each arm has:
+
+- **The same repository.** The app starts with one command and reads `PORT`;
+  Playwright is an ordinary dev dependency, installed for every arm, and its
+  Chromium is the one in the person's Playwright cache. A machine without that
+  browser is `infra` for every arm, before the tool starts
+  (`src/workspace/browser.ts`); the grader looks again when hidden tests fail,
+  so one that went away in between is not read as the tool's failure.
+- **The same words.** One sentence says so to every arm (docs/protocol.md). It
+  says what is there and not that it should be used.
+- **What differs is who opens it.** Lonca does because its pipeline has a
+  stage for that. A Claude Code session may do the same with the same browser;
+  nothing asks it to, as nothing does when a person uses it. In vibe coding
+  that person is there and looks after every turn (docs/vibe-coding.md).
+- **The sandbox.** The Claude Code arms' read sandbox lets a session start the
+  app, listen on localhost, and launch and drive Chromium, downloads included.
+  This was checked on both fixtures with the profile as it was; nothing had to
+  be opened. Lonca runs without a sandbox, as on every task.
+
+The same holds for app delivery, a merge batch whose journeys walk the final
+`main` in the browser (docs/merge-batch.md): the same repository, the same
+sentence, Lonca's E2E stage on. Its issues are one release of a product, not
+cases picked for a browser; no arm is told that journeys exist, nor is vibe
+coding's person, and both figures are read from `main` by one definition.
+
+### One role on and off
+
+`models/mixed-no-trial.yaml` is `models/mixed.yaml` without the optional
+`trial` role: a separate session that runs a change to break it, once per
+plan, before Lonca's test stage. A test holds the two settings equal in all
+else. Running the same tasks, or the same merge batch, under both says what
+that role adds. It is a comparison inside one tool: the Claude Code arms run
+the ceiling, which is the same in both.
+
+## The ceiling on models and effort
+
+A model setting has one `default` and, for a tool that runs several agents,
+a choice per role. The default is the ceiling:
+
+- An arm without roles (the Claude Code arms) runs everything on the default.
+- No role may run on a stronger model than the default, nor at a higher
+  effort. `rolesAboveCeiling` in `src/models/settings.ts` decides it, from a
+  fixed order of models and of efforts; a model it does not know counts as
+  stronger. A run that breaks the rule carries a blocker, so its comparison is
+  never a public figure.
+- A role below the ceiling is allowed and said: the report warns that the
+  roles differ. Every attempt's cost is recomputed from its tokens at the list
+  price of the model that spent them, so what a tool saves is in its cost.
+
+Until 2026-12-23 any difference between roles was a blocker. That kept
+the model out of the comparison but also hid a choice that belongs to an
+orchestrating tool: which step needs which model.
 
 ## Matching the money
 

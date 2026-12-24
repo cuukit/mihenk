@@ -59,6 +59,18 @@ describe.skipIf(!sandboxAvailable())('a child process under sandbox-exec', () =>
     expect((await exec(rel.argv, { cwd: own, timeoutMs: 30_000 })).code).not.toBe(0);
   });
 
+  it('cannot write where it is kept from writing, and writes everywhere else as before (abuse case)', async () => {
+    const [work, own] = [path.join(t.dir, 'the-work'), path.join(t.dir, 'the-copy')];
+    for (const d of [work, own]) await mkdir(d, { recursive: true });
+    const write = async (file: string) => {
+      const { argv } = await sandboxed(['/usr/bin/touch', file], { denyRead: [], denyWrite: [{ label: 'the work', path: work }] }, [own]);
+      return (await exec(argv, { cwd: own, timeoutMs: 30_000 })).code;
+    };
+    expect(await write(path.join(own, 'x'))).toBe(0);
+    expect(await write(path.join(work, 'x'))).not.toBe(0);
+    expect(await write('../the-work/x')).not.toBe(0);
+  });
+
   it('starts a node script in its own folder, though the folder above it is denied, and still cannot list that folder (abuse case)', async () => {
     // Arrange: node's loader lstats every folder above the script, the denied run parent included
     const parent = path.join(t.dir, 'run-parent-node');

@@ -1,8 +1,10 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { LoadedFixture } from '../tasks/types.js';
+import { removeTree } from '../util/fs.js';
 import { BASE_IDENTITY, git } from '../util/git.js';
 import { privateDir } from '../util/private.js';
+import { browserProblem } from './browser.js';
 import { provideDeps, runBuild } from './deps.js';
 import { materializeBase, SourceError } from './source.js';
 
@@ -59,7 +61,8 @@ export async function makeBaseRepo(fixture: LoadedFixture, dir: string): Promise
 export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSignal): Promise<Workspace> {
   const root = await privateDir('attempt');
   const repoDir = path.join(root, 'repo');
-  const cleanup = () => rm(root, { recursive: true, force: true });
+  // whatever modes the tool left in its clone: a folder that will not go is no attempt's failure, and the run's parent goes at the end
+  const cleanup = async () => void (await removeTree(root));
   const remoteDir = path.join(root, 'remote.git');
   const attemptDir = path.join(root, 'adapter');
   try {
@@ -84,6 +87,8 @@ export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSig
     // the tool starts from a built base, as a developer would; the grader builds the branch again
     const built = await runBuild(fixture.spec, repoDir, signal);
     if (!built.ok) throw new InfraError(`the build failed on the untouched base of fixture ${fixture.spec.id}`, built.log);
+    const noBrowser = await browserProblem(fixture.spec, repoDir);
+    if (noBrowser) throw new InfraError(noBrowser);
     const installLog = fixture.spec.build?.length ? `${inst.log}== build\n${built.log}` : inst.log;
     return { root, repoDir, remoteDir, attemptDir, baseSha, installLog, installCached: inst.cached, installMs: inst.ms, upstreamSha: fixture.base ?? null, cleanup };
   } catch (e) {

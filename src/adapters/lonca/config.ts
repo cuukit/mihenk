@@ -121,7 +121,7 @@ export type ConfigTemplate = {
  * `models.default`); the leads are on (the settings file turns them on).
  */
 export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTemplate {
-  return frozen(fixture, repoIdFor(fixture), models, 1);
+  return frozen(fixture, repoIdFor(fixture), models, 1, 1);
 }
 
 /**
@@ -131,18 +131,28 @@ export function configTemplate(fixture: Fixture, models: ModelSetting): ConfigTe
  */
 export function mergeConfigTemplate(name: string, fixture: Fixture, models: ModelSetting): ConfigTemplate {
   const repoId = name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^[^a-z]+/, '') || 'repo';
-  return frozen(fixture, repoId, models, null);
+  return frozen(fixture, repoId, models, null, batchPorts(fixture));
 }
 
-function frozen(fixture: Fixture, repoId: string, models: ModelSetting, concurrency: number | null): ConfigTemplate {
-  const { entry, install } = repoEntry(fixture, repoId);
+/**
+ * How many ports a merge batch's app may take at once. With the E2E stage on,
+ * each task's app holds one, and a pool of one would make the tasks take
+ * turns; five is the pool in Lonca's own documented example. A fixture with
+ * no browser keeps the one port it had.
+ */
+export function batchPorts(fixture: Fixture): number {
+  return fixture.browser ? 5 : 1;
+}
+
+function frozen(fixture: Fixture, repoId: string, models: ModelSetting, concurrency: number | null, ports: number): ConfigTemplate {
+  const { entry, install } = repoEntry(fixture, repoId, ports);
   const doc = configDoc(entry, models, concurrency);
   const text = YAML.stringify(doc, { lineWidth: 0 });
   return { doc, text, hash: sha256(text), install, repoId };
 }
 
 /** One repository of the config: its tests guide, gate, run and ports, from the fixture alone. */
-function repoEntry(fixture: Fixture, repoId: string): { entry: Record<string, unknown>; install: InstallRoute } {
+function repoEntry(fixture: Fixture, repoId: string, ports: number): { entry: Record<string, unknown>; install: InstallRoute } {
   const install = installRoute(fixture);
   // The repository's facts in the same words Claude Code's memory file gives them (adapters/repo-facts.ts); the app's command and port go in `run` and `run_ports`.
   const facts = factLines(repoFacts(fixture, null));
@@ -167,10 +177,12 @@ function repoEntry(fixture: Fixture, repoId: string): { entry: Record<string, un
   if (fixture.testPrepare && !fixture.testFile) throw new Error(`fixture ${fixture.id} has a test_prepare but no test_file for it to prepare`);
   if (gateCommands.length) entry.gate = { commands: gateCommands, ...(fixture.testFile ? { rerun_spec: fixture.testFile } : {}), ...(fixture.testPrepare ? { rerun_prepare: fixture.testPrepare } : {}), timeout_minutes: gateTimeoutMinutes(fixture) };
   if (fixture.run) {
-    // The fixture's app reads PORT; Lonca hands each task a port from this pool. No e2e block: fixtures carry no E2E routine.
+    // The fixture's app reads PORT; Lonca hands each task a port from this pool.
     entry.run = shellQuote(fixture.run.command);
-    entry.run_ports = { PORT: { start: SLOT.portStart, count: 1 } };
+    entry.run_ports = { PORT: { start: SLOT.portStart, count: ports } };
   }
+  // The E2E stage, where the app is a page: every key left at Lonca's default, as its configuration agent writes a repository with nothing special to say.
+  if (fixture.browser) entry.e2e = {};
   return { entry, install };
 }
 
@@ -211,6 +223,8 @@ function configDoc(repo: Record<string, unknown>, models: ModelSetting, concurre
         test_runner: stage('test_runner', true),
         final_check: stage('final_check', false),
         reviewer: stage('reviewer', false),
+        // Optional in Lonca too: a setting that names no such role runs without it, as Lonca does by default.
+        ...(models.roles?.trial ? { trial: { model: models.roles.trial.model, effort: models.roles.trial.effort } } : {}),
       },
     },
   };
@@ -251,9 +265,11 @@ export function settingsFile(leads: boolean): Record<string, unknown> {
 /**
  * The issue as a Lonca local story: the bullets under an "Acceptance
  * criteria" heading become the author's criteria (as a person would write
- * them in Lonca), everything else is the story's text.
+ * them in Lonca), everything else is the story's text. `e2e` is each
+ * criterion's E2E switch, as Lonca's own story form leaves it untouched: on in
+ * a repository with an `e2e` block, off elsewhere.
  */
-export function storyFile(issue: { title: string; markdown: string }, key = STORY_KEY): string {
+export function storyFile(issue: { title: string; markdown: string }, opts: { key?: string; e2e?: boolean } = {}): string {
   const lines = issue.markdown.replace(/\r\n/g, '\n').split('\n');
   const body: string[] = [];
   const criteria: string[] = [];
@@ -273,10 +289,10 @@ export function storyFile(issue: { title: string; markdown: string }, key = STOR
     else if (line.trim() && criteria.length) criteria[criteria.length - 1] += ` ${line.trim()}`;
   }
   const front = {
-    key,
+    key: opts.key ?? STORY_KEY,
     title: issue.title,
     status: 'Ready for Analysis',
-    acceptance_criteria: criteria.map((text) => ({ text, e2e: false })),
+    acceptance_criteria: criteria.map((text) => ({ text, e2e: opts.e2e ?? false })),
   };
   return `---\n${YAML.stringify(front, { lineWidth: 0 })}---\n${body.join('\n').trim()}\n`;
 }

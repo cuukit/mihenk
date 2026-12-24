@@ -8,6 +8,7 @@ import { keySource, materializeSolutions, patchHasCanary, sealTask, SEALED_SOLUT
 import { exec } from '../src/util/exec.js';
 import { exists } from '../src/util/fs.js';
 import { isPrivateDirName, privateDir, privateNeighbours, runParent, toolStarted, toolsRunning, whenNoTools } from '../src/util/private.js';
+import { ProcSet } from '../src/util/procs.js';
 import { validateTask } from '../src/validate.js';
 import { EXAMPLES, ROOT, tempDir } from './helpers/env.js';
 
@@ -350,6 +351,50 @@ describe('processes that leave the group', () => {
     expect(r.leftovers).toContain(pid);
     await new Promise((res) => setTimeout(res, 800));
     expect(alive(pid)).toBe(false);
+  });
+});
+
+describe('process numbers used again', () => {
+  const proc = (pid: number, ppid: number, pgid: number, started: string) => ({ pid, ppid, pgid, started });
+
+  it('a number of ours that is somebody else\'s by now is not followed to what that one started (abuse case)', () => {
+    // Arrange: the command (100) had a helper (101), which has ended since; another command got its number
+    const ours = new ProcSet();
+    ours.snapshot(100, [proc(100, 1, 100, 'one'), proc(101, 100, 101, 'two')]);
+    const later = [proc(100, 1, 100, 'one'), proc(101, 1, 101, 'nine'), proc(102, 101, 101, 'nine'), proc(103, 102, 103, 'ten')];
+    // Act
+    ours.snapshot(100, later);
+    // Assert
+    expect(ours.alive(later)).toEqual([100]);
+  });
+
+  it('nor is the number of the command itself, once it has ended (abuse case)', () => {
+    const ours = new ProcSet();
+    ours.snapshot(100, [proc(100, 1, 100, 'one')]);
+    const later = [proc(100, 1, 100, 'nine'), proc(101, 100, 100, 'ten')];
+    ours.snapshot(100, later);
+    expect(ours.alive(later)).toEqual([]);
+  });
+
+  it('what a helper left in its group when it ended is found, and a later group of that number is not', () => {
+    const ours = new ProcSet();
+    ours.snapshot(100, [proc(100, 1, 100, 'one'), proc(101, 100, 101, 'two')]);
+    const left = [proc(100, 1, 100, 'one'), proc(102, 1, 101, 'three')];
+    ours.snapshot(100, left);
+    expect(ours.alive(left)).toEqual([100, 102]);
+    const later = [proc(100, 1, 100, 'one'), proc(103, 1, 101, 'nine')];
+    ours.snapshot(100, later);
+    expect(ours.alive(later)).toEqual([100]);
+  });
+
+  it('a look without an answer from ps forgets nothing', () => {
+    const table = [proc(100, 1, 100, 'one'), proc(101, 100, 101, 'two')];
+    const ours = new ProcSet();
+    ours.snapshot(100, table);
+    ours.snapshot(100, []);
+    const later = [...table, proc(102, 101, 101, 'three')];
+    ours.snapshot(100, later);
+    expect(ours.alive(later)).toEqual([100, 101, 102]);
   });
 });
 

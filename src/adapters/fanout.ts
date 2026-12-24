@@ -1,4 +1,4 @@
-import type { Adapter, BatchAdapter, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult } from './types.js';
+import type { Adapter, BatchAdapter, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, PersonAct } from './types.js';
 
 /** How one issue is worded for a per-task session: the same sentences the one-session arm gets for it (docs/merge-batch.md). */
 export type MergePromptFor = (task: BatchTaskInput, branch: string) => Promise<string>;
@@ -51,6 +51,8 @@ export class FanoutBatchAdapter implements BatchAdapter {
     const toolVersion = Object.values(await this.versions()).join(', ');
     const tasks: Record<string, BatchTaskResult> = {};
     const errors: Record<string, string> = {};
+    // the sessions start at once: one hand-over, whatever each of them writes down as its own
+    const acts: PersonAct[] = [{ kind: 'handover', at: t0, issues: input.tasks.map((t) => t.issue.key) }];
     await Promise.all(
       input.tasks.map(async (t) => {
         try {
@@ -62,6 +64,7 @@ export class FanoutBatchAdapter implements BatchAdapter {
             ...(input.isolation ? { isolation: input.isolation } : {}),
             world: { ghBin: world.ghBin, prompt: prompts.get(t.issue.key)! },
           });
+          acts.push(...(r.acts ?? []).filter((a) => a.kind !== 'handover'));
           tasks[t.issue.key] = { ...r, settledMs: Date.now() - t0, claimedDone: r.claim === 'done' && r.details?.endedBy !== 'budget-cap' };
         } catch (e) {
           errors[t.issue.key] = (e as Error).message;
@@ -76,6 +79,7 @@ export class FanoutBatchAdapter implements BatchAdapter {
       endedMs: Date.now() - t0,
       t0,
       toolVersion,
+      acts,
       details: { sessions: input.tasks.length, ...(Object.keys(errors).length ? { errors } : {}) },
     };
   }

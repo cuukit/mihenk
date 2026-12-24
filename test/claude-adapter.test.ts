@@ -338,6 +338,14 @@ describe('Claude Code adapter (against a fake claude binary)', () => {
     expect(result.error).toMatch(/server_error \(HTTP 529\)/);
   });
 
+  it("a turn that runs out of time on a provider's failure is the provider's, and the tool's when it was answered again (abuse case)", async () => {
+    const down = await attempt('stock', 'provider-hang', { budget: { minutes: 0.06 } });
+    expect(down.result).toMatchObject({ claim: 'provider-error', error: "Claude Code's last model call failed at the provider: server_error" });
+    await ws?.cleanup();
+    const back = await attempt('stock', 'provider-back-hang', { budget: { minutes: 0.06 } });
+    expect(back.result.claim).toBe('timeout');
+  });
+
   it('provider words in free text alone are the tool\'s error (abuse case)', async () => {
     for (const mode of ['overloaded', 'tool-text']) {
       const { result } = await attempt('stock', mode);

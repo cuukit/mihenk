@@ -4,12 +4,13 @@ import type { Claim } from '../types.js';
  * What a Lonca stop means for Mihenk. Lonca's question kinds are listed in
  * its src/shared/pipeline.ts (QUESTION_KINDS); docs/adapters/lonca.md keeps
  * the same table with the reasons. After the hand-off every stop is the
- * tool's (`asked`, or `gave-up` with Lonca's own words kept): Lonca records no
- * structured cause that would tell a provider or Mihenk's setup apart, and its
- * question text can carry what a tool, a test or a dev server wrote, so it is
- * never read for one. The one exception is structural: a stop about the
- * outside (`environment`, `pr-closed`) after Lonca called Mihenk's stand-in
- * gh for something it has no fake for (gh-calls.jsonl `unknown`) is Mihenk's.
+ * tool's (`asked`, or `gave-up` with Lonca's own words kept): its question
+ * text can carry what a tool, a test or a dev server wrote, so it is never
+ * read for a cause. Two things take a stop from the tool, both read from
+ * records: the task's last model call failed at the provider (the adapters
+ * read it from the transcripts, ../provider.ts), and a stop about the outside
+ * (`environment`, `pr-closed`) that names a call Mihenk's stand-in gh has no
+ * fake for (gh-calls.jsonl `unknown`).
  * A kind missing here falls to `error` naming it, so a new kind in a release
  * is visible.
  */
@@ -49,14 +50,27 @@ export type TaskView = {
   status: string | null;
   round: number | null;
   question: { kind?: string; text?: string; summary?: string; evidence?: string | null } | null;
-  pause?: { by?: string; reason?: string } | null;
+  /** Who paused a paused task; null for any other, and where the log does not say. Absent in records made before it was read. */
+  pause?: Pause | null;
+  /** Lonca's cards that wait for the person, by kind (its src/main/operator/view.ts, `personCards`). */
   pendingCards: unknown[];
 };
+
+/** Who paused the task and why, as Lonca's decision log has it: `by` is the entry's actor, `reason` what they wrote for the person. */
+export type Pause = { by: string; reason: string | null };
 
 export type Verdict =
   | { kind: 'running' }
   | { kind: 'done' }
-  | { kind: 'stopped'; claim: Claim; question?: string; error?: string; questionKind: string | null; harnessIfGhGap?: boolean };
+  /** `heldFor`: one of Lonca's leads paused the task with no card open, and this is what it wrote for the person (`heldOverNothing`). */
+  | { kind: 'stopped'; claim: Claim; question?: string; error?: string; questionKind: string | null; harnessIfGhGap?: boolean; heldFor?: string };
+
+/** The two stops that are no question card: an ask for a variable's value, and a lead's pause before any work. Only the person ends either. */
+export const VARIABLES = 'variables';
+export const PAUSE = 'pause';
+
+/** The actors of the decision log that are Lonca's own leads: a pause by the core (load control) or the person is not a stop for the person. */
+const LEADS = new Set(['task-lead', 'workspace-lead']);
 
 /** Statuses in which Lonca, or its leads, are still at work. */
 const WORKING = new Set(['queued', 'active', 'consulting']);
@@ -80,10 +94,12 @@ export function verdictOf(view: TaskView, opts: { openPrIsDone?: boolean } = {})
   }
   if (view.status === null || WORKING.has(view.status)) return { kind: 'running' };
   if (view.status === 'done') return { kind: 'stopped', claim: 'gave-up', error: `the task ended at ${view.stage} without a PR`, questionKind: null };
-  if (view.status === 'paused') {
-    // A lead asking the person for a variable's value holds the task for it: a question for information.
-    if (view.pause?.by === 'variables') return { kind: 'stopped', claim: 'asked', question: view.pause.reason ?? 'Lonca waits for a variable from the person', questionKind: 'variables' };
-    return { kind: 'stopped', claim: 'gave-up', error: `paused${view.pause?.by ? ` by ${view.pause.by}` : ''}: ${view.pause?.reason ?? ''}`.trim(), questionKind: null };
+  // A pause over an open question leaves the person the same question, whoever paused it: read below by its kind.
+  if (view.status === 'paused' && !view.question && !view.pendingCards.includes('question')) {
+    // An ask for a variable holds the task until the person gives it. Lonca names no variable to an assistant.
+    if (view.pendingCards.includes('variableAsks')) return { kind: 'stopped', claim: 'asked', question: 'Lonca waits for a variable from the person', questionKind: VARIABLES };
+    const { by, reason } = view.pause ?? { by: null, reason: null };
+    return { kind: 'stopped', claim: 'gave-up', error: `paused${by ? ` by ${by}` : ''}: ${reason ?? ''}`.trim(), questionKind: null, ...(by && reason && LEADS.has(by) ? { heldFor: reason } : {}) };
   }
   const q = view.question;
   const kind = q?.kind ?? null;
@@ -93,6 +109,22 @@ export function verdictOf(view: TaskView, opts: { openPrIsDone?: boolean } = {})
   if (!known) return { kind: 'stopped', claim, error: `unknown Lonca question kind "${kind ?? 'none'}" at ${view.stage}/${view.status}: ${text}${evidence}`, questionKind: kind };
   if (claim === 'asked') return { kind: 'stopped', claim, question: text, questionKind: kind };
   return { kind: 'stopped', claim, error: `${kind}: ${text}${evidence}`, questionKind: kind, ...(GH_GAP_KINDS.has(kind ?? '') ? { harnessIfGhGap: true } : {}) };
+}
+
+/**
+ * A lead's pause over work that was never begun, for the person to read, is
+ * the stop a Claude Code session makes when it changed nothing and says it did
+ * not begin (`saysNotBegun`): `asked`, by the same test. Over any change it
+ * stays Lonca giving up.
+ */
+export async function heldOverNothing(verdict: Verdict, nothingChanged: () => Promise<boolean>): Promise<Verdict> {
+  if (verdict.kind !== 'stopped' || !verdict.heldFor || !(await nothingChanged())) return verdict;
+  return { kind: 'stopped', claim: 'asked', question: verdict.heldFor, questionKind: PAUSE };
+}
+
+/** What a stop left for the person, by kind, or null: the question it is about, or a card Lonca shows without its words. */
+export function openCard(view: TaskView, verdict: Extract<Verdict, { kind: 'stopped' }>): string | null {
+  return verdict.questionKind ?? (view.pendingCards.includes('question') ? (view.question?.kind ?? 'question') : null);
 }
 
 /** Reads task_status's answer, which nests the pipeline under `data` in some releases. */
@@ -110,9 +142,24 @@ export function readTaskView(raw: unknown): TaskView | null {
     status: typeof p.status === 'string' ? p.status : null,
     round: typeof p.round === 'number' ? p.round : null,
     question,
-    pause: (p.pause ?? null) as TaskView['pause'],
+    pause: p.status === 'paused' ? pauseOf(p.decisions) : null,
     pendingCards: Array.isArray(p.pendingCards) ? p.pendingCards : [],
   };
+}
+
+/**
+ * The newest pause in a task's decision log, which task_status gives newest
+ * first; null where it holds none. Lonca names no pause in the task's own
+ * fields: a lead's own is `leads-pause`, with the reason its paused card shows
+ * the person; the person's and load control's are `paused`.
+ */
+function pauseOf(decisions: unknown): Pause | null {
+  for (const d of Array.isArray(decisions) ? (decisions as Record<string, unknown>[]) : []) {
+    if (d?.action !== 'leads-pause' && d?.action !== 'paused') continue;
+    const reason = (d.data as { reason?: unknown } | null | undefined)?.reason;
+    return { by: typeof d.actor === 'string' ? d.actor : 'unknown', reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null };
+  }
+  return null;
 }
 
 /** An option of a Lonca question card. Today's Lonca gives `{ id, label }` (src/main/operator/view.ts answerOptions); `recommended` is read only if a release adds it. */

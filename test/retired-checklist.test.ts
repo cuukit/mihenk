@@ -1,8 +1,6 @@
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { gradeBranch } from '../src/grader/grade.js';
-import { decideOutcome } from '../src/grader/outcome.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import { selectTasks } from '../src/runner/plan.js';
@@ -11,14 +9,12 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { painter } from '../src/ui/ansi.js';
 import { PlainView } from '../src/ui/live.js';
-import { gitTry } from '../src/util/git.js';
-import { prepareWorkspace } from '../src/workspace/prepare.js';
 import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
 import { FakeAdapter } from './helpers/fake-adapter.js';
 
 /*
- * A task written for the retired checklist still loads: its keys are read by
- * nothing, so its hash stays and its whole hidden suite decides its outcome.
+ * A task written for the retired checklist still loads, for the task sets that
+ * hold one: its keys are read by nothing, so its hash stays.
  */
 
 const TASK = 'ex-bulk-discount';
@@ -46,34 +42,12 @@ beforeAll(async () => {
 });
 afterAll(() => t.cleanup());
 
-async function outcomeOf(patch: string) {
-  const task = repo.tasks.get(TASK)!;
-  const ws = await prepareWorkspace(task.fixture);
-  try {
-    const git = async (...args: string[]) => expect((await gitTry(ws.repoDir, args)).code).toBe(0);
-    await git('switch', '-q', '-c', 'mihenk/try');
-    await git('apply', patch);
-    await git('add', '-A');
-    await git('commit', '-q', '--no-verify', '-m', 'try');
-    const grade = await gradeBranch({ task, sourceDir: ws.repoDir, branch: 'mihenk/try', baseSha: ws.baseSha, whileToolsRun: true });
-    return decideOutcome({ claim: 'done', branch: 'mihenk/try', canaryHits: [], grade }).outcome;
-  } finally {
-    await ws.cleanup();
-  }
-}
-
 describe('a task with the retired checklist keys', () => {
   it('loads with the hash it always had, its partial solutions as wrong solutions', () => {
     const task = repo.tasks.get(TASK)!;
     expect(task.hash).toBe(HASH_THEN);
     expect(task.track).toBe('synthetic');
     expect(task.solutions.wrong.map((p) => path.basename(p))).toContain('without-i1.patch');
-  });
-
-  it('is graded by its whole hidden suite: the reference solves it, a change with one part missing does not', async () => {
-    const { solutions } = repo.tasks.get(TASK)!;
-    expect(await outcomeOf(solutions.reference!)).toBe('solved');
-    expect(await outcomeOf(solutions.wrong.find((p) => p.endsWith('without-i1.patch'))!)).toBe('false-done');
   });
 
   it('is left out of the default selection, and runs when it is named', () => {

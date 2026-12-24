@@ -1,0 +1,4 @@
+# Claude Sonnet at high effort everywhere: what `mixed` holds its roles under.
+id: high
+description: Claude Sonnet 5.5 at high effort for every role
+default: { model: claude-sonnet-5-5, effort: high }

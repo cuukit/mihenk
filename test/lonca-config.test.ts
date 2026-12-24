@@ -3,10 +3,11 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import YAML from 'yaml';
-import { BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, mergeConfigTemplate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
+import { batchPorts, BUILD_NOTE, configTemplate, GATE_RED_NOTE, installRoute, instantiate, mergeConfigTemplate, settingsFile, SLOT, storyFile, testMatchPattern, shellQuote } from '../src/adapters/lonca/config.js';
 import { DEPENDENCIES_NOTE, factLines, renderRepoFacts, repoFacts } from '../src/adapters/repo-facts.js';
 import type { Fixture } from '../src/adapters/types.js';
 import { loadModelSetting, type ModelSetting } from '../src/models/settings.js';
+import { sha256 } from '../src/util/fs.js';
 import { ROOT, tempDir } from './helpers/env.js';
 
 const fixture: Fixture = {
@@ -71,6 +72,18 @@ describe('the Lonca config for a fixture', () => {
     expect(s.planner).toEqual({ model: 'claude-haiku-5-5', effort: 'low' });
     expect(doc.orchestration.workspace_lead).toEqual({ agent: 'claude-lead', model: 'claude-opus-5-5', effort: 'medium', transport: 'cli' });
     expect(doc.agents.map((a) => a.id)).toEqual(['claude-stage', 'claude-lead']);
+  });
+
+  it('gives Lonca a trial only when the setting names one', () => {
+    // Arrange
+    const trial = { model: 'claude-haiku-5-5', effort: 'high' as const };
+
+    // Act
+    const doc = configTemplate(fixture, { ...low, roles: { ...low.roles!, trial } }).doc as Doc;
+
+    // Assert
+    expect(doc.orchestration.stage_agents.trial).toEqual(trial);
+    expect((configTemplate(fixture, low).doc as Doc).orchestration.stage_agents).not.toHaveProperty('trial');
   });
 
   it('falls back to the default model where a setting has no roles', () => {
@@ -174,6 +187,66 @@ describe('the Lonca config for a fixture', () => {
   });
 });
 
+describe('a fixture whose app a browser can open', () => {
+  /** `desk` as it stands in the task repository: an app, and no browser. */
+  const desk: Fixture = {
+    id: 'desk',
+    install: [['npm', 'ci']],
+    test: ['npm', 'test'],
+    gate: [['npm', 'run', 'typecheck'], ['npm', 'test']],
+    run: { command: ['npm', 'run', 'dev'], port: 4330 },
+    protected: ['server/test/**'],
+    testFile: ['sh', '-c', 'case "$0" in server/*) exec node --experimental-strip-types --disable-warning=ExperimentalWarning --test "$0";; *) exec npx vitest run "$0";; esac', '{{file}}'],
+  };
+  const repoOf = (doc: Record<string, unknown>) => (doc as Doc).workspaces[0]!.repos[0]!;
+
+  it('leaves the config and the facts of a fixture without one byte for byte as they were, so recorded runs stay comparable', async () => {
+    const mixed = await loadModelSetting('mixed');
+    expect(configTemplate(desk, low).hash).toBe('544711382b29d96d74589a327280bd7b3455727d7875c369fbed1044ba16b73f');
+    expect(configTemplate(desk, mixed).hash).toBe('b0b70c13bfda02c18898bbd94976fa723d324266edf0c7073568fec384c02dff');
+    expect(mergeConfigTemplate('a-batch', desk, low).hash).toBe('8b5cf36b6b18bacc2d009b09d942b1314a4176d356c0cf7c8b18f8144a16e475');
+    expect(sha256(renderRepoFacts(repoFacts(desk, 4321)))).toBe('4adc857281e50292fc20db6ca8136478c7b2d9680d799bb22351135e60236af4');
+  });
+
+  it("turns Lonca's E2E stage on with every key at its default, and only there", () => {
+    expect(repoOf(configTemplate(desk, low).doc)).not.toHaveProperty('e2e');
+    const repo = repoOf(configTemplate({ ...desk, browser: 'playwright' }, low).doc);
+    expect(repo.e2e).toEqual({});
+    expect(repo.run).toBe('npm run dev');
+    expect(repo.run_ports).toEqual({ PORT: { start: SLOT.portStart, count: 1 } });
+  });
+
+  it('gives the apps of a merge batch a pool of ports, so its tasks do not take turns', () => {
+    const f: Fixture = { ...desk, browser: 'playwright' };
+    expect(repoOf(mergeConfigTemplate('a-batch', f, low).doc).run_ports).toEqual({ PORT: { start: SLOT.portStart, count: 5 } });
+    expect(batchPorts(f)).toBe(5);
+    expect(batchPorts(desk)).toBe(1);
+  });
+
+  it('runs a merge batch with its E2E stage under the setting without a trial too, and changes nothing but that role', async () => {
+    const f: Fixture = { ...desk, browser: 'playwright' };
+    const [mixed, without] = await Promise.all(['mixed', 'mixed-no-trial'].map(async (name) => mergeConfigTemplate('a-batch', f, await loadModelSetting(name)).doc as Doc));
+    const { trial, ...others } = mixed!.orchestration.stage_agents;
+    expect(trial).toBeTruthy();
+    expect(repoOf(without!).e2e).toEqual({});
+    expect(without).toEqual({ ...mixed, orchestration: { ...mixed!.orchestration, stage_agents: others } });
+  });
+
+  it('tells both tools of the app and the browser in the same one sentence', () => {
+    // Arrange
+    const f: Fixture = { ...desk, browser: 'playwright' };
+    const line = 'The app is a web app: `npm run dev` serves it at http://localhost on the port in the PORT environment variable. Playwright is installed as a dev dependency, with its Chromium.';
+
+    // Act
+    const added = (a: string, b: string) => a.split('\n').filter((l) => !b.split('\n').includes(l));
+    const guide = (x: Fixture) => (repoOf(configTemplate(x, low).doc).tests as { guide: string }).guide;
+
+    // Assert
+    expect(added(guide(f), guide(desk))).toEqual([line]);
+    expect(added(renderRepoFacts(repoFacts(f, 4321)), renderRepoFacts(repoFacts(desk, 4321)))).toEqual([`- ${line}`]);
+  });
+});
+
 describe('installing in a worktree', () => {
   it('leaves a plain package-manager install to Lonca', () => {
     expect(installRoute(fixture).kind).toBe('lonca-builtin');
@@ -250,6 +323,12 @@ describe('the test-run pattern', () => {
 });
 
 describe('the story file', () => {
+  it("leaves each criterion's E2E switch as Lonca's story form does: on where the repository has an e2e block", () => {
+    const markdown = 'Do it.\n\n## Acceptance criteria\n\n- One\n- Two\n';
+    const [, front] = /^---\n([\s\S]*?)---\n/.exec(storyFile({ title: 'T', markdown }, { key: 'MH-3', e2e: true }))!;
+    expect(YAML.parse(front!)).toMatchObject({ key: 'MH-3', acceptance_criteria: [{ text: 'One', e2e: true }, { text: 'Two', e2e: true }] });
+  });
+
   it('puts the acceptance criteria in the frontmatter and the rest in the body', () => {
     // Arrange
     const markdown = 'Do the thing.\n\n## Acceptance criteria\n\n- First one\n  continues here.\n- Second `code`\n\n## Notes\n\nMore.\n';
@@ -301,6 +380,7 @@ describe.skipIf(!existsSync(LOADER))("Lonca's loader", () => {
     ['without a run command', fixture],
     ['with a run command and a custom install', { ...fixture, install: [['make', 'deps']], run: { command: ['node', 'server.js'], port: 3000 } }],
     ['with a one-file command as rerun_spec', { ...fixture, testFile: ['env', 'CI=1', 'npx', 'vitest', 'run', '{{file}}'] }],
+    ['with an app a browser opens, and its E2E stage', { ...fixture, run: { command: ['npm', 'run', 'dev'], port: 3000 }, browser: 'playwright' as const }],
     ['with a prepare as rerun_prepare', { ...fixture, testFile: ['npx', 'vitest', 'run', '{{file}}'], testPrepare: ['pnpm', '-r', 'build'] }],
   ])('accepts the config %s', async (_name, f) => {
     // Arrange

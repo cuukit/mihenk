@@ -86,7 +86,7 @@ describe('the headline pair and the reference', () => {
     expect(head).toMatchObject({ role: 'headline', label: null, public: { publishable: true, reasons: [] } });
     expect(ref).toMatchObject({ role: 'reference', label: REFERENCE_LABEL });
     expect(ref.public.publishable).toBe(false);
-    expect(ref.public.reasons.join(' ')).toMatch(/only the pair against claude-code makes a public figure/);
+    expect(ref.public.reasons.join(' ')).toMatch(/only the pair against Claude, one hand-over makes a public figure/);
     expect(fig.public).toEqual({ publishable: true, reasons: [] });
   });
 
@@ -94,7 +94,7 @@ describe('the headline pair and the reference', () => {
     const { meta, records } = publishable(['lonca', 'claude-code/prompted']);
     const fig = runFigures(meta, records, { resamples: 50 });
     expect(fig.public.publishable).toBe(false);
-    expect(fig.public.reasons).toContain('no paired comparison with the headline baseline (claude-code)');
+    expect(fig.public.reasons).toContain('no paired comparison with the headline baseline (the run holds none)');
   });
 
   it('labels the reference in every report', () => {
@@ -126,9 +126,10 @@ describe('human effort', () => {
     const fig = runFigures(meta, recs, { resamples: 20 });
     // Assert
     const f = fig.arms[0]!;
-    expect(f.humanEffort).toEqual({ measured: true, attempts: 2, replies: 2, perAttempt: 1, withReply: 1, share: 0.5 });
+    expect(f.humanEffort).toEqual({ measured: true, attempts: 2, replies: 2, perAttempt: 1, withReply: 1, share: 0.5, looks: 0, looksPerAttempt: 0, waiting: 0, neededMs: null });
+    expect(f.person).toBeNull();
     expect(f.score!.value).toBe(100);
-    expect(renderRun(painter('none'), fig)).toContain('human effort  1.00 standing replies per scoring attempt · 1/2 attempts needed at least one (50%)');
+    expect(renderRun(painter('none'), fig)).toContain('person effort  1.00 messages and 0.00 looks at the app per scoring attempt after the hand-over · how long a person was needed: not recorded · 1/2 attempts needed a message (50%) · effort, not failure');
     expect(renderRunHtml(fig)).toContain('data-figure="human-effort"');
   });
 

@@ -1,5 +1,6 @@
 import type { AttemptRecord, RunMeta } from '../runner/types.js';
 import { counted } from './counted.js';
+import { rolesAboveCeiling, rolesDiffer } from '../models/settings.js';
 
 /** The comparison unit is the entire product. Keep the audit independent of arm names. */
 export type Conditions = {
@@ -19,12 +20,16 @@ export function conditions(meta: RunMeta, records: AttemptRecord[], a: string, b
   const rows = records.filter(r => (r.arm === a || r.arm === b) && scoring(r.task) && counted(r));
   const warnings: string[] = [];
   const blockers: string[] = [];
-  const choice = meta.models.setting.default;
-  if (Object.values(meta.models.setting.roles ?? {}).some(c => c.model !== choice.model || c.effort !== choice.effort)) {
-    blockers.push('Role model or effort differs from the default.');
+  const setting = meta.models.setting;
+  const above = rolesAboveCeiling(setting);
+  if (above.length) {
+    blockers.push(`A role runs on a stronger model or a higher effort than the default: ${above.join(', ')}.`);
+  } else if (rolesDiffer(setting)) {
+    warnings.push('Some roles run on a smaller model or a lower effort than the default, and none on more. An arm without roles runs everything on the default.');
   }
-  if (rows.some(r => r.usage.some(u => u.model !== choice.model))) {
-    blockers.push('Recorded usage includes a model ID outside the declared default. Check aliases and auxiliary calls.');
+  const declared = new Set([setting.default.model, ...Object.values(setting.roles ?? {}).map(c => c.model)]);
+  if (rows.some(r => r.usage.some(u => !declared.has(u.model)))) {
+    blockers.push('Recorded usage includes a model ID outside the declared setting. Check aliases and auxiliary calls.');
   }
   if (rows.some(r => r.taskHash !== meta.taskset.tasks[r.task]?.hash)) blockers.push('An attempt used a different task revision.');
   const unknown = rows.length === 0 || rows.some(r => !r.usage.length || r.costUsd === null || !Number.isFinite(r.costUsd) || r.costUsd < 0);
@@ -56,6 +61,9 @@ export function conditions(meta: RunMeta, records: AttemptRecord[], a: string, b
   if (meta.options.sharedBudgetUsd !== undefined && overCap && overCap.a + overCap.b) {
     blockers.push('At least one attempt exceeded the shared spending limit.');
   }
+  // help one side had and the other had not: said with the pair, whatever the arms are called
+  const looked = [a, b].map(arm => rows.some(r => r.arm === arm && r.person));
+  if (looked[0] !== looked[1]) warnings.push(`Only ${looked[0] ? 'A' : 'B'} had a person who looked at the app and wrote to the agent. Read person effort beside the difference.`);
   const missing: string[] = [];
   for (const [key, title] of Object.entries(policies)) {
     if (key === 'capEnforcement' && !rows.some(r => r.budgetUsd !== undefined)) continue;

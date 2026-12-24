@@ -21,6 +21,12 @@ export type GradeFacts = {
   dependencies?: DependencyChange;
 };
 
+/** The untouched base fails to install or to build as the branch does: the machine's or the fixture's failure, never the work's. Null when the failure, if any, is the branch's own. */
+export function baseFailsToo(g: Pick<GradeFacts, 'installOk' | 'baseInstallOk' | 'buildOk' | 'baseBuildOk'>): string | null {
+  if (!g.installOk) return g.baseInstallOk === false ? 'install fails on the untouched base too' : null;
+  return g.buildOk === false && g.baseBuildOk === false ? 'the build fails on the untouched base too' : null;
+}
+
 export type OutcomeInput = {
   /** Preparing the workspace failed before the tool ran. */
   prepError?: string;
@@ -40,12 +46,13 @@ export type Decision = { outcome: Outcome; reason: string };
 /**
  * Map one attempt to its outcome. The order is the rule: a leak voids
  * everything, infra is next, then the claim, then the grader's findings.
- * docs/infra-rule.md (rule version 3, `INFRA_RULE_VERSION`) states it in
+ * docs/infra-rule.md (rule version 4, `INFRA_RULE_VERSION`) states it in
  * words. `infra` is only: a failure before the tool was given the task (the
- * workspace, or the adapter's preflight), a
- * provider failure the adapter identified from a structured signal
- * (`provider-error`), Mihenk's own grader failing, or an install that fails
- * on the untouched base too.
+ * workspace, or the adapter's preflight), a task that delivered nothing and
+ * whose last model call failed at the provider (`provider-error`, read by one
+ * rule for every arm: adapters/provider.ts), Mihenk's own grader failing (a
+ * disk measured as full among it), or an install that fails on the untouched
+ * base too.
  */
 export function decideOutcome(i: OutcomeInput): Decision {
   if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.startsWith('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
@@ -61,14 +68,10 @@ export function decideOutcome(i: OutcomeInput): Decision {
   const g = i.grade;
   if (!g) return { outcome: 'infra', reason: 'the branch was not graded' };
   if (g.graderError) return { outcome: 'infra', reason: `grader: ${g.graderError}` };
-  if (!g.installOk) {
-    if (g.baseInstallOk === false) return { outcome: 'infra', reason: 'install fails on the untouched base too' };
-    return { outcome: 'broke-existing', reason: 'install fails on the branch' };
-  }
-  if (g.buildOk === false) {
-    if (g.baseBuildOk === false) return { outcome: 'infra', reason: 'the build fails on the untouched base too' };
-    return { outcome: 'broke-existing', reason: 'the build fails on the branch' };
-  }
+  const machine = baseFailsToo(g);
+  if (machine) return { outcome: 'infra', reason: machine };
+  if (!g.installOk) return { outcome: 'broke-existing', reason: 'install fails on the branch' };
+  if (g.buildOk === false) return { outcome: 'broke-existing', reason: 'the build fails on the branch' };
   // the outcome is the gates'; the reason adds only what the failing output itself shows
   const why = (reason: string, step: 'existing' | 'hidden') => {
     const more = unresolvedReason(g.dependencies, step);

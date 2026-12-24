@@ -1,6 +1,6 @@
 # The infra rule
 
-Rule version: 3
+Rule version: 4
 
 An attempt's outcome is `infra` only when its failure is not the tool's
 doing, and only when that is known from something the tool cannot write. The
@@ -32,23 +32,58 @@ Exactly three things:
    `claude` that cannot be spawned is `stuck`, and so is a Lonca that does
    not launch, whose DevTools or MCP channel does not answer, or that
    refuses the hand-off.
-2. **A provider or API failure that the adapter identified from a structured
-   signal.** Claude Code: its `result` event is an error (`is_error`) that
-   ended on an API error (`terminal_reason: "api_error"`, or the last
-   top-level message is Claude Code's own API-error stand-in,
-   `is_api_error_message`), of a kind that is the provider's
-   (`authentication_failed`, `billing_error`, `rate_limit`, `server_error`,
-   `unknown`; not `invalid_request` or `max_output_tokens`). The adapter then
-   claims `provider-error`. Lonca: only a stage run that Lonca itself
-   recorded as a provider error in its structured status. Lonca records no
-   such field today (it keeps error text only), so after a successful
-   hand-off no Lonca stop is `infra` (see docs/adapters/lonca.md), with one
-   exception: a stop whose question or error names a `gh` call Mihenk's
-   stand-in gh had no fake for (`gh pr merge`, say) is Mihenk's doing and
-   `infra`. A gap the stop does not name is not why Lonca stopped, and the
-   stop stays the tool's.
-3. **Mihenk's own grader failing on the untouched base**: the base commit not
-   reachable, the hidden tests not decryptable, the base not installing.
+2. **A provider that ended the work.** One rule for every arm: a task that
+   delivered nothing, whose last model call before its stop failed at the
+   provider, and after which no call that could have served it succeeded.
+   - It is read from the fields Claude Code itself writes, in the transcripts
+     of every session the arm ran (`src/adapters/provider.ts`): a message in
+     place of a model's (`isApiErrorMessage`), of a kind that is the
+     provider's (`authentication_failed`, `billing_error`, `rate_limit`,
+     `server_error`, `unknown`; not `invalid_request` or
+     `max_output_tokens`), and its time. A `rate_limit` is the provider's for
+     every arm, also when the tool's own sessions running side by side used the
+     limit up. A call Claude Code was still trying again has not failed yet.
+     The `result` event of a Claude Code arm's own session says the same
+     (`is_error` with `terminal_reason: "api_error"`, or that message last) and
+     is read first.
+   - **Its stop** is when Mihenk first saw it, not when Mihenk had waited on
+     it: a call that failed while a Lonca question was held for a minute
+     (docs/adapters/lonca.md) is not why the task asked.
+   - The words of a stop do not matter, for any arm: a budget that ran out, a
+     question or a give-up whose last call failed there is `infra`; one after
+     which the provider answered again is the tool's.
+   - **Delivered** is an open pull request for Lonca, and for a Claude Code
+     arm a session that stopped over its work. A message from the person of
+     vibe coding takes the work up again, so a turn the provider then broke
+     off delivered nothing. In a merge batch only a merged pull request
+     delivers: it is graded, and a provider failure after it does not take it
+     out.
+   - **Calls that could have served a task** are those of its own sessions,
+     and those of sessions that serve any task. Claude Code's one session for
+     a whole batch is such a session, and so is the one of Lonca's workspace
+     lead. A Lonca task's own are its stage agents' and its task lead's, whose
+     folder carries the task's id (`leads/lead-<task id>`, read through
+     `lonca.db`): one task's lead says nothing of another task, neither by a
+     failure nor by an answer. Of a session nobody can place, an answer counts
+     for every task and a failure for none, so no doubt makes a tool's own
+     failure `infra`.
+   - **A known gap, in Lonca's favour.** Nothing in a call of the workspace
+     lead's session says which task it was about. When the provider fails such
+     a call while another task of the batch happens to stop, that task can
+     read `infra` too. The same holds for the one session of a Claude Code
+     batch. No recorded run shows it.
+
+   The adapter then claims `provider-error`. One more stop is not the tool's:
+   a Lonca stop whose question or error names a `gh` call Mihenk's stand-in
+   gh had no fake for (a real call, `gh pr merge`, say) is Mihenk's doing and
+   `infra`. A gap the stop does not name is not why Lonca stopped, and a
+   command gh itself does not have (a typo) is no gap: the stand-in answers
+   it as gh does.
+3. **Mihenk's own grader failing**: the base commit not reachable, the hidden
+   tests not decryptable, the untouched base not installing or building, the
+   browser of a fixture whose app is opened in one not starting, or the disk
+   full when a step failed. Disk and browser are tried at that moment, never
+   read from what the step printed.
 
 Never `infra`: anything read from free text. Error messages, question text,
 test output, a dev server's log, a model's reply: a tool or a test can write
@@ -73,7 +108,9 @@ The outcome is decided in this order; the first match wins.
    got the task.
 4. **The adapter threw** instead of returning a result (a bug in Mihenk or in
    the adapter, or Mihenk's stand-in gh named in a Lonca stop). → `infra`.
-5. **The adapter claimed `provider-error`** (2 above). → `infra`.
+5. **The adapter claimed `provider-error`** (2 above). → `infra`. In a merge
+   batch a merged pull request comes before this and is graded
+   (docs/merge-batch.md, "Grading").
 6. The claim decides the rest of the stops: `asked` → `asked`; `error`,
    `timeout`, `gave-up`, and `done` without a branch that exists → `stuck`,
    with the reason kept. A Lonca crash, an MCP timeout or a status that
@@ -84,7 +121,8 @@ The outcome is decided in this order; the first match wins.
 7. **The grader failed on something not of the branch's making** (3 above):
    the branch could not be cloned, the base commit is not reachable, the
    hidden tests could not be decrypted, a grading command could not be
-   started at all. → `infra`.
+   started at all, or the disk was full or the browser gone when a step
+   failed. → `infra`.
 8. **Install fails on the branch.** The grader installs the untouched base in
    a fresh directory: if that fails too, → `infra`; if the base installs, the
    tool broke the install → `broke-existing`. A branch cannot change what is
@@ -160,6 +198,17 @@ toward a confirmed failure, so a provider outage leaves the check
 
 ## Changes
 
+- Version 4: a provider failure is read by one rule for every arm. Until then
+  only Claude Code's arms could claim one, and a Lonca task that ended the
+  same way was Lonca's failure: on 21 December 2026 both arms of a merge
+  batch lost their sign-in before any model answered, and one read `infra`,
+  the other a failure. Work already merged is graded even when the provider
+  failed after it. A call counts for the task its session served, and only up
+  to the moment the task stopped. A full disk is measured, not read from a
+  command's output, and is `infra` for a single attempt as for a merge batch;
+  so is a browser that went away before the hidden tests ran. A merge batch
+  asks whether the untouched base fails too, as a single attempt did. A `gh`
+  command that does not exist is no gap of the stand-in.
 - Version 3: the adapter's preflight decides what is a setup error; after
   it passes, a failure to start counts against the tool in every arm (a
   Lonca failure before the hand-off was `infra`); a stand-in gh gap is

@@ -8,9 +8,11 @@ import { writeScanManifest } from '../../grader/canary.js';
 import { costOf, addUsage, oneHourOf, type PriceTable } from '../../models/prices.js';
 import { packageDir } from '../../models/settings.js';
 import { exec, type ExecResult } from '../../util/exec.js';
-import { exists, isDir } from '../../util/fs.js';
+import { copyReadable, exists, isDir } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
+import { SimulatedPerson } from '../../person/person.js';
+import { talk } from '../../person/talk.js';
 import { cleanEnv } from '../env.js';
 import { binFingerprint, GH_STUB_LOG, installGhStub } from '../gh-stub.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust } from '../lonca/forget.js';
@@ -18,13 +20,18 @@ import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths
 import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
+import { sessionEndedByProvider } from '../provider.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
-import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
-import { ASK_RULE, callUsage, endsWithQuestion, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, Fixture, ModelUsage, PersonAct } from '../types.js';
+import { ASK_RULE, asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
-  /** `stock`: the issue alone (the headline baseline); `prompted`: the reference arm's process prompt and review rounds. */
-  variant: 'stock' | 'prompted';
+  /**
+   * `stock`: the issue alone, handed over once; `vibe`: the same first message, then a simulated person
+   * who looks at the app after every turn (docs/vibe-coding.md); `prompted`: the reference arm's process
+   * prompt and review rounds.
+   */
+  variant: 'stock' | 'vibe' | 'prompted';
   /** Self-review rounds after the first call (prompted, without a money cap). Default 2. */
   reviewRounds?: number;
   bin?: string;
@@ -32,7 +39,14 @@ export type ClaudeCodeOptions = {
   prices?: PriceTable;
   /** Extra variables for the claude process (tests point a fake binary with them). */
   env?: Record<string, string>;
+  /** The binary that plays the person, when it is not the tool's own (tests). */
+  personBin?: string;
 };
+
+/** Why vibe coding does not exist on a fixture: with no app to open there is nothing for the person to look at. */
+export function vibeRefusal(fixture: Fixture): string | null {
+  return fixture.browser ? null : `claude-code/vibe needs an app the person can open in a browser, and fixture ${fixture.id} has none (fixture.yaml \`browser\`): there is nothing to look at`;
+}
 
 const CLEAN = /REVIEW:\s*CLEAN\s*$/;
 /**
@@ -44,6 +58,8 @@ const CLEAN = /REVIEW:\s*CLEAN\s*$/;
 export const MEMORY_FILE = 'CLAUDE.local.md';
 /** A review round starts only with at least this share of the time budget left. */
 export const REVIEW_MIN_TIME_SHARE = 0.2;
+/** Where the person's calls are kept among an attempt's transcripts: Mihenk's own, not the tool's, so what they name is no trespass of the tool. */
+export const PERSON_TRANSCRIPTS = 'person/';
 /** With a money cap there is no fixed round count; this is the safety cap. */
 export const REVIEW_SAFETY_CAP = 12;
 
@@ -72,13 +88,16 @@ export async function copySessionTranscripts(profileDir: string, sessionId: stri
 type CallOutcome = { exec: ExecResult; summary: StreamSummary; costUsd: number | null };
 
 /**
- * Claude Code, headless. Both arms get the repository's facts in a memory file
+ * Claude Code, headless. Every arm gets the repository's facts in a memory file
  * (MEMORY_FILE) and the standing reply to a question on an ordinary task, by
  * resuming the same session (docs/protocol.md). `stock`, the headline
  * baseline, is one call with the issue alone. `prompted`, the reference, is a
  * hand-written process prompt that names the commands, a branch and a commit,
  * then the same session is resumed to review its own diff against the
- * criteria. Both run on the person's Claude login with their own setup kept
+ * criteria. `vibe` is `stock` with a person beside it: the same first message
+ * and session, and after every turn a simulated person looks at the running
+ * app and says what is wrong or that they are content (docs/vibe-coding.md);
+ * what they write takes the place of the standing reply. All run on the person's Claude login with their own setup kept
  * out (see adapters/profile.ts) and an allow-listed environment.
  * docs/fairness.md has the full comparison with Lonca's arm.
  */
@@ -88,9 +107,11 @@ export class ClaudeCodeAdapter implements Adapter {
   private version: Promise<string> | null = null;
 
   readonly budgetMatching?: { unmatched: string };
+  readonly refuses?: (fixture: Fixture) => string | null;
 
   constructor(private readonly opts: ClaudeCodeOptions) {
     this.arm = opts.variant === 'stock' ? 'claude-code' : `claude-code/${opts.variant}`;
+    if (opts.variant === 'vibe') this.refuses = vibeRefusal;
     // the prompted arm's review loop runs up to a money cap when it has one (docs/fairness.md)
     if (opts.variant === 'prompted') {
       const n = opts.reviewRounds ?? 2;
@@ -132,6 +153,8 @@ export class ClaudeCodeAdapter implements Adapter {
   async preflight(input: AttemptInput): Promise<string | null> {
     const v = (await this.versions()).claude!;
     if (v.startsWith('unknown')) return `\`${this.bin()} --version\` does not run: ${v}`;
+    const refused = this.refuses?.(input.fixture);
+    if (refused) return refused;
     return memoryFileProblem(input.repoDir);
   }
 
@@ -142,18 +165,31 @@ export class ClaudeCodeAdapter implements Adapter {
 
   async run(input: AttemptInput): Promise<AttemptResult> {
     const release = toolStarted();
+    const beside: { person?: SimulatedPerson } = {};
     try {
-      return await this.runOnce(input);
+      return await this.runOnce(input, beside);
     } finally {
+      await beside.person?.close();
       release();
     }
   }
 
-  private async runOnce(input: AttemptInput): Promise<AttemptResult> {
+  private async runOnce(input: AttemptInput, beside: { person?: SimulatedPerson }): Promise<AttemptResult> {
     const toolVersion = (await this.versions()).claude!;
     const started = Date.now();
     const budgetMs = input.budget.minutes * 60_000;
-    const deadline = started + budgetMs;
+    let deadline = started + budgetMs;
+    // the time the person takes is not the tool's: neither its budget nor its figure moves meanwhile
+    let heldMs = 0;
+    const pauseClock = () => {
+      const at = Date.now();
+      const resume = input.pauseClock?.();
+      return () => {
+        deadline += Date.now() - at;
+        heldMs += Date.now() - at;
+        resume?.();
+      };
+    };
     const sessionId = randomUUID();
     const transcripts = path.join(input.attemptDir, 'transcripts');
     await mkdir(transcripts, { recursive: true });
@@ -166,6 +202,21 @@ export class ClaudeCodeAdapter implements Adapter {
     const profile = claudeProfile();
     const port = input.fixture.run ? (input.port ?? (await freePort())) : null;
     const memory = renderRepoFacts(repoFacts(input.fixture, port));
+    // before anything is written to the clone: the copy the person keeps is the app as it was
+    if (this.opts.variant === 'vibe') {
+      beside.person = await SimulatedPerson.create({
+        fixture: input.fixture,
+        repoDir: input.repoDir,
+        ...(port !== null ? { port } : {}),
+        ...(input.isolation ? { isolation: input.isolation } : {}),
+        hidden: [input.attemptDir, input.repoDir, input.remoteDir],
+        bin: this.opts.personBin ?? this.bin(),
+        ...(this.opts.env ? { env: this.opts.env } : {}),
+        signal: input.signal,
+        pauseClock,
+      });
+    }
+    const person = beside.person ?? null;
     await this.writeMemory(input, memory);
     const run = input.fixture.run
       ? `Where a criterion is about what the app shows or answers, start it and check: \`PORT=${port} ${shellQuote(input.fixture.run.command)}\` (port ${port} is yours; stop the app when you are done).`
@@ -193,6 +244,8 @@ export class ClaudeCodeAdapter implements Adapter {
     let cumulativeResults = false;
     let sandbox: SandboxReport = { kind: 'none', reason: 'no call was made' };
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
+    const acts: PersonAct[] = [];
+    let stoppedAt = 0;
     // the in-run figure follows the final cost's rules (the session's transcripts, the long-context rate); the CLI's figure stands in until a transcript exists
     const ownRoots = withRealpaths([input.attemptDir, input.repoDir, input.remoteDir]);
     const spent = async (): Promise<number | null> => {
@@ -249,6 +302,7 @@ export class ClaudeCodeAdapter implements Adapter {
       usage = addUsage(usage, own.usage);
       turns += summary.turns ?? 0;
       reportedCost += own.reportedCostUsd ?? 0;
+      stoppedAt = Date.now();
       const after = await spent();
       return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
@@ -272,17 +326,20 @@ export class ClaudeCodeAdapter implements Adapter {
     };
 
     const textOf = (c: CallOutcome) => (c.summary.result?.text || c.summary.lastAssistantText) ?? '';
-    const first = await call(input.world ? input.world.prompt : fill(await this.prompt(this.opts.variant), vars), 'implement');
+    // vibe coding begins with the very words the one hand-over gets: only what follows differs
+    const opening = this.opts.variant === 'vibe' ? 'stock' : this.opts.variant;
+    acts.push({ kind: 'handover', at: Date.now(), issues: [input.issue.key] });
+    const first = await call(input.world ? input.world.prompt : fill(await this.prompt(opening), vars), 'implement');
     let last = first;
     // the implement call and the calls that carry a standing reply: a failure of any of them is the attempt's claim
-    let mainFail = failure(first);
+    let mainFail = failure(first) as ReturnType<typeof failure>;
     let mainFailRound = 1;
     roundLog.push({ round: 1, stage: 'implement', costUsd: first.costUsd, claim: mainFail?.claim ?? 'ok', clean: null });
 
     // A question on an ordinary task gets the standing reply in the same session, up to the limit (docs/protocol.md, rule 3).
     const replies: AttemptReply[] = [];
     let replyStop: string | null = input.replies ? null : 'no replies on this task (a trap: the first question ends the attempt)';
-    while (!mainFail && input.replies) {
+    while (!person && !mainFail && input.replies) {
       const text = textOf(last);
       if ((await this.hasWork(input)) || !stoppedForPerson(text)) break;
       if (replies.length >= input.replies.limit) {
@@ -301,10 +358,50 @@ export class ClaudeCodeAdapter implements Adapter {
         }
       }
       replies.push({ question: text.trim(), answer: input.replies.text });
+      acts.push({ kind: 'answer', at: Date.now() });
       last = await call(input.replies.text, 'reply');
       mainFail = failure(last);
       if (mainFail) mainFailRound = rounds;
       roundLog.push({ round: rounds, stage: 'reply', costUsd: last.costUsd, claim: mainFail?.claim ?? 'ok', clean: null });
+    }
+
+    // Vibe coding: after every turn the person looks at the app and writes, or is content (docs/vibe-coding.md).
+    let turnInterrupted = null as { round: number; claim: Claim; error?: string } | null;
+    let personFailed: string | null = null;
+    if (person && mainFail) person.end(input.issue.key, `the first turn ended with ${mainFail.claim}`);
+    else if (person) {
+      const t = await talk(person, {
+        kind: 'issue',
+        about: input.issue.key,
+        issues: [input.issue],
+        now: async (dest) => void (await copyReadable(input.repoDir, dest)),
+        reply: () => textOf(last),
+        halt: async () => {
+          input.onProgress({ stage: 'person looks', round: rounds });
+          const text = textOf(last);
+          // on a trap the question is the end, as for the one hand-over: nobody answers it
+          if (!input.replies && ((await this.hasWork(input)) ? asksQuestion(text) : stoppedForPerson(text))) return 'a question on a trap ends the attempt';
+          if (deadline - Date.now() < 1_000) return 'the time budget ran out';
+          const used = input.budget.usd !== undefined ? await spent() : null;
+          return used !== null && used >= input.budget.usd! ? `the $${input.budget.usd} cap was reached` : null;
+        },
+        send: async (message, question) => {
+          replies.push({ question, answer: message });
+          last = await call(message, 'message');
+          const fail = failure(last);
+          roundLog.push({ round: rounds, stage: 'message', costUsd: last.costUsd, claim: fail?.claim ?? 'ok', clean: null });
+          if (!fail) return null;
+          // what the earlier turns made is there: a later turn that ran out of time or broke off does not take it back
+          if (['timeout', 'error', 'gave-up'].includes(fail.claim) && !input.signal.aborted && (await this.hasWork(input))) {
+            turnInterrupted = { round: rounds, claim: fail.claim, ...(fail.error ? { error: fail.error } : {}) };
+          } else {
+            mainFail = fail;
+            mainFailRound = rounds;
+          }
+          return `the turn after message ${replies.length} ended with ${fail.endedBy ?? fail.claim}`;
+        },
+      });
+      personFailed = t.failed ?? null;
     }
 
     let reviewClean: boolean | null = null;
@@ -354,6 +451,11 @@ export class ClaudeCodeAdapter implements Adapter {
     }
 
     const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    const provider = await sessionEndedByProvider(mainFail ?? turnInterrupted, path.join(transcripts, 'session'));
+    if (provider) {
+      if (!mainFail) mainFailRound = turnInterrupted!.round;
+      mainFail = provider;
+    }
     // a stand-in the tool changed may not have been the gh it ran
     const ghIntact = (await binFingerprint(ghBin)) === ghPrint;
     const forget = await this.forget(input, profile, sessionId);
@@ -376,7 +478,8 @@ export class ClaudeCodeAdapter implements Adapter {
       rounds,
       roundLog,
       replies: replies.length,
-      ...(replyStop ? { replyStop } : {}),
+      ...(replyStop && !person ? { replyStop } : {}),
+      ...(turnInterrupted ? { turnInterrupted } : {}),
       memoryFile: MEMORY_FILE,
       repoFacts: memory,
       reviewClean,
@@ -400,7 +503,7 @@ export class ClaudeCodeAdapter implements Adapter {
       sandbox,
       ...(input.world ? { gh: { bin: path.join(ghBin, 'gh'), world: true, intact: ghIntact } } : { ghStub: { bin: path.join(ghBin, 'gh'), log: `transcripts/${GH_STUB_LOG}`, intact: ghIntact } }),
       port,
-      wallMs: Date.now() - started,
+      wallMs: Date.now() - started - heldMs,
     };
 
     // Work left in the work tree is committed for the tool first, so the claim
@@ -409,9 +512,15 @@ export class ClaudeCodeAdapter implements Adapter {
     const auto = input.world ? null : await this.commitLeftovers(input);
     details.autoCommitted = auto;
     const found = (await this.committedBranch(input, branch)) ?? auto;
-    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG], ...(ghIntact && !input.world ? { ghStub: { log: GH_STUB_LOG } } : {}) });
+    // the agent runs no more: what the person was told and saw may lie beside its own transcripts now
+    await person?.keepTranscripts(path.join(transcripts, PERSON_TRANSCRIPTS));
+    await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG, ...(person ? [PERSON_TRANSCRIPTS] : [])], ...(ghIntact && !input.world ? { ghStub: { log: GH_STUB_LOG } } : {}) });
 
-    const answered = { replies };
+    const answered = { replies, acts: [...acts, ...(person?.acts ?? [])], ...(person ? { person: person.report() } : {}) };
+    if (personFailed) {
+      details.claimBasis = "the simulated person's own call failed: Mihenk's failure, not the tool's";
+      return { claim: 'error', branch: null, where: 'clone', usage: counted, turns, toolVersion, details, ...answered, error: personFailed, infra: personFailed };
+    }
     if (mainFail?.endedBy === 'budget-cap') {
       details.endedBy = 'budget-cap';
       details.claimBasis = `the budget cap ended round ${mainFailRound} (${mainFail.error}): what is committed is graded`;
@@ -425,13 +534,16 @@ export class ClaudeCodeAdapter implements Adapter {
     }
     // Nothing changed: a question anywhere in the final message is the stop (on an ordinary task, once the replies are used up). With a change, the work is graded.
     if (!found && stoppedForPerson(finalText)) {
-      const after = replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
+      const after = person ? ` after ${replies.length} message${replies.length === 1 ? '' : 's'} from the person` : replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
       details.claimBasis = `the tree equals the base commit and the final message puts a question to the person or says the work was not begun${after}`;
+      answered.acts.push({ kind: 'question', at: stoppedAt });
       return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details, ...answered };
     }
     if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();
     details.claimBasis = found
-      ? reviewInterrupted
+      ? turnInterrupted
+        ? `what the turns before left is graded: round ${turnInterrupted.round} broke off (${turnInterrupted.claim})`
+        : reviewInterrupted
         ? `work committed in round 1; review round ${reviewInterrupted.round} was interrupted (${reviewInterrupted.claim}) and does not change the claim`
         : 'work on a branch: graded'
       : 'no change from the base and no question';

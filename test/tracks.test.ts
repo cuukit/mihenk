@@ -132,7 +132,7 @@ describe('dev and held-out figures, apart', () => {
     const personal = recs.map((r, i) => (i === 0 ? { ...r, details: { profile: { kind: 'personal' } } } : r));
     expect(runFigures({ ...m, tier: 'pilot' }, personal, { resamples: 50 }).public.reasons).toEqual([
       'the pilot tier: a public figure comes from the full tier',
-      "lonca ran on the person's own Claude profile, not a dedicated one",
+      "Lonca + Claude ran on the person's own Claude profile, not a dedicated one",
     ]);
   });
 
@@ -143,7 +143,7 @@ describe('dev and held-out figures, apart', () => {
     const out = renderRun(painter('none'), fig);
     expect(out).not.toMatch(/task score \d/);
     expect(out).toContain('task score withheld: the run is interrupted');
-    expect(out).toMatch(/per-task results[\s\S]*r1 {2}lonca: solved · claude-code: false-done/);
+    expect(out).toMatch(/per-task results[\s\S]*r1 {2}Lonca \+ Claude: solved · Claude, one hand-over: false-done/);
     expect(renderRunHtml(fig)).toContain('data-flag="withheld"');
   });
 
@@ -174,7 +174,7 @@ describe('sources and licences', () => {
     expect(doc).toContain('https://github.com/acme/secret');
     expect(doc).not.toMatch(/held-x|secret\/pull/);
     expect(doc).toContain('data-figure="task-source"');
-    expect(doc).toMatch(/Task score of <span class="id">lonca<\/span> on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
+    expect(doc).toMatch(/Task score of Lonca \+ Claude on the <span data-figure="set">held-out set<\/span>, <span data-figure="track">real<\/span> tasks/);
     expect(doc).toContain('data-figure="other-set"');
   });
 
@@ -189,6 +189,22 @@ describe('sources and licences', () => {
     const out = renderRun(painter('none'), runFigures(devMeta, devRecords, { resamples: 200 }));
     expect(out).toMatch(/dev set, real tasks: 3/);
     expect(out).toMatch(/synthetic tasks apart: 100\.0 .* the integrity pool and traps/);
+  });
+
+  it('says of tasks graded in the running app what they can and cannot show, and calls them no integrity pool', () => {
+    // Arrange
+    const m = { ...devMeta, taskset: { ...devMeta.taskset, tasks: { ...devMeta.taskset.tasks, s1: { ...devMeta.taskset.tasks.s1!, browser: true as const } } } };
+    // Act
+    const [app, plain] = [m, devMeta].map((x) => runFigures(x, devRecords, { resamples: 200 }));
+    // Assert
+    const note = '1 task is graded in the running app: small applications written for Mihenk, and mostly work of the kind a tool\'s browser stage is made for';
+    expect(renderRun(painter('none'), app!)).toContain(note);
+    expect(renderRun(painter('none'), app!)).not.toContain('the integrity pool');
+    expect(renderRunHtml(app!)).toContain('mostly work of the kind a tool');
+    expect(renderRunHtml(app!)).not.toContain('they serve as the integrity pool');
+    expect(renderRun(painter('none'), plain!)).not.toContain('running app');
+    expect(renderRunHtml(plain!)).not.toContain('running app');
+    expect(plain).not.toHaveProperty('runningApp');
   });
 
   it('marks a task whose gate is red at base in the task table', () => {

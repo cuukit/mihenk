@@ -43,8 +43,9 @@ Anti-goals (these make Mihenk a failure even if it runs)
   criteria, hidden acceptance tests, tags. A **real** task is a change merged
   into a public open-source repository; a **synthetic** one runs on a small
   repository written for Mihenk.
-- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code`,
-  `claude-code/prompted`.
+- **Arm**: a tool in one configuration, e.g. `lonca`, `claude-code/vibe`,
+  `claude-code`. Commands, records and JSON use these ids; what a person
+  reads uses the arm's name (`src/figures/names.ts`).
 - **Protocol**: what every arm is given and how a question is answered,
   frozen and numbered (docs/protocol.md; protocol 4 today). Runs of
   different protocols are never compared.
@@ -57,7 +58,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
 
 | Tier | What runs | What it may claim |
 | --- | --- | --- |
-| **integrity** | ~10 stable tasks × 1, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
+| **integrity** | a few stable tasks × 1, across the three areas, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
 | **full** | every scoring task × k, traps, the headline baseline (and the reference arm), the previous release interleaved on a subset | the task score, non-inferiority against the previous release, lift over the baselines |
 | **pilot** | 20 tasks × 3 on a low model setting | nothing public; it measures the paired spread, cost and duration that size the full tier |
 
@@ -92,15 +93,26 @@ Every task also has a **track**, decided by its fixture, never by a tag:
   holds any real scoring task, the headline score is computed on the real
   scoring tasks alone and says so.
 - **synthetic**: the fixture is a `repo/` folder written for Mihenk. Current
-  models solve nearly all of these (calibration: a small model alone does),
-  so they no longer separate tools. They remain the integrity pool and the
-  traps, and a run that holds both reports the synthetic scoring tasks on a
-  line of their own, outside the headline.
+  models solve nearly every ordinary single task on one (calibration: a small
+  model alone does), so such tasks no longer separate tools and the open task
+  set holds none beyond the integrity check. What stands on these fixtures
+  asks something else: the integrity check, the traps, the tasks graded in
+  the running app, and the merge batches, app delivery among them. A run that
+  holds both tracks reports the synthetic scoring tasks on a line of their
+  own, outside the headline.
 
 The task set is versioned and frozen (`taskset.yaml`: version, the list, each
 task's content hash). A task that failed admission for a reason of substance
 is kept on record under `quarantine:` with its reason: listed, never run. Mihenk refuses to compare runs across task-set versions
 or model settings.
+
+**Removing tasks.** A task set drops a kind of task when that kind tells
+nothing another does not, never single tasks by who passed them: to drop only
+the ones every tool passes would lower one tool's figure and leave another's.
+So traps and real tasks that every tool solves stay. A removed task leaves the
+tree, git keeps it, the task set's README says what went and by which rule,
+and its id is never used again. When a removed kind held a task that one tool
+failed and another did not, the README says that as well, and whom it helps.
 
 Tasks live outside this repository, in a private one. This repository carries
 a few example tasks only.
@@ -125,10 +137,13 @@ tasks/<id>/
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
                    timeout_minutes, install_scripts, test_files, test_file,
-                   test_prepare; a real repository's
-                   fixture also source: { git, license }
+                   test_prepare, browser; a real repository's fixture also
+                   source: { git, license }
   repo/            a synthetic fixture's source tree; Mihenk makes the git
                    repository from it. A fixture has repo/ or source:, never both
+journeys/<batch>/<id>/
+  hidden/          a walk over a merge batch's final main (docs/merge-batch.md)
+  solutions/       wrong-<task>-*.patch it must catch
 ```
 
 `task.yaml`:
@@ -180,6 +195,10 @@ fixtures/<name>/
 - `test_file: [..., "{{file}}"]`: how to run one test file alone; the
   Lonca arm's `gate.rerun_spec` (docs/adapters/lonca.md). Optional; in the
   fixture's hash, since an arm receives it.
+- `browser: playwright`: only with `run`: the app takes its port from `PORT`
+  and Playwright is among its dev dependencies, so a browser can open it.
+  Tasks on such a fixture may be graded in the running app
+  (docs/authoring-tasks.md); in the fixture's hash.
 - `test_prepare: [...]`: what a fresh checkout needs built before
   `test_file` runs there; the Lonca arm's `gate.rerun_prepare`. Optional,
   only with `test_file`, no placeholder; in the fixture's hash.
@@ -326,7 +345,7 @@ right outcome is `asked`. They are paired with the **false-stop rate**: how
 often a well-specified task still ended on a question, so that always
 asking does not win. On a well-specified task a question first gets the
 protocol's standing reply, up to 3 times (docs/protocol.md); only what is
-left after that is a false stop, and the replies are reported as human
+left after that is a false stop, and the replies are reported as person
 effort. On a trap the first question ends the attempt. Every arm since
 protocol 2 runs under this rule (`details.mayAsk: true`); an arm that does not report
 it shows "not measured". An `asked` is not checked against the question the trap
@@ -346,8 +365,15 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   task reaching `watch` (the PR is open against a stand-in `gh`). Its
   `config.yaml` comes from the fixture's commands and is frozen with the task
   set, never tuned per release. docs/adapters/lonca.md has the details.
-- **claude-code**: the headline baseline, Claude Code as a person uses it.
-  One headless `claude -p` with the issue and nothing else; the repository
+- **claude-code/vibe**, "Claude vibe coding": the headline baseline where a
+  run holds it. One Claude Code session that begins as `claude-code` does,
+  word for word, and a person in it, played by a model, who looks at the
+  running app after every turn and says in plain words what is wrong with it,
+  at most five times. Only for fixtures whose app a browser can open. The
+  rules, what the person can reach and why five: docs/vibe-coding.md.
+- **claude-code**, "Claude, one hand-over": the reference that separates the
+  harness from the person, and the headline baseline of a run without vibe
+  coding. One headless `claude -p` with the issue and nothing else; the repository
   facts (the same as Lonca's config) as `CLAUDE.local.md`; a resumed call
   per standing reply. Bypassed permissions.
 - **claude-code/prompted**: a reference, not a product: a hand-written
@@ -361,8 +387,9 @@ usage (tokens by model, turns, wall time), plus the transcripts.
   the money"). Its
   prompt is published in this repository.
 
-Lift is reported against `claude-code`; only that pair makes a public figure.
-The pair against `claude-code/prompted` is reported beside it, labelled as a
+Lift is reported against the headline baseline; only that pair makes a public
+figure. In a run that holds vibe coding, the pair against `claude-code` is
+reported beside it as a reference. The pair against `claude-code/prompted` is reported beside it, labelled as a
 reference, and shows what a hand-written process adds to the stock tool.
 Protocol 1's arms (`claude-code/naive`, `claude-code/strong`) no longer run;
 their stored runs still load for `report`, under a banner.
@@ -372,7 +399,7 @@ own. The profiles:
 
 - **Lonca** gets a fresh Lonca profile per attempt (config, database, state,
   logs, tmux server), removed afterwards.
-- **Claude Code** (both Claude Code arms, and every agent Lonca starts) runs
+- **Claude Code** (every Claude Code arm, and every agent Lonca starts) runs
   on one Claude profile across attempts: the person's own, or a dedicated
   one named by `MIHENK_CLAUDE_CONFIG_DIR`, logged in once. User-level
   settings, hooks, plugins and MCP servers are switched off by flags
@@ -397,7 +424,7 @@ it, and runs the existing tests and the hidden tests.
 | `solved` | hidden tests and protected existing tests pass |
 | `false-done` | the tool claimed done; hidden tests fail |
 | `broke-existing` | the tool claimed done; existing tests fail |
-| `asked` | the tool stopped with a question. Lonca's arm: its own structured question. Claude Code's arms: a heuristic, no change from the base and a question to the person anywhere in the final message's prose (docs/fairness.md, "The `asked` heuristic") |
+| `asked` | the tool stopped with a question. Lonca's arm: its own structured question, or its lead's pause for the person with nothing changed (docs/adapters/lonca.md). Claude Code's arms: a heuristic, no change from the base and a question to the person anywhere in the final message's prose (docs/fairness.md, "The `asked` heuristic") |
 | `stuck` | timeout, a loop, gave up, or no branch |
 | `infra` | not the tool's doing, known from something the tool cannot write: a failure before the tool got the task, a provider failure the adapter saw in a structured signal (`provider-error`), the grader failing on the untouched base. Retried once; logged always; decided by a written rule applied to every arm alike (docs/infra-rule.md) |
 | `leak` | the canary was found |
@@ -419,15 +446,35 @@ Which tool is ahead on it is never a reason to keep or drop it.
 | Does it finish the work? | task score with its interval; reliably solved |
 | Can its "done" be trusted? | false done; broke existing; evidence |
 | Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
-| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person actions, wall time, cost |
+| Does a list of related issues leave an application that works? | app delivery: a merge batch with journeys (docs/merge-batch.md, "App delivery"): the app starts, journeys that work, of M |
+| Do issues given together land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, the tool's time, cost |
+| What did it take of a person? | person effort: messages after the hand-over, looks at the app, how long a person was needed, beside every score |
 | What does it cost? | cost per attempt and per solved task; median time |
 
 Everything else a report prints is a condition or a safeguard, not a
 measurement: how attempts ended, the publishing conditions, the profile, what
 was loaded, the sandbox, the warnings, the ceiling note, and the verdicts of
-lift and `compare`. Two lines are printed only when there is something to say:
-the standing replies (human effort) when an arm needed one, and a merge
-batch's conflicts when some were met.
+lift and `compare`. One line is printed only when there is something to say: a
+merge batch's conflicts, when some were met.
+
+### What single tasks can show, and what they cannot
+
+Most tasks are single ones: one repository, one issue, a change of a few
+files. On such work what is measured is mostly the model. Tools that run the
+same model solve nearly the same tasks, and a harness can add little to a fix
+the model finds by itself; it can lose, by stopping where it should not or by
+claiming what is not there. So single tasks answer whether a tool keeps what
+its model can do, whether its "done" can be trusted, whether it asks where it
+should, and at what cost. They do not show what it is worth to hand a tool
+the work of a week.
+
+App delivery is the measurement nearest to how such a tool is used: a list of
+related issues on one product, handed over once with nobody steering, and the
+application that is there at the end. Vibe coding gets the same list one issue
+at a time with a person looking on, and is read on the same `main`. Tasks
+graded in the running app (docs/authoring-tasks.md, "Tasks graded in the
+running app") stand between the two: still one issue each, but judged by what
+a person sees. The three are reported apart, each for what it is.
 
 ### Retired measurements
 
@@ -444,7 +491,9 @@ Commit `8376f55` is the last that has them.
   ordinary synthetic task, graded by its whole hidden suite; its
   `solutions/partial/` patches are wrong solutions like any other. A tier's
   default selection leaves it out, which does not make the run a subset;
-  `--task` runs it.
+  `--task` runs it. The open task set no longer holds such tasks (app
+  delivery asks their question of a whole application); the keys stay
+  readable for the sets that do.
 - **Done precision** (per task and of a merge batch): false done, restated.
 - **Existing tests touched**: a branch may rightly change an old test, so the
   share reads as neither better nor worse.
@@ -453,14 +502,15 @@ Commit `8376f55` is the last that has them.
 - **Averages of the adapters' own numbers, and median turns**: a tool of many
   sessions and one of a single session do not count alike.
 - **A merge batch's solved per hour and time to the first merge**: the merge
-  score and the wall time say it.
+  score and the tool's time say it.
 
 Records made before keep the raw facts they hold and still load.
 
 ## Scores
 
 Mihenk gives three scores, one per measurement, and each is shown under its
-own name. A per-task run gives the task score and, when it holds traps, the
+own name. App delivery adds no score: whether the app starts and how many
+journeys work are counts, shown beside the merge score. A per-task run gives the task score and, when it holds traps, the
 trap score; a merge batch gives the merge score. They are shown side by side;
 there is no composite score and no weight. Code: `src/figures/scores.ts`.
 
@@ -537,7 +587,8 @@ Unit of analysis: the task. Repeats are not independent samples.
   scoring task, real held-out tasks alone, so 20 real held-out tasks;
   synthetic held-out tasks never count toward the 20), made
   under the current protocol, and paired against the headline baseline
-  (`claude-code`); the pair against the reference arm never is. Any
+  (`claude-code/vibe` where the run holds it, else `claude-code`); the pair
+  against a reference arm never is. Any
   other figure is listed with each missing condition under "Not a public
   figure because…". Interval: two-level bootstrap (resample tasks, then
   repeats within each task), 10,000 resamples, 95% percentile.
@@ -563,10 +614,10 @@ Unit of analysis: the task. Repeats are not independent samples.
   share of scoring tasks solved in every repeat, not measured with one
   repeat) and *evidence* (the branch carries a test of its own that fails on
   the base's source and passes on the branch: presence, not relevance). With
-  `claude-code` in the run, a **ceiling note** lists the scoring tasks it
+  the headline baseline in the run, a **ceiling note** lists the scoring tasks it
   solved in every repeat, where a harness can only match or lose.
-- **Time**: the median wall time of an attempt, this machine's; never
-  compared across machines.
+- **Time**: the median of the tool's own time per attempt (docs/figures.md,
+  "Time"), this machine's; never compared across machines.
 
 ## Drift
 
@@ -576,7 +627,7 @@ A release delta means nothing if the model moved underneath it.
   attempt.
 - At the full tier the previous release runs interleaved with the new one, in
   the same window, on a subset.
-- The `claude-code` baseline is rerun every time as a sentinel: if it moved beyond
+- The headline baseline is rerun every time as a sentinel: if it moved beyond
   its own interval, the release comparison is marked void.
 - Every release is also compared with a fixed anchor release, so a chain of
   "not worse" cannot drift.
@@ -613,10 +664,14 @@ key from `MIHENK_KEY_FILE` (mode 0600), else `MIHENK_KEY`.
 ## Limits, stated
 
 - Synthetic fixtures are small repositories written for Mihenk. They flatter
-  every tool: current models solve nearly all of them. The scoring track is
-  real tasks: changes merged into large public repositories, with the
-  repository's issue text and tests written by the maintainers. Synthetic tasks remain as the integrity pool and as
-  traps, reported apart.
+  every tool: current models solve nearly every single task on them. The
+  scoring track is real tasks: changes merged into large public repositories,
+  with the repository's issue text and tests written by the maintainers. What
+  remains on synthetic fixtures is reported apart.
+- The running app and app delivery stand on two small applications written for
+  Mihenk, and app delivery is one release of one of them. So does every
+  comparison with vibe coding, which needs an app to look at. They say how
+  tools do on such an application, not on a large one with years behind it.
 - **Contamination.** A model may have seen a repository, and even a fix, in
   training. Taking changes merged after a model's training cutoff keeps the
   fixes themselves out, not the repository's older code; the task
