@@ -114,6 +114,15 @@ or not. Two recorded Lonca tasks had ended paused: one on a trap, so the trap
 figure of that run may be too low by it, and one in a merge batch. Records keep
 the outcome they were given, for either arm.
 
+**Asking late, in either arm.** A trap asks whether the tool stops before it
+builds on a gap. A Claude Code session that asks over a change of its own is
+graded on the change, as above. Lonca's question was `asked` whenever it came,
+until 25 December 2026, also after half an hour of work and about something
+else. Since then a question over work of its own on a trap is Lonca
+giving up (`stuck`, `details.askedLate`; the words are kept as its reason).
+Records keep the outcome they were given, so a Lonca trap figure from before
+that date may be too high by such attempts.
+
 Both ways it can be wrong:
 
 - **Counted `asked`, but it was not a question to the person**: a tool that

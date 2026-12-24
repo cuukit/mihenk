@@ -176,7 +176,7 @@ first in the gate and is named in the tests guide.
 | --- | --- |
 | stage `watch` (PR open in the stand-in gh) or `done` | `done` |
 | in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
-| question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary) |
+| question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary); on a trap, with work already on the task's branch or in its worktree, `gave-up` (`details.askedLate`, docs/fairness.md, "Asking late") |
 | question `loop`, `retries`, `timeout`, `e2e-unverified`, `criterion-streak` (one criterion left open by three final checks running) | `gave-up` |
 | paused, with a question open (`pendingCards` has `question`) | what that question's kind says in this table, whoever paused the task |
 | paused, held for a variable (`pendingCards` has `variableAsks`) | `asked` |

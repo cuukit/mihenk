@@ -421,6 +421,28 @@ describe('the standing reply through Lonca\'s cards', () => {
     expect(result.claim).toBe('asked');
   });
 
+  it('on a trap a question over work of its own comes too late: Lonca gave up, as a Claude Code session that asks over a change is not read as asking (abuse case)', async () => {
+    const late = async (work: (repoDir: string) => Promise<unknown>, replies: AttemptInput['replies'] = null) => {
+      const { h } = asking(question({ operatorMayAnswer: false }));
+      const { result } = await attempt((w) => ({ ...h, waitForDevtools: async () => void (await work(w.repoDir)) }), { replies }, { settleMs: 0 });
+      await ws?.cleanup();
+      ws = undefined;
+      return result;
+    };
+    // the branch Lonca cuts for a task, with nothing on it yet, is no work
+    const cut = (dir: string) => git(dir, ['branch', 'feature/MH-1-discount']);
+    expect(await late(cut)).toMatchObject({ claim: 'asked' });
+    const worked = async (dir: string) => {
+      await git(dir, ['switch', '-q', '-c', 'feature/MH-1-discount']);
+      await writeFile(path.join(dir, 'half.js'), 'x\n');
+      await git(dir, ['add', '-A']);
+      await git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '-m', 'half']);
+    };
+    expect(await late(worked)).toMatchObject({ claim: 'gave-up', error: 'it asked after the work had begun: Per line or per cart?', details: { askedLate: true } });
+    // on an ordinary task when it asks makes no difference: it is a stop on a question either way
+    expect(await late(worked, REPLIES)).toMatchObject({ claim: 'asked' });
+  });
+
   it('the question after the reply limit is "asked" (abuse case)', async () => {
     // Arrange: a task that keeps asking whatever it is told
     const { log, h } = asking(question(), Infinity);

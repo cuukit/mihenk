@@ -651,6 +651,12 @@ export class LoncaAdapter implements Adapter {
             claim = verdict.claim;
             question = verdict.question;
             error = verdict.error;
+            // on a trap the right outcome is to ask before the work: over a change of its own the question comes too late, in every arm (docs/fairness.md)
+            if (claim === 'asked' && !input.replies && !(await nothingChanged(input.repoDir, input.baseSha, null))) {
+              claim = 'gave-up';
+              error = `it asked after the work had begun: ${question ?? ''}`.trim();
+              details.askedLate = true;
+            }
             details.questionKind = verdict.questionKind;
             if (verdict.harnessIfGhGap) {
               const gaps = await ghGaps(L.ghState);
