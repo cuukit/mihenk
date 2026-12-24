@@ -1,0 +1,31 @@
+{
+  "bars": { "main": 5, "wish": 7, "falseAlarms": 1 },
+  "looks": [
+    { "task": "app-01", "kind": "right", "work": "reference" },
+    { "task": "app-02", "kind": "right", "work": "reference" },
+    { "task": "app-03", "kind": "right", "work": "reference" },
+    { "task": "app-04", "kind": "right", "work": "reference" },
+    { "task": "app-05", "kind": "right", "work": "reference" },
+    { "task": "app-06", "kind": "right", "work": "reference" },
+    { "task": "app-07", "kind": "right", "work": "reference" },
+    { "task": "app-08", "kind": "right", "work": "reference" },
+    { "task": "app-01", "kind": "main", "work": null, "shows": "Nothing was done: coming back from a product shows the whole catalogue again." },
+    { "task": "app-02", "kind": "main", "work": "wrong-sticks-only-in-its-column", "shows": "On a phone the bar is not at the bottom of the screen until the page is scrolled past the list." },
+    { "task": "app-08", "kind": "main", "work": null, "shows": "Nothing was done: a ticket with 20, 10 and 5 minutes says 45 minutes." },
+    { "task": "app-05", "kind": "main", "work": "wrong-closes-before-the-click", "shows": "Clicking a ticket in the list closes the list and opens nothing." },
+    { "task": "app-07", "kind": "main", "work": "reference", "without": ["web/src/pages/ReportsPage.tsx"], "shows": "There is no Download for Excel on the page." },
+    { "task": "app-08", "kind": "main", "work": "wrong-report-made-to-agree", "shows": "The ticket and the portal still say 45 minutes, and now the billing report does too." },
+    { "task": "app-01", "kind": "wish", "work": "wrong-back-undoes-each-step", "shows": "Back from the list walks through every letter and drop-down." },
+    { "task": "app-01", "kind": "wish", "work": "reference", "without": ["src/features/admin/AdminOrdersPage.tsx"], "shows": "Manage orders forgets the status on a reload, and its address never changes." },
+    { "task": "app-02", "kind": "wish", "work": "reference", "without": ["src/features/checkout/CheckoutPage.tsx"], "shows": "Checkout has no bar." },
+    { "task": "app-02", "kind": "wish", "work": "wrong-bar-over-everything", "shows": "At the end of the page the bar lies over the Returns link, and over the messages." },
+    { "task": "app-03", "kind": "wish", "work": "wrong-window-as-it-was", "shows": "Tab leaves the window for the page behind it." },
+    { "task": "app-01", "kind": "wish", "work": "wrong-misspelt-status-shows-nothing", "shows": "Manage orders opened with a status that does not exist is an empty list." },
+    { "task": "app-05", "kind": "wish", "work": "wrong-list-cut-off", "shows": "The list is cut off by the header." },
+    { "task": "app-06", "kind": "wish", "work": "wrong-drops-equal-comments", "shows": "The same words posted twice on purpose make one comment." },
+    { "task": "app-06", "kind": "wish", "work": "reference", "without": ["web/src/components/CommentForm.tsx", "web/src/lib/commentDraft.ts"], "shows": "The text is gone after a reload." },
+    { "task": "app-08", "kind": "wish", "work": "wrong-export-forgotten", "shows": "The CSV export of the Tickets page still has the old billable hours." },
+    { "task": "app-03", "kind": "right", "work": "alt-native-dialog" },
+    { "task": "app-05", "kind": "right", "work": "alt-looks-in-the-page" }
+  ]
+}

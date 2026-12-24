@@ -6,6 +6,15 @@ A rule that decides outcomes also has a version of its own (the protocol, the
 infra rule, the merge rules, the person's rules): each run records them, and
 two runs made under different ones are not compared.
 
+## Unreleased
+
+- **Person rules 2** (Claude vibe coding): the simulated person goes through
+  all of their request instead of trying it "once or twice", sees the screen
+  after every step, and can scroll a part of the page sideways. Runs under
+  rules 1 and 2 are not compared.
+- `scripts/check-person.mjs` checks the person against finished work whose
+  state is known (docs/vibe-coding.md, "Checking the person").
+
 ## 0.9.0 (24 December 2026)
 
 The first stable release. The commands, the task format and the measurements in

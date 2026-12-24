@@ -133,6 +133,35 @@ describe.skipIf(!exists(path.join(FIXTURE, 'fixture.yaml')))('vibe coding on a r
     }
   }, 180_000);
 
+  it('they see the screen after every step, and can scroll a part of the page sideways as on a phone', async () => {
+    // Arrange: a bar wider than a phone, with a button at its far end that says where it is on the screen
+    const repoDir = path.join(t.dir, 'repo-wide');
+    await cp(path.join(t.dir, 'repo'), repoDir, { recursive: true });
+    await git(repoDir, ['reset', '-q', '--hard', 'main']);
+    const bar = `<div role="toolbar" aria-label="Tools" style="overflow-x:auto;white-space:nowrap;width:100vw"><span style="display:inline-block;width:600px">wide</span><button id="far">Far</button></div><output id="where"></output>
+      <script>const seen = () => { const b = document.getElementById('far').getBoundingClientRect(); document.getElementById('where').textContent = b.right <= innerWidth ? 'far end on the screen' : 'far end off the screen'; }; seen(); document.querySelector('[role=toolbar]').addEventListener('scroll', seen);</script>`;
+    const page = path.join(repoDir, 'index.html');
+    await writeFile(page, (await readFile(page, 'utf8')).replace(/<body([^>]*)>/, `<body$1>${bar}`));
+    const fake = await fakePerson(t.dir, [[
+      ['open', { screen: 'phone' }],
+      ['scroll', { direction: 'right', ref: '~toolbar "Tools"' }],
+      ['scroll', { direction: 'left', ref: '~toolbar "Tools"' }],
+      ['click', { ref: '~button "Far"' }],
+      ['content', { tried: 'The bar.' }],
+    ]]);
+    const person = await SimulatedPerson.create({ fixture, repoDir, hidden: [repoDir], bin: fake.bin, env: fake.env, signal: new AbortController().signal });
+    try {
+      // Act
+      await person.look({ kind: 'issue', about: 'shop-1', issues: [{ title: 'Our products', markdown: 'x' }], said: [], reply: 'Done.', now: (dest) => cloneDir(repoDir, dest) });
+      // Assert
+      const answers = (await fake.calls())[0]!.answers;
+      expect(answers.slice(0, 3).map((a) => /far end (on|off) the screen/.exec(a.text)?.[1])).toEqual(['off', 'on', 'off']);
+      expect(answers.slice(0, 4).map((a) => a.picture)).toEqual([true, true, true, true]);
+    } finally {
+      await person.close();
+    }
+  }, 180_000);
+
   it('nothing in the page reaches another program on this machine: not by a request, not by a WebSocket, not from a worker (abuse case)', async () => {
     // Arrange: a listener of ours that counts who comes, and a page that tries it every way beside its own server
     let came = 0;

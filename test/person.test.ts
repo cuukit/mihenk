@@ -16,12 +16,12 @@ const REQUEST = `# ${NOTE_ISSUE.title}\n\n${NOTE_ISSUE.markdown}`;
 describe('what is frozen about the simulated person', () => {
   it('stays as published: a change of any rule, limit, model or prompt is a new PERSON_RULES', async () => {
     expect({ rules: PERSON_RULES, model: PERSON_MODEL, limit: PERSON_MESSAGE_LIMIT, look: LOOK_LIMITS }).toEqual({
-      rules: 1,
+      rules: 2,
       model: { model: 'claude-sonnet-5-5', effort: 'medium' },
       limit: 5,
       look: { issue: { steps: 40, minutes: 10 }, main: { steps: 120, minutes: 25 } },
     });
-    expect(await personHash()).toBe('e0c9a9c4e09e2e0767d27caeefefac3436beb7cc095593ae13c174ec3466023a');
+    expect(await personHash()).toBe('2402d3d12af64083c41fadc774448894a222d1430572703dbc337d924fd3cdf5');
   });
 
   it('is told nothing of a benchmark, a simulation, tests or an arm, and nothing of how to build software (abuse case)', async () => {
