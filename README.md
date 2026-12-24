@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  An independent benchmark for AI coding harnesses.
+  An open benchmark for AI coding harnesses.
 </p>
 
 *Mihenk* is the Turkish word for a touchstone: the stone a goldsmith rubs gold
@@ -35,10 +35,17 @@ tool's.
 
 ## Status
 
-Mihenk 0.1 runs end to end: it proves tasks, runs them through its arms,
-grades the branches and reports the figures below. It was started to measure
-[Lonca](https://cuukit.com) on every release, and is built so that any tool
-can be put under it.
+**0.9 is the first stable release.** It proves tasks, runs them through its
+arms, grades the branches and reports the figures below. The commands, the task
+format and the measurements are settled; a change to any of them is a new
+version, listed in the [changelog](CHANGELOG.md).
+
+**Who makes it.** Mihenk is made by Cuukit, which also makes
+[Lonca](https://cuukit.com), one of the tools it measures. It was started to
+measure Lonca on every release, and is built so that any tool can be put under
+it. The rules, the open tasks with their hidden tests, and the differences that
+remain between the arms are all public, so that you can check them rather than
+trust us ([fairness](docs/fairness.md)).
 
 What is not there yet, said plainly:
 
@@ -47,6 +54,9 @@ What is not there yet, said plainly:
   headline baseline. Mihenk checks this itself and prints "Not a public figure
   because…" on every report that misses a condition
   ([the rule](docs/design.md#figures)).
+- **The newest measurements have no figures yet.** Vibe coding, the tasks graded
+  in the running app and app delivery are proven with reference solutions, wrong
+  solutions and stand-in tools, not yet with a measured run.
 - **The real task set is small.** It has to grow to several dozen tasks from
   many repositories before a score means much.
 - **Little long work.** A single task is one pull request's worth. The longest
@@ -105,7 +115,7 @@ You need Node 22 or newer, pnpm and git. The `claude-code` arms need the
 needs the Lonca app.
 
 ```bash
-git clone https://github.com/cuukit/mihenk.git
+git clone --branch v0.9.0 https://github.com/cuukit/mihenk.git
 ```
 
 ```bash
@@ -258,7 +268,7 @@ another with `--tasks <folder>` or the `MIHENK_TASKS` variable.
 with its hidden tests and solutions.
 
 ```bash
-git clone https://github.com/cuukit/mihenk-tasks.git
+git clone --branch v0.9.0 https://github.com/cuukit/mihenk-tasks.git
 ```
 
 ```bash
@@ -287,7 +297,7 @@ set is a development figure, never a public one.
 ## Tools under test
 
 Each tool is an **arm**. The comparison Mihenk is built for reads **"Lonca
-<version> + Claude" against "Claude vibe coding"**: a harness that is handed
+&lt;version&gt; + Claude" against "Claude vibe coding"**: a harness that is handed
 the work once, against one Claude Code session with a person in it who looks at
 the running app and says what is wrong with it. That side gets help Lonca's
 does not, on purpose: the harness is there to replace that person
@@ -295,13 +305,14 @@ does not, on purpose: the harness is there to replace that person
 
 | Arm | What it is |
 | --- | --- |
-| `lonca`, "Lonca <version> + Claude" | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
+| `lonca`, "Lonca &lt;version&gt; + Claude" | [Lonca](https://cuukit.com), driven from outside over its MCP server on a throwaway profile ([how](docs/adapters/lonca.md)) |
 | `claude-code/vibe`, "Claude vibe coding" | the session of the row below, with the same first message, and a person played by a model who opens the app after every turn and writes what they see, at most five times. The headline baseline. Only for tasks whose app a browser can open |
 | `claude-code`, "Claude, one hand-over" | Claude Code handed the issue once, headless: the issue alone, the repository facts as `CLAUDE.local.md`, the standing reply to its questions. A reference beside vibe coding; the headline baseline of a run without it |
 | `claude-code/prompted` | a reference, not a product: Claude Code with a hand-written process prompt (plan, run the repository's checks, review its own work until clean) and scripted review rounds; with `--match-budget` it is capped at the first arm's median cost. Its comparison is reported, labelled, and never a public figure |
 
 Every arm gets the same repository facts, and a question gets the same answer
-in every arm but vibe coding, where the person answers it (docs/protocol.md). Protocol 1's arm names, `claude-code/naive` and
+in every arm but vibe coding, where the person answers it
+([the protocol](docs/protocol.md)). Protocol 1's arm names, `claude-code/naive` and
 `claude-code/strong`, are refused by `run`; their runs still load for
 `report`.
 

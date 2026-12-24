@@ -4,7 +4,7 @@ The arm `claude-code/vibe`, shown in every report as **Claude vibe coding**:
 one Claude Code session with a person in it who does not read the code. They
 say what they want, look at the running app, say what is wrong with what they
 see, and go on until they are content. The reports read
-**"Lonca <version> + Claude" against "Claude vibe coding"** wherever a run
+**"Lonca &lt;version&gt; + Claude" against "Claude vibe coding"** wherever a run
 holds both.
 
 The person is played by a model, by the rules on this page. The rules were

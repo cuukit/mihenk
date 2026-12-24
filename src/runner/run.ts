@@ -23,6 +23,7 @@ import { exec } from '../util/exec.js';
 import { exists, isDir, listFiles, readJson, sha256, writeJsonAtomic } from '../util/fs.js';
 import { gitTry } from '../util/git.js';
 import { removeRunParent, runParent, toolStarted } from '../util/private.js';
+import { mihenkVersion } from '../util/version.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { capsOf, matchBudget } from './budget.js';
@@ -60,14 +61,6 @@ function newRunId(): string {
 async function toolVersion(argv: string[]): Promise<string> {
   const r = await exec(argv, { cwd: os.tmpdir(), timeoutMs: 10_000 });
   return r.code === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : 'unknown';
-}
-
-async function mihenkVersion(): Promise<string> {
-  try {
-    return (await readJson<{ version: string }>(path.join(packageDir(), 'package.json'))).version;
-  } catch {
-    return 'unknown';
-  }
 }
 
 /**

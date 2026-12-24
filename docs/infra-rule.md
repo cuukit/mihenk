@@ -188,7 +188,7 @@ toward a confirmed failure, so a provider outage leaves the check
   only Claude Code's arms could claim one, and a Lonca task that ended the
   same way was Lonca's failure: on 21 December 2026 both arms of a merge
   batch lost their sign-in before any model answered, and one read `infra`,
-  the other 0 of 8. Work already merged is graded even when the provider
+  the other a failure. Work already merged is graded even when the provider
   failed after it. A full disk is measured, not read from a command's output,
   and is `infra` for a single attempt as for a merge batch; so is a browser
   that went away before the hidden tests ran. A merge batch asks whether the

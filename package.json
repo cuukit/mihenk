@@ -1,6 +1,6 @@
 {
   "name": "mihenk",
-  "version": "0.1.0",
+  "version": "0.9.0",
   "description": "A benchmark for AI coding tools that carry a task from an issue to a branch.",
   "type": "module",
   "license": "Apache-2.0",

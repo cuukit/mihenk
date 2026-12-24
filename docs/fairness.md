@@ -6,7 +6,7 @@ each arm gets and every difference that remains, under protocol 4
 (docs/protocol.md: the rules, the standing reply, the freeze). Code:
 `src/adapters/`.
 
-The headline compares **"Lonca <version> + Claude"** (`lonca`) with **"Claude
+The headline compares **"Lonca &lt;version&gt; + Claude"** (`lonca`) with **"Claude
 vibe coding"** (`claude-code/vibe`): one Claude Code session with a person in
 it who looks at the running app after every turn (docs/vibe-coding.md).
 `claude-code`, "Claude, one hand-over", is then a reference that separates the

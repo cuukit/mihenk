@@ -21,7 +21,7 @@ import { exists, listFiles } from '../src/util/fs.js';
 import { currentRunParent } from '../src/util/private.js';
 import { INFRA_RULE_VERSION } from '../src/grader/infra.js';
 import { costOf } from '../src/models/prices.js';
-import { chmodSync, readdirSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync } from 'node:fs';
 import { validateTask } from '../src/validate.js';
 import { baseDeps, trustCheckedSlots, provideDeps } from '../src/workspace/deps.js';
 import { FakeAdapter, type FakeScript } from './helpers/fake-adapter.js';
@@ -306,7 +306,7 @@ describe('resume', () => {
     };
 
     it('records what it will compare against', () => {
-      expect(original.provenance!.mihenk.version).toBe('0.1.0');
+      expect(original.provenance!.mihenk.version).toBe(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
       expect(original.provenance!.prices).toMatch(/^[0-9a-f]{64}$/);
       expect(original.provenance!.infraRule).toMatch(/^[0-9a-f]{64}$/);
       expect(original.provenance!.infraRuleVersion).toBe(INFRA_RULE_VERSION);
