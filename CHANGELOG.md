@@ -70,9 +70,10 @@ name *Mihenk 1.0* is kept for the separate, experimental standard
   restated others ([why](README.md#retired-measurements)).
 - From the open task set: the synthetic single tasks and the checklist tasks,
   two kinds that told nothing another kind does not
-  ([the rule](docs/design.md)). They stay in its history. One checklist task
-  had caught Lonca, the tool of Mihenk's makers, in a false done that Claude
-  Code did not make, so its removal helps Lonca; the task set says which.
+  ([the rule](docs/design.md)). They stay in its history. (The changelog
+  under the tag v0.9.0 says here that this removal helps Lonca. That was
+  wrong: the two attempts it meant were right, and failed a hidden test that
+  asked for more than the issue. The task set's README has the details.)
 
 ### Not tried yet
 
