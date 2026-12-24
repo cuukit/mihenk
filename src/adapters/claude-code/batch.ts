@@ -451,14 +451,16 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
    * The app the person looks at: what was delivered, not which branch the
    * session happens to have checked out. For an issue its pull request (on
    * `main` once merged, else its branch), or the session's work tree where it
-   * opened none; for the whole app (`task` null) `main`.
+   * opened none, or left one open and deleted its branch; for the whole app
+   * (`task` null) `main`.
    */
   private async appToLookAt(input: BatchInput, person: SimulatedPerson, task: BatchTaskInput | null, dest: string): Promise<void> {
     let ref = 'main';
     if (task) {
       const matches = input.tasks.map((t) => ({ task: t.issue.key, heads: [input.world.branchOf(t.issue.key)], title: t.issue.title }));
       const pr = deliveredPr((await input.world.prs(matches)).get(task.issue.key) ?? []);
-      if (!pr || pr.state === 'CLOSED') return cloneDir(task.repoDir, dest);
+      const there = async (branch: string) => (await gitTry(input.world.remoteDir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`])).code === 0;
+      if (!pr || pr.state === 'CLOSED' || (pr.state === 'OPEN' && !(await there(pr.head)))) return cloneDir(task.repoDir, dest);
       if (pr.state === 'OPEN') ref = pr.head;
     }
     // over an untouched copy: what was delivered, with nothing the session left lying in its own clone

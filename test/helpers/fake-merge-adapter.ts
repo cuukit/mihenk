@@ -15,6 +15,8 @@ export type FakeMergeTask = {
   leak?: string;
   question?: string;
   personOnly?: boolean;
+  /** Mihenk's or the provider's failure on this task, as an arm reports it. */
+  infra?: string;
   /** Push the task's commit straight to main instead (refused by the world). */
   pushMain?: boolean;
   /** Merge its own pull request with gh (refused by the world). */
@@ -114,6 +116,7 @@ export class FakeMergeAdapter implements BatchAdapter {
         settledMs: 1000,
         ...(s.question ? { question: s.question } : {}),
         ...(s.personOnly ? { personOnly: true } : {}),
+        ...(s.infra ? { infra: s.infra } : {}),
       };
     }
     // the second pass: a tool resolving its conflicts the way Lonca's publish stage does

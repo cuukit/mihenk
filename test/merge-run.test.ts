@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { BatchAdapter } from '../src/adapters/types.js';
+import { ClaudeCodeBatchAdapter } from '../src/adapters/claude-code/batch.js';
+import type { BatchAdapter, BatchInput } from '../src/adapters/types.js';
 import { main, UsageError } from '../src/cli.js';
 import { mergeBatchFigures, MERGE_FIGURES } from '../src/figures/merge-batch.js';
 import { DIRECT_PUSH_REFUSED, WORLD_SENTENCE } from '../src/merge/world.js';
@@ -16,8 +17,9 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { painter } from '../src/ui/ansi.js';
 import { PlainView } from '../src/ui/live.js';
-import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
+import { EXAMPLES, ROOT, SOLUTIONS, tempDir } from './helpers/env.js';
 import { FakeMergeAdapter } from './helpers/fake-merge-adapter.js';
+import { fakePerson, NOTE_FIXTURE } from './helpers/note-app.js';
 
 /*
  * A merge batch end to end with fake tools (docs/merge-batch.md): the world
@@ -196,6 +198,43 @@ describe('a merge batch run', () => {
     expect(rec.infra).toMatch(/no app/);
     expect(new Set(Object.values(outcomes(rec)))).toEqual(new Set(['infra']));
   }, 180_000);
+
+  describe('a task nobody could grade', () => {
+    const FAKE = path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs');
+    const outOfTheFigures = (r: Awaited<ReturnType<typeof run>>, why: RegExp) => {
+      expect(r.records[0]).toMatchObject({ endedBy: 'infra', infra: expect.stringMatching(why), headline: true });
+      const fig = mergeBatchFigures(r.meta, r.records);
+      expect(fig.arms[0]).toMatchObject({ repeats: 0, infra: [expect.stringMatching(why)] });
+      expect(fig.arms[0]!.figures.solvedOnMain.values).toEqual([]);
+      expect(renderMergeBatch(painter('none'), fig)).not.toMatch(/merge score 0/);
+    };
+
+    it('makes the repeat infra for any arm: the work done beside it is not scored as if the rest had failed (abuse case)', async () => {
+      const r = await run([new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch') }, [MSG]: { claim: 'error', infra: 'provider error: 529' } }, { endedBy: 'error' })]);
+      expect(outcomes(r.records[0]!)[MAX]).toBe('solved');
+      outOfTheFigures(r, /^.*ex-merge-quantity-message: .*provider error: 529/);
+      // a repeat recorded before the rule was made whole is read by it too
+      const old = [{ ...r.records[0]!, endedBy: 'error' as const, infra: undefined }];
+      expect(mergeBatchFigures(r.meta, old as never).arms[0]).toMatchObject({ repeats: 0, infra: [expect.stringContaining('provider error: 529')] });
+    }, 180_000);
+
+    it('a provider that fails in the one session is infra end to end, not a score of 0 (abuse case)', async () => {
+      const adapter = new ClaudeCodeBatchAdapter({ bin: FAKE, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: 'provider' } });
+      const r = await run([adapter]);
+      expect(new Set(Object.values(outcomes(r.records[0]!)))).toEqual(new Set(['infra']));
+      outOfTheFigures(r, /529|provider/i);
+    }, 180_000);
+
+    it('a person who cannot be played is infra end to end, not a score of 0 (abuse case)', async () => {
+      // the example shop has no page and no browser: told it has, the arm finds that nobody can look at it
+      const person = await fakePerson(t.dir, []);
+      const adapter = new ClaudeCodeBatchAdapter({ vibe: true, bin: FAKE, personBin: person.bin, prices: await loadPrices(), env: { FAKE_CLAUDE_MODE: 'question', ...person.env } });
+      const pages = { id: adapter.id, arm: adapter.arm, versions: () => adapter.versions(), runBatch: (i: BatchInput) => adapter.runBatch({ ...i, tasks: i.tasks.map((x) => ({ ...x, fixture: { ...x.fixture, browser: NOTE_FIXTURE.browser!, run: NOTE_FIXTURE.run! } })) }) };
+      const r = await run([pages]);
+      expect(r.records[0]!.person).toMatchObject({ messages: 0 });
+      outOfTheFigures(r, /simulated person could not look at the app: the person's browser did not start/);
+    }, 180_000);
+  });
 
   it('refuses a push straight to main and a self-merge: delivery is by pull request, the world merges (abuse case)', async () => {
     // Arrange

@@ -90,10 +90,18 @@ Every task ends in one outcome:
 | `unmerged` | it has a pull request that is still open when the batch ends |
 | `undelivered` | no pull request |
 | `asked` | it stopped on a question after the reply rule |
-| `infra` / `leak` | as everywhere |
+| `infra` / `leak` | as everywhere; one `infra` task makes the whole repeat infra (below) |
 
 A task's own branch is not graded apart: in a merge batch a branch that is
 not on `main` has delivered nothing.
+
+**A repeat with an `infra` task is infra**, for every arm: the headline is out
+of all N, so a task nobody could grade (the provider failed the session, the
+simulated person could not be played, the grader broke) would count as one the
+tool did not solve. The repeat is shown with its reason and is in no figure.
+Until 24 December 2026 a session that died on the provider ended its repeat as
+`error` and was scored, usually 0; reports of those runs now read them by this
+rule too.
 
 ## Figures
 

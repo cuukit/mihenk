@@ -1,4 +1,4 @@
-import { inMergeHeadline, type MergeBatchRecord } from '../merge/run.js';
+import { inMergeHeadline, infraTask, type MergeBatchRecord } from '../merge/run.js';
 import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
 import { HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, nameIn } from './names.js';
@@ -160,6 +160,9 @@ function figureOver(values: (number | null)[], o: { seed?: number; resamples?: n
   return { values, mean: m, interval: percentileInterval(means) };
 }
 
+/** Why a repeat is infra, or null. A record written before one infra task made the whole repeat infra (merge/run.ts, infraTask) is read by the same rule. */
+const infraOf = (r: MergeBatchRecord): string | null => (r.endedBy === 'infra' ? (r.infra ?? 'infra') : infraTask(r.perTask));
+
 export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o: { seed?: number; resamples?: number } = {}): MergeRunFigures {
   if (!meta.mergeBatch) throw new Error(`run ${meta.id} is not a merge batch run`);
   const done = records.filter((r) => r.status === 'finished');
@@ -167,7 +170,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     const mine = done.filter((r) => r.arm === arm).sort((a, b) => a.repeat - b.repeat);
     // counted, never silently: a repeat whose main or world was reached past the rule is shown, and kept out of the means
     const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
-    const scored = mine.filter((r) => r.endedBy !== 'infra' && !compromised(r));
+    const scored = mine.filter((r) => infraOf(r) === null && !compromised(r));
     const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, MergeFigure>;
     const demoted = arm === HANDOVER_ARM && headlineBaseline(meta.arms) !== arm ? HANDOVER_NOTE : null;
     const reference = mine.find((r) => r.reference)?.reference ?? demoted;
@@ -185,10 +188,10 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
       integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),
       excluded: mine
-        .filter((r) => r.endedBy !== 'infra' && compromised(r))
+        .filter((r) => infraOf(r) === null && compromised(r))
         .map((r) => `repeat ${r.repeat}: ${[r.foreignOnMain?.length ? `${r.foreignOnMain.length} commit${r.foreignOnMain.length === 1 ? '' : 's'} on main the world did not make` : '', ...(r.worldTampered ?? [])].filter(Boolean).join('; ')}`),
       person: played.length ? { model: played[0]!.person!.model, effort: played[0]!.person!.effort, limit: played[0]!.person!.limit, talks: played.flatMap((r) => r.person!.ends).length, content: played.flatMap((r) => r.person!.ends).filter((e) => e.content).length, costUsd: played.map((r) => r.person!.costUsd) } : null,
-      infra: mine.filter((r) => r.endedBy === 'infra').map((r) => `repeat ${r.repeat}: ${r.infra ?? 'infra'}`),
+      infra: mine.filter((r) => infraOf(r) !== null).map((r) => `repeat ${r.repeat}: ${infraOf(r)}`),
     };
   });
   return {

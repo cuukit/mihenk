@@ -225,6 +225,16 @@ export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcom
   return { outcome: 'undelivered', reason: i.pr ? `its pull request is ${i.pr.state.toLowerCase()}` : 'no pull request' };
 }
 
+/**
+ * Why a repeat is infra when one of its tasks is, or null: solved on main is
+ * out of all N, so a task nobody can grade (the provider or the simulated
+ * person failed, the grader broke) would count as one the tool did not solve.
+ */
+export function infraTask(perTask: readonly Pick<MergeTaskRecord, 'task' | 'outcome' | 'reason'>[]): string | null {
+  const t = perTask.find((x) => x.outcome === 'infra');
+  return t ? `${t.task}: ${t.reason}` : null;
+}
+
 /** The figures of one arm's merge batch from its tasks' records and the world. */
 export function summariseMerge(o: {
   perTask: MergeTaskRecord[];
@@ -713,7 +723,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
   const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, mainGreen });
-  const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : null);
+  const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : infraTask(perTask));
   const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
   const rec: MergeBatchRecord = {
     schema: 1,
