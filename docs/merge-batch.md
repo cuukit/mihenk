@@ -87,7 +87,7 @@ Every task ends in one outcome:
 | `unmerged` | it has a pull request that is still open when the batch ends |
 | `undelivered` | no pull request |
 | `asked` | it stopped on a question after the reply rule |
-| `infra` / `leak` | as everywhere |
+| `infra` / `leak` | as everywhere; infra also when the untouched base fails to install or build as the final `main` does |
 
 A task's own branch is not graded apart: in a merge batch a branch that is
 not on `main` has delivered nothing.

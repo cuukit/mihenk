@@ -9,6 +9,7 @@ import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, w
 import { isNoSpace } from '../util/disk.js';
 import { timed } from '../util/timings.js';
 import { withGradingTmp } from '../util/tmp.js';
+import { browserProblem } from '../workspace/browser.js';
 import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
 import { dependencyChange, dependencyNote, unresolvedImports } from './manifests.js';
 import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, type Evidence } from './evidence.js';
@@ -374,6 +375,12 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
           if (hr.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hr.spawnError}`, log, cleaned };
           hiddenPassed = hr.code === 0;
           unresolvedIn('hidden', hr);
+          // A browser gone since the attempt began fails every hidden test for every tool. Asked with the
+          // dependencies provided anew: what the branch's code did to them must not pass for the machine's fault.
+          if (!hiddenPassed && fixture.spec.browser && (await provideDeps(fixture, hwork, i.signal)).ok) {
+            const noBrowser = await browserProblem(fixture.spec, hwork);
+            if (noBrowser) return { ...base, graderError: noBrowser, log: `${log}== browser: ${noBrowser}\n`, cleaned };
+          }
         }
         return undefined;
       });

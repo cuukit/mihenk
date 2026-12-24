@@ -21,7 +21,7 @@ import { gitTry } from '../util/git.js';
 import { privateDir, removeRunParent, runParent } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
-import { gradeJourneys, type JourneysRecord } from './journeys.js';
+import { gradeJourneys, notGraded, type JourneysRecord } from './journeys.js';
 import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evaluateWorld, keepEvaluating, newLedger, observeWorld, readWorld, refusedPushes, worldIssue, type PrMatch, type TaskMatch, type World, type WorldPr, type WorldState } from './world.js';
 
 /*
@@ -636,7 +636,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const grades = gradable ? await gradeDeferred([...toGrade, ...greenOnly].map((t) => ({ task: t, sourceDir: world!.remoteDir, branch: 'main', baseSha: world!.baseSha, noEvidence: true }))) : [];
   const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
   for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
-  const anyGrade = grades.find((g) => !g.graderError && !g.setupError);
+  const anyGrade = grades.find((g) => !notGraded(g));
   const journeys = await gradeJourneys({ repo: ctx.repo, mb, remoteDir: world?.remoteDir ?? '', baseSha: world?.baseSha ?? '', dir, gradable, leaked: tasks.map((t) => t.spec.id).filter((id) => perTaskIn.get(id)!.hits.length > 0) });
   // the untouched base passes its own tests (validate's rule): a main nothing reached is green
   const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : gradable && mainSha === world!.baseSha ? true : null;
@@ -656,7 +656,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       ...(res ? { claim: res.claim } : {}),
       ...(res?.error ? { error: res.error } : {}),
       pr: x.pr,
-      ...(g ? { grade: { ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}), hiddenPassed: g.hiddenPassed } } : {}),
+      ...(g ? { grade: { ...(notGraded(g) ? { graderError: notGraded(g)! } : {}), hiddenPassed: g.hiddenPassed } } : {}),
     });
     const pr = x.pr;
     const rec: MergeTaskRecord = {

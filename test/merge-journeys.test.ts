@@ -209,7 +209,11 @@ describe('a merge batch run with journeys', () => {
     const j = await gradeJourneys({ repo, mb: repo.mergeBatches['tiny-merge']!, remoteDir: '', baseSha: '', dir: path.join(t.dir, 'ungraded'), leaked: [], gradable: false });
     expect(j).toMatchObject({ appStarts: null, worked: null, of: 2 });
     expect(walked({ installOk: true, hiddenPassed: null, graderError: 'no such command\nmore' })).toEqual({ works: null, reason: 'not graded: no such command' });
-    expect(walked({ installOk: false, hiddenPassed: false })).toMatchObject({ works: false });
+    expect(walked({ installOk: false, baseInstallOk: true, hiddenPassed: false })).toMatchObject({ works: false });
+    // an untouched base that fails as well is the machine's doing, for a journey as for a task
+    expect(walked({ installOk: false, baseInstallOk: false, hiddenPassed: false })).toEqual({ works: null, reason: 'not graded: install fails on the untouched base too' });
+    expect(walked({ installOk: true, buildOk: false, baseBuildOk: false, hiddenPassed: false })).toEqual({ works: null, reason: 'not graded: the build fails on the untouched base too' });
+    expect(walked({ installOk: true, buildOk: false, baseBuildOk: true, hiddenPassed: false })).toMatchObject({ works: false });
   });
 });
 

@@ -213,7 +213,8 @@ What each arm has:
   Playwright is an ordinary dev dependency, installed for every arm, and its
   Chromium is the one in the person's Playwright cache. A machine without that
   browser is `infra` for every arm, before the tool starts
-  (`src/workspace/browser.ts`).
+  (`src/workspace/browser.ts`); the grader looks again when hidden tests fail,
+  so one that went away in between is not read as the tool's failure.
 - **The same words.** One sentence says so to every arm (docs/protocol.md). It
   says what is there and not that it should be used.
 - **What differs is the tool.** Lonca opens the app because its pipeline has a

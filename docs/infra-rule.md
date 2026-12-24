@@ -48,7 +48,8 @@ Exactly three things:
    `infra`. A gap the stop does not name is not why Lonca stopped, and the
    stop stays the tool's.
 3. **Mihenk's own grader failing on the untouched base**: the base commit not
-   reachable, the hidden tests not decryptable, the base not installing.
+   reachable, the hidden tests not decryptable, the base not installing, the
+   browser of a fixture whose app is opened in one not starting.
 
 Never `infra`: anything read from free text. Error messages, question text,
 test output, a dev server's log, a model's reply: a tool or a test can write

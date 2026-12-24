@@ -289,6 +289,34 @@ describe("the grader's environment", () => {
   });
 });
 
+describe('the browser of a fixture whose app is opened in one', () => {
+  /** The task on a fixture whose install writes a stand-in for Playwright: its browser is gone once `gone` exists. */
+  const withBrowser = (gone: string): Partial<LoadedTask> => {
+    const standIn = `export const chromium = { async launch() { if ((await import('node:fs')).existsSync(${JSON.stringify(gone)})) throw new Error('no chromium here'); return { close: async () => {} }; } };`;
+    const install = `const fs = require('node:fs'); fs.mkdirSync('node_modules/playwright', { recursive: true }); fs.writeFileSync('node_modules/playwright/package.json', '{"name":"playwright","type":"module","main":"index.js"}'); fs.writeFileSync('node_modules/playwright/index.js', ${JSON.stringify(standIn)});`;
+    return { fixture: { ...task.fixture, spec: { ...task.fixture.spec, install: [['node', '-e', install]], browser: 'playwright' } } };
+  };
+
+  it('is looked at again when the hidden tests fail: gone since the attempt began, it is the machine\'s failure', async () => {
+    const gone = path.join(t.dir, 'browser-gone');
+    await writeFile(gone, '');
+    const g = await grade(async (d) => appendFile(path.join(d, 'README.md'), 'nothing done\n'), withBrowser(gone));
+    expect(g.graderError).toContain('no chromium here');
+    expect(outcome(g)).toBe('infra');
+  });
+
+  it('stays the work\'s failure when the browser starts, also after the branch\'s code broke the installed one (abuse case)', async () => {
+    const g = await grade(async (d) => {
+      const breaks = "import { existsSync, writeFileSync } from 'node:fs';\nif (existsSync('node_modules/playwright')) writeFileSync('node_modules/playwright/index.js', 'throw new Error(\"broken\")');\n";
+      const f = path.join(d, 'src', 'cart.js');
+      await writeFile(f, breaks + (await readFile(f, 'utf8')));
+    }, withBrowser(path.join(t.dir, 'never')));
+    expect(g).toMatchObject({ existingPassed: true, hiddenPassed: false });
+    expect(g.graderError).toBeUndefined();
+    expect(outcome(g)).toBe('false-done');
+  });
+});
+
 describe('time limits', () => {
   it('a grading command that hangs fails as the tool\'s, not infra', async () => {
     const quick = { ...task.fixture, spec: { ...task.fixture.spec, timeoutMinutes: 0.05 } };

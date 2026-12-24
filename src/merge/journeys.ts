@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gradeDeferred, type GradeResult } from '../grader/grade.js';
+import { baseFailsToo } from '../grader/outcome.js';
 import type { LoadedTask, MergeBatch, TaskRepo } from '../tasks/types.js';
 import { writeJsonAtomic } from '../util/fs.js';
 import { needsOf } from './needs.js';
@@ -40,9 +41,14 @@ export function journeyTask(repo: Pick<TaskRepo, 'tasks'>, mb: MergeBatch, j: { 
   return { ...like, spec: { ...spec, id: `${mb.name}/${j.id}`, title: j.id, grade: { hidden: mb.journeys!.grade } }, issue: '', hidden: { kind: 'plain', dir: path.join(j.dir, 'hidden') } };
 }
 
+/** Why a grading of the final main says nothing about the work: the grader's own failure, or an untouched base that fails to install or build as well. */
+export function notGraded(g: Pick<GradeResult, 'installOk' | 'baseInstallOk' | 'buildOk' | 'baseBuildOk' | 'graderError' | 'setupError'>): string | null {
+  return g.graderError ?? g.setupError ?? baseFailsToo(g);
+}
+
 /** A walk works when its files pass; whether the repository's own tests do is main green, a figure of its own. */
-export function walked(g: Pick<GradeResult, 'installOk' | 'buildOk' | 'hiddenPassed' | 'graderError' | 'setupError'>): { works: boolean | null; reason: string } {
-  const broken = g.graderError ?? g.setupError;
+export function walked(g: Parameters<typeof notGraded>[0] & Pick<GradeResult, 'hiddenPassed'>): { works: boolean | null; reason: string } {
+  const broken = notGraded(g);
   if (broken) return { works: null, reason: `not graded: ${broken.split('\n')[0]}` };
   if (!g.installOk) return { works: false, reason: 'the final main does not install' };
   if (g.buildOk === false) return { works: false, reason: 'the final main does not build' };
