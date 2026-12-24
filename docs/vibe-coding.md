@@ -7,9 +7,11 @@ see, and go on until they are content. The reports read
 **"Lonca &lt;version&gt; + Claude" against "Claude vibe coding"** wherever a run
 holds both.
 
-The person is played by a model, by the rules on this page. The rules were
-written and frozen before the arm was run once (`PERSON_RULES` 1,
-`src/person/rules.ts`; the prompt is `prompts/person/person.md`).
+The person is played by a model, by the rules on this page (`PERSON_RULES` 2,
+`src/person/rules.ts`; the prompt is `prompts/person/person.md`). They are
+frozen: a change is a new number, and attempts under different numbers are not
+compared. Rules 2 replaced rules 1 before the arm was measured, for what a
+check of the person showed ("Checking the person").
 
 ## Why this comparison
 
@@ -63,8 +65,10 @@ The person who filed the issue, and nobody cleverer.
 
 - They know the issue's text, what the app looked like before, and what they
   see in the browser.
-- They try what the issue describes, once or twice, the way they would use it.
-  They hunt no edge cases and are no tester.
+- They go through what the issue asks for and try each thing once, the way they
+  would use it, with the issue's own example where it has one. They hunt no
+  edge cases and are no tester.
+- What they asked for and cannot try or see in a browser they leave out.
 - They write one to three plain sentences: what they did, what they saw, what
   they expected. Never a cause, a file, a fix or a way of working.
 - They answer the agent's question from the issue's text, or say that it is
@@ -229,11 +233,40 @@ Today that is two small applications written for Mihenk. What such tasks can
 say, and what they cannot, is in docs/fairness.md, "The running app"; with
 fewer than twenty held-out ones, no figure of this arm is a public one yet.
 
+## Checking the person
+
+A person who is content with bad work makes vibe coding look quick and cheap;
+one who complains about good work makes it look slow. `scripts/check-person.mjs`
+gives them finished work whose state is known, the solutions the app tasks
+carry: good ones, ones where the main thing does not work, and ones where a
+single wish of the issue is missing or wrong. The message they read is the same
+for all. What each look should come to is in `scripts/person-check.json`,
+written before the looks, and a defect counts as noticed only when the message
+is about it. It calls the person's model, so it costs money.
+
+The check was made with rules 1 and again, in part, with rules 2:
+
+- Rules 1 said to try the request "once or twice". The person left out parts of
+  their own list, and after a click they were given the page as a list of what
+  is on it, without its picture, so they missed what was cut off. Rules 2 have
+  them go through all of the request, show the screen after every step, and let
+  them scroll a part of the page sideways.
+- Under rules 2 they look longer and notice more, and good work was left alone.
+  **They still miss some defects a user would meet**, one of them a list whose
+  entries cannot be clicked, which they had only used by keyboard.
+- Two of the first looks expected something the app shows nowhere. They were
+  replaced, not counted.
+
+It is a small check, one look each, and no people were asked to do the same. So
+read it as a sign of the direction: where the person errs, they are content too
+early, which costs this arm score and saves it messages and time. Every run
+shows how often: an attempt that ends with the person content and is graded as
+not solved is one they missed.
+
 ## What this cannot show
 
 - **A played person is not a person.** They may be content too early, or see
-  less than someone who uses the app every day. How often is not known until
-  attempts are read.
+  less than someone who uses the app every day ("Checking the person").
 - **One temperament.** A developer who vibe codes reads the diff now and then
   and says so. This person never does. Such a person would do better.
 - **Effort is counted, not weighed.** A message about a button and one that
