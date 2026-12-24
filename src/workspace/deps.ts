@@ -361,6 +361,67 @@ export async function shareSlots(onSlot: (s: SharedSlot) => void = () => undefin
   return out;
 }
 
+export type PrunedSlot = { slot: string; /** Its files' sizes added up; removing it frees less where another version shares them. */ bytes: number; /** Why it stays. */ kept?: string };
+
+/** A fill that crashed leaves its staging folder; one this old is nobody's any more. */
+const STALE_STAGING_MS = 24 * 3_600_000;
+const REMOVING = '.removing-';
+
+/**
+ * Remove the cached versions that none of `fixtures` would ask for today: a
+ * task that left the set, an earlier base, lockfile or install command,
+ * another Node. Nothing else ever makes the cache smaller. A version removed
+ * by mistake costs an install at its next use, never a wrong one.
+ *
+ * Where a fixture's own version cannot be told (its commit is not fetched),
+ * everything under its name stays.
+ */
+export async function pruneSlots(fixtures: LoadedFixture[], o: { dryRun?: boolean; onSlot?: (s: PrunedSlot) => void } = {}): Promise<PrunedSlot[]> {
+  const wanted = new Set<string>();
+  const untold = new Map<string, string>();
+  for (const f of fixtures) {
+    try {
+      const key = slotKey(f, await manifestsOfBase(f));
+      if (key) wanted.add(path.join(f.spec.id, key));
+    } catch (e) {
+      untold.set(f.spec.id, `the version ${f.spec.id} needs could not be told: ${(e as Error).message.split('\n')[0]}`);
+    }
+  }
+  const root = path.join(cacheRoot(), 'deps');
+  const out: PrunedSlot[] = [];
+  for (const dir of (await readdir(root, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory())) {
+    const folder = path.join(root, dir.name);
+    for (const name of (await readdir(folder)).sort()) {
+      const slot = path.join(folder, name);
+      const isSlot = /^[0-9a-f]{64}$/.test(name);
+      const left = name.startsWith(REMOVING) || (name.startsWith('.staging-') && Date.now() - (await lstat(slot)).mtimeMs > STALE_STAGING_MS);
+      if ((!isSlot && !left) || wanted.has(path.join(dir.name, name))) continue;
+      const kept = isSlot ? untold.get(dir.name) : undefined;
+      const one: PrunedSlot = { slot: `${dir.name}/${name.slice(0, 12)}`, bytes: await bytesOf(slot), ...(kept ? { kept } : {}) };
+      if (!kept && !o.dryRun) {
+        // out of the way in one step: a run that looks meanwhile finds it absent, never half gone
+        const going = name.startsWith(REMOVING) ? slot : path.join(folder, `${REMOVING}${name}`);
+        if (going !== slot) await rename(slot, going);
+        recorded.delete(slot);
+        verified.delete(slot);
+        masters.delete(slot);
+        await setWritable(going, true);
+        await rm(going, { recursive: true, force: true });
+      }
+      out.push(one);
+      o.onSlot?.(one);
+    }
+    if (!o.dryRun && !(await readdir(folder)).length) await rm(folder, { recursive: true, force: true });
+  }
+  return out;
+}
+
+async function bytesOf(root: string): Promise<number> {
+  let n = 0;
+  for (const e of await walkEntries(root)) if (e.kind === 'file') n += (await lstat(path.join(root, e.rel))).size;
+  return n;
+}
+
 /** A writable copy (an APFS clone where there is one) of what the slot holds into `repoDir`; never a link to the slot. */
 async function copyFromSlot(slot: string, repoDir: string): Promise<void> {
   const outputs = (JSON.parse(await readFile(path.join(slot, OUTPUTS_FILE), 'utf8')) as string[]).filter((rel) => !rel.split('/').includes('..') && !path.isAbsolute(rel));
