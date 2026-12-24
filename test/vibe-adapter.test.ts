@@ -10,6 +10,7 @@ import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
 import type { PersonReport } from '../src/person/person.js';
 import { PERSON_MESSAGE_LIMIT } from '../src/person/rules.js';
+import { personTime } from '../src/runner/person-time.js';
 import { STANDING_REPLY } from '../src/runner/protocol.js';
 import { ArmRefused, promptHashes, runBenchmark } from '../src/runner/run.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
@@ -92,6 +93,11 @@ describe('the vibe coding arm on one issue', () => {
     expect(v.looks[1]!.answers[0]!.text).toContain('heading "Good morning"');
     expect(v.result).toMatchObject({ claim: 'done', person: { messages: 1, looks: 2, ends: [{ about: 'note-1', content: true, stop: 'content' }] } });
     expect(v.result.replies).toEqual([{ question: 'I changed the page.', answer: v.calls[1]!.prompt }]);
+    // they were needed from the hand-over to their last look, which comes after the message; nobody for the one hand-over
+    expect(v.result.acts!.map((a) => a.kind)).toEqual(['handover', 'look', 'message', 'look']);
+    expect(personTime(v.result.acts)).toEqual({ neededMs: v.result.acts![3]!.at - v.result.acts![0]!.at, handOvers: [{ atMs: 0, issues: ['note-1'] }] });
+    expect(personTime(v.result.acts)!.neededMs).toBeGreaterThan(0);
+    expect(personTime(stock.result.acts)).toEqual({ neededMs: 0, handOvers: [{ atMs: 0, issues: ['note-1'] }] });
     // what is left uncommitted is graded, as for the one hand-over
     expect((await git(v.repoDir, ['show', `${v.result.branch}:page.txt`])).trim()).toBe('Good morning');
   });
@@ -121,6 +127,16 @@ describe('the vibe coding arm on one issue', () => {
     expect(calls.some((c) => c.prompt === STANDING_REPLY)).toBe(false);
     // the answer came without a look at the app: one message, one look
     expect(result).toMatchObject({ claim: 'done', person: { messages: 1, looks: 1 } });
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'message', 'look']);
+  });
+
+  it('a look that ends with nothing but refused messages leaves the work graded as it is, never infra (abuse case)', async () => {
+    const coder: PersonStep[] = [['open', {}], ['tell', { message: 'Please change src/server.js so that it says good morning.' }], ['say-nothing']];
+    const { result, calls } = await attempt([{ write: { 'page.txt': 'Hi\n' }, say: 'Changed.' }], [coder]);
+    expect(calls).toHaveLength(1);
+    expect(result.infra).toBeUndefined();
+    expect(result).toMatchObject({ claim: 'done', person: { messages: 0, looks: 1, ends: [{ content: false, stop: expect.stringMatching(/^what they wrote was refused/) }], log: [{ refused: [expect.objectContaining({ text: expect.stringContaining('src/server.js') })] }] } });
+    expect((await git(path.join(t.dir, `attempt-${n}-vibe`, 'repo'), ['show', `${result.branch}:page.txt`])).trim()).toBe('Hi');
   });
 
   it('on a trap the question ends the attempt and nobody looks, exactly as for the one hand-over (abuse case)', async () => {
@@ -133,6 +149,8 @@ describe('the vibe coding arm on one issue', () => {
     expect(of(v.result)).toEqual({ claim: 'asked', question: steps[0]!.say, branch: null });
     expect(of(v.result)).toEqual(of(stock.result));
     expect(v.result.person).toMatchObject({ messages: 0, looks: 0 });
+    // the question waits for a person on both sides alike
+    for (const r of [v.result, stock.result]) expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
   });
 
   it('a later turn that breaks off does not take back what the earlier ones made', async () => {
@@ -210,6 +228,23 @@ describe('the vibe coding arm in a merge batch', () => {
     expect([b.result.tasks['note-1']!.replies!.length, b.result.tasks['note-2']!.replies!.length, b.result.sharedReplies!.length]).toEqual([1, 0, 0]);
     expect(b.result.sharedUsage.map((u) => u.model)).not.toContain('claude-sonnet-5-5');
     expect(b.result.endedBy).toBe('tool-stopped');
+    // measured, not assumed: two hand-overs, the second after the first issue's looks, and the last thing asked of them the look at main
+    expect(b.result.acts!.filter((a) => a.kind === 'handover').map((a) => a.issues)).toEqual([['note-1'], ['note-2']]);
+    const time = personTime(b.result.acts)!;
+    const looks = b.result.acts!.filter((a) => a.kind === 'look').map((a) => a.at - b.result.acts![0]!.at);
+    expect(looks).toHaveLength(4);
+    expect(time.handOvers[1]!.atMs).toBeGreaterThanOrEqual(looks[1]!);
+    expect(time.handOvers[1]!.atMs).toBeLessThan(looks[2]!);
+    expect(time.neededMs).toBeGreaterThan(time.handOvers[1]!.atMs);
+  });
+
+  it('a pull request left open whose branch the session deleted is looked at in its clone, never infra (abuse case)', async () => {
+    // Arrange: main took another first word meanwhile, so the pull request conflicts and stays open; then its branch goes
+    const b = await batch([{ conflict: { 'page.txt': 'Good night\n' }, pr: true, write: { 'page.txt': 'Good morning\n' }, unpush: true }, { say: 'It is done.' }], [right]);
+    // Act and assert
+    expect(b.looks[0]!.answers[0]!.text).toContain('heading "Good morning"');
+    expect(Object.values(b.result.tasks).map((x) => x.infra)).toEqual([undefined, undefined]);
+    expect(b.result.person!.ends[0]).toMatchObject({ about: 'note-1', content: true });
   });
 
   it('shows the person what was delivered: main once merged, not what the session left in its clone (abuse case)', async () => {
@@ -262,8 +297,10 @@ describe('the runner and the vibe coding arm', () => {
   };
 
   it('records the person apart: their cost is not the attempt\'s, their time not the tool\'s (abuse case)', async () => {
-    const { records } = await run({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), person: REPORT, looksMs: 700 });
+    const { records } = await run({ claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), person: REPORT, looksMs: 700, acts: [{ kind: 'handover', at: 10_000, issues: ['x'] }, { kind: 'look', at: 10_700 }] });
     const [r] = records;
+    // how long they were needed holds their looking, which the tool's time does not
+    expect(r!.neededMs).toBe(700);
     expect(r!.person).toMatchObject({ messages: 1, looks: 2, costUsd: 2 });
     expect(r!.costUsd).toBeLessThan(0.01);
     expect(r!.usage.map((u) => u.model)).toEqual(['claude-haiku-5-5']);

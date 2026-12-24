@@ -4,12 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
-import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld } from '../adapters/types.js';
+import type { BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, MergeWorld, PersonAct } from '../adapters/types.js';
 import { findCanary } from '../grader/canary.js';
 import { gradeDeferred, type GradeResult } from '../grader/grade.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { costOf, oneHourWrites, type PriceTable } from '../models/prices.js';
 import { packageDir, settingHash, type ModelSetting } from '../models/settings.js';
+import { personTime, type PersonTime } from '../runner/person-time.js';
 import { PROTOCOL, repliesFor } from '../runner/protocol.js';
 import { provenance, refusals, taskMeta } from '../runner/run.js';
 import { writeRunMeta } from '../runner/store.js';
@@ -143,8 +144,13 @@ export type MergeBatchRecord = {
   leftOpen: number;
   undelivered: number;
   wallMs: number;
-  /** What the batch asked of a person: messages sent after the hand-over, questions left that only a person may answer, and (from the vibe coding arm on) times they had to look at the app. */
-  personActions: { replies: number; personOnlyOpen: number; looks?: number };
+  /**
+   * What the batch asked of a person: messages sent after the hand-over,
+   * questions left that only a person may answer, and (from the vibe coding
+   * arm on) times they had to look at the app, how long they were needed and
+   * each time they handed issues over (runner/person-time.ts).
+   */
+  personActions: { replies: number; personOnlyOpen: number; looks?: number } & Partial<PersonTime>;
   /** The vibe coding arm's simulated person: their own model and cost, in no figure of the tool's (docs/vibe-coding.md). */
   person?: PersonReport & { costUsd: number | null };
   cost: { totalUsd: number | null; sharedUsd: number | null; perSolvedUsd: number | null };
@@ -243,6 +249,7 @@ export function summariseMerge(o: {
   sharedUsd: number | null;
   sharedReplies: number;
   looks?: number;
+  acts?: readonly PersonAct[];
   mainGreen: boolean | null;
 }): Pick<MergeBatchRecord, 'n' | 'solvedOnMain' | 'mainGreen' | 'merged' | 'leftOpen' | 'undelivered' | 'wallMs' | 'personActions' | 'cost' | 'conflictsMet' | 'mergeOrder'> {
   const pt = o.perTask;
@@ -265,7 +272,7 @@ export function summariseMerge(o: {
     leftOpen: pt.filter((t) => t.pr?.state === 'OPEN').length,
     undelivered: pt.filter((t) => !t.pr).length,
     wallMs,
-    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length, looks: o.looks ?? 0 },
+    personActions: { replies: o.sharedReplies + pt.reduce((s, t) => s + t.replies, 0), personOnlyOpen: pt.filter((t) => t.personOnly).length, looks: o.looks ?? 0, ...(personTime(o.acts) ?? {}) },
     cost: { totalUsd, sharedUsd: o.sharedUsd, perSolvedUsd: totalUsd !== null && solved ? totalUsd / solved : null },
     conflictsMet: { prs: conflicted.length, merged: conflicted.filter((p) => p.state === 'MERGED').length },
     mergeOrder,
@@ -722,7 +729,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
-  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, mainGreen });
+  const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, ...(result?.acts ? { acts: result.acts } : {}), mainGreen });
   const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : infraTask(perTask));
   const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
   const rec: MergeBatchRecord = {

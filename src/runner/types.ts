@@ -215,6 +215,8 @@ export type AttemptRecord = {
   replies?: AttemptReply[];
   /** The vibe coding arm's simulated person: what they did, their model and their own cost, which is in no figure of the tool's (docs/vibe-coding.md). */
   person?: PersonReport & { costUsd: number | null };
+  /** How long a person was needed, in ms from the hand-over to the last thing they had to do (runner/person-time.ts); absent: not recorded. */
+  neededMs?: number;
   branch: string | null;
   where: 'remote' | 'clone' | null;
   usage: ModelUsage[];

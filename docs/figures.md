@@ -4,7 +4,8 @@ The task score answers "how often does the tool solve the task?". A
 harness also claims that its work is repeatable and verifiable. Two
 figures state that claim in numbers, and a ceiling note says where a run
 can show it at all. Code: `src/figures/repeatable.ts`,
-`src/grader/evidence.ts`.
+`src/grader/evidence.ts`. Person effort and time, which are no part of that
+claim, are defined here as well.
 
 They are reported next to the score, per arm, and never blended into it.
 They change no outcome, no score and no gate. Each is measured from the
@@ -59,6 +60,47 @@ among all scoring attempts, where an attempt the grader never graded (no
 `done` claim, a leak) delivered no branch to check and has none. Attempts
 not measured or not measurable are counted apart and left out of both
 shares.
+
+## Person effort
+
+What an arm asked of a person, by one definition for every arm (docs/fairness.md
+says why it stands beside the score). Code: `src/runner/person-time.ts`; every
+adapter writes down what a person had to do as it happens (`acts`), and one
+computation reads them.
+
+- **Messages** and **looks at the app**, the means per scoring attempt.
+- **How long a person was needed**: from the hand-over to the last thing they
+  had to do. That is a message sent, a look at the app (its end), the next
+  issue given, or a question answered. A question nobody answered counts up to
+  the moment it was put, since a person was needed at least until then. It is
+  wall time, a person's looking included, so it can be longer than the tool's
+  own time.
+- **Hand-overs**, in a merge batch: how many times issues were given, with the
+  issues and the time of each. All of them at t0 is one hand-over, however many
+  calls it takes; an issue given after the tool had stopped is another.
+
+A side nobody had to come back to reads **zero**. It says for how long someone
+could not leave the work alone. **It is not minutes of attention**: between two
+messages they may have done something else, and nobody measured that. It is not
+the tool's speed either, though a slow tool that needs a person keeps them
+longer. The looks of vibe coding's person are a model's and take as long as a
+model takes.
+
+Stored as `neededMs` on an attempt and in `personActions` (`neededMs`,
+`handOvers`) of a merge batch. Records made before it was measured (24 December
+2026) read 0 where nothing was asked of anyone, and "not recorded" otherwise:
+an arm with one such attempt shows no mean, since the attempts left would all be
+zeros.
+
+## Time
+
+The time a report shows is **the tool's own**: from the call to the arm until it
+returned, without preparation and grading and without the time a person spent
+looking, which stops the tool's clock (`toolMs`). Attempts made before it was
+recorded have their wall time only, preparation and grading in it; the label
+then says "wall time", or that the two are mixed. In a merge batch it runs from
+t0 to the last task settled, looks taken out. It is this machine's and is never
+compared across machines.
 
 ## The ceiling note
 

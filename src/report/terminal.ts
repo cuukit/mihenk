@@ -105,7 +105,7 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
   if (pr.reported && pr.seen) L.push(`  loaded  ${p('quiet', loadedLine(pr.seen))}`);
   if (pr.flags?.length) L.push(`  ${p('warning', `! profile: ${pr.flags.join('; ')}`)}`);
   L.push(`  sandbox  ${p('quiet', sandboxLine(f.sandbox))}`);
-  L.push(`  time  ${p('quiet', `${dur(f.wallMs.median)} median wall time (this machine only)`)}`);
+  L.push(`  time  ${p('quiet', `${dur(f.toolMs.median)} median ${TIME_WORDS[f.toolMs.from]} (this machine only)`)}`);
   if (!f.integrity) {
     if (f.dependencyChanges?.attempts) L.push(`  dependency files  ${p('quiet', dependencyChangesLine(f.dependencyChanges))}`);
   }
@@ -149,6 +149,13 @@ export function dependencyChangesLine(d: NonNullable<ArmFigures['dependencyChang
   return `${d.attempts} attempt(s) changed a package.json or lockfile, restored to the base before grading${d.unresolved ? `; in ${d.unresolved} the failing tests showed an added package's import unresolved` : ''}; a note, not an outcome`;
 }
 
+/** What the shown time is: an earlier record holds the attempt's whole wall time only. */
+export const TIME_WORDS: Record<ArmFigures['toolMs']['from'], string> = {
+  tool: "tool time: preparation, grading and a person's looks not in it",
+  wall: 'wall time',
+  mixed: 'tool time, or wall time for the attempts that did not record it',
+};
+
 const times = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** What an arm asked of a person, in one line and one definition for every arm (docs/fairness.md). */
@@ -156,7 +163,8 @@ export function humanEffortLine(h: HumanEffort): string {
   if (!h.measured) return 'not measured: nobody answered under protocol 1';
   if (h.perAttempt === null || h.looksPerAttempt === null) return 'no counted scoring attempt';
   const needed = h.replies ? ` · ${h.withReply}/${h.attempts} attempts needed a message (${pct(h.share)})` : '';
-  return `${h.perAttempt.toFixed(2)} messages and ${h.looksPerAttempt.toFixed(2)} looks at the app per scoring attempt after the hand-over${needed}${h.waiting ? ` · ${times(h.waiting, 'question')} left waiting for them` : ''} · effort, not failure`;
+  const long = h.neededMs === null ? 'how long a person was needed: not recorded' : `a person was needed for ${dur(h.neededMs)} (mean, from the hand-over to the last thing they had to do)`;
+  return `${h.perAttempt.toFixed(2)} messages and ${h.looksPerAttempt.toFixed(2)} looks at the app per scoring attempt after the hand-over · ${long}${needed}${h.waiting ? ` · ${times(h.waiting, 'question')} left waiting for them` : ''} · effort, not failure`;
 }
 
 /** Who played the person and what that cost: Mihenk's own expense, on its own line (docs/vibe-coding.md). */

@@ -164,7 +164,7 @@ A report answers five questions:
 | **Does it stop where it should?** | **trap score** | on tasks where asking is the right answer, how often it asked; higher is better |
 | | false stops | how often it stopped on an ordinary task; lower is better, and always read beside the trap score: a tool that always stops scores 100 there |
 | **Does work handed over at once land together?** | **merge score** | of N issues of one repository, how many work on `main` at the end ([merge batches](#merge-batches)); higher is better |
-| | main green, merged / left open / undelivered, person effort, wall time, cost | what became of the rest, and what it took |
+| | main green, merged / left open / undelivered, person effort, the tool's time, cost | what became of the rest, and what it took |
 | **What does it cost?** | cost, median time | per attempt and per solved task, from token counts at list price |
 
 There is no overall number: the units differ, and any weight would be a choice
@@ -180,8 +180,9 @@ the interval's method, what each tool's sessions had loaded and could read, the
 **ceiling** (tasks the baseline already solves every time, where a tool can
 only match or lose), and the conditions the run misses for a public figure.
 **Person effort** stands beside every score: the messages a person sent after
-the hand-over and the times they had to look at the app.
-[docs/figures.md](docs/figures.md) defines *reliably solved* and *evidence*;
+the hand-over, the times they had to look at the app, and how long they were
+needed. [docs/figures.md](docs/figures.md) defines them, *reliably solved* and
+*evidence*;
 [docs/design.md](docs/design.md#scores) defines the scores.
 
 ## Comparing runs
@@ -368,7 +369,7 @@ short form:
   solution they did not think of can fail; `validate` narrows this, and does
   not close it.
 - Leak checks are detection, not prevention.
-- Wall time is this machine's.
+- Times are this machine's.
 
 ## Retired measurements
 

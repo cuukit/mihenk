@@ -14,7 +14,7 @@ import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
 import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
-import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage } from '../types.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage, PersonAct } from '../types.js';
 import { toolEnv } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
@@ -474,6 +474,7 @@ export class LoncaAdapter implements Adapter {
     let op: Operator | null = null;
     const replies: AttemptReply[] = [];
     const replyLog: Record<string, unknown>[] = [];
+    const acts: PersonAct[] = [];
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
 
@@ -510,10 +511,12 @@ export class LoncaAdapter implements Adapter {
       let cursor = (first.data as { next?: string } | null)?.next;
       const workspaces = await op.call('list_workspaces');
       await followLog('workspaces', workspaces.data);
+      const handedAt = Date.now();
       const handed = await op.call('hand_off', { issueKey: STORY_KEY, queryLabel: QUERY_LABEL, source: 'local', repoId: template.repoId });
       await followLog('hand_off', handed);
       if (handed.isError) throw new LoncaHarnessError(`hand_off refused: ${handed.text.slice(0, 1000)}`);
       handedOff = true;
+      acts.push({ kind: 'handover', at: handedAt, issues: [input.issue.key] });
 
       const settleMs = this.opts.settleMs ?? (leads ? 60_000 : 5_000);
       let stopSeen: { key: string; since: number } | null = null;
@@ -581,12 +584,14 @@ export class LoncaAdapter implements Adapter {
               const r = await this.reply(op, input.replies, replies, verdict.question ?? '', verdict.questionKind, followLog);
               replyLog.push(r.log);
               if (r.replied) {
+                acts.push({ kind: 'answer', at: Date.now() });
                 stopSeen = null;
                 continue;
               }
               details.replyStop = r.why;
             }
             claim = verdict.claim;
+            if (claim === 'asked') acts.push({ kind: 'question', at: stopSeen.since });
             question = verdict.question;
             error = verdict.error;
             details.questionKind = verdict.questionKind;
@@ -666,6 +671,7 @@ export class LoncaAdapter implements Adapter {
       toolVersion,
       details,
       replies,
+      acts,
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
     if (budgetCapped) {

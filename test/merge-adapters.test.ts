@@ -13,6 +13,7 @@ import { batchBranch } from '../src/merge/run.js';
 import { assignPrs, createWorld, readWorld, WORLD_SENTENCE, worldIssue, type World } from '../src/merge/world.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
+import { personTime } from '../src/runner/person-time.js';
 import { REPLY_LIMIT, repliesFor, STANDING_REPLY } from '../src/runner/protocol.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
@@ -157,6 +158,9 @@ describe("the one-session Claude Code arm in a merge batch", () => {
     expect(c.slice(1).every((x) => x.prompt === STANDING_REPLY && x.args.includes('--resume'))).toBe(true);
     expect(r.sharedReplies).toHaveLength(REPLY_LIMIT);
     expect([r.tasks[MAX]!.claim, r.tasks[MSG]!.claim]).toEqual(['asked', 'asked']);
+    // given together, answered three times, and the last question left waiting for both issues
+    expect(r.acts!.map((a) => a.kind)).toEqual(['handover', ...Array(REPLY_LIMIT).fill('answer'), 'question', 'question']);
+    expect(personTime(r.acts)!.handOvers).toEqual([{ atMs: 0, issues: [MAX, MSG] }]);
   });
 
   it("the batch's time budget ends the session, and nothing is claimed done (abuse case)", async () => {
@@ -181,8 +185,9 @@ describe('the fanout reference in a merge batch', () => {
       return { claim: 'gave-up', delayMs: 300 };
     });
     // Act
-    await new FanoutBatchAdapter(single, async () => 'p').runBatch((await mergeInput({ fanout: true })).input);
-    // Assert
+    const r = await new FanoutBatchAdapter(single, async () => 'p').runBatch((await mergeInput({ fanout: true })).input);
+    // Assert: all given in one go, so one hand-over
+    expect(personTime(r.acts)).toEqual({ neededMs: 0, handOvers: [{ atMs: 0, issues: [MAX, MSG] }] });
     expect(starts).toHaveLength(2);
     expect(Math.max(...starts) - Math.min(...starts)).toBeLessThan(250);
   });
@@ -345,6 +350,9 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MAX]).toMatchObject({ claim: 'asked', personOnly: true, claimedDone: false, question: 'Which side wins?' });
     expect(r.tasks[MSG]).toMatchObject({ claim: 'done', claimedDone: true });
     expect(r.endedBy).toBe('settled');
+    // one hand-over of both issues; the question nobody answered was put before the arm ended
+    expect(r.acts!.map((a) => [a.kind, a.issues])).toEqual([['handover', [MAX, MSG]], ['question', undefined]]);
+    expect(personTime(r.acts)!.neededMs).toBeLessThanOrEqual(r.endedMs);
     expect(Date.now() - t0).toBeLessThan(60_000);
     expect(log.some((x) => x.name === 'answer_card')).toBe(false);
   });
@@ -369,6 +377,7 @@ describe("Lonca's arm in a merge batch", () => {
     // Assert: one reply, on the card's first option; the task is not settled by it
     expect(log.filter((x) => x.name === 'answer_card').map((x) => x.args)).toEqual([{ task: 'MH-1', option: 'rebase' }]);
     expect(r.tasks[MAX]!.replies).toHaveLength(1);
+    expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
     expect(r.tasks[MAX]).toMatchObject({ claimedDone: false });
     expect(r.tasks[MAX]!.claim).not.toBe('asked');
     expect(r.endedBy).toBe('time-budget');

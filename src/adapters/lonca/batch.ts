@@ -10,7 +10,7 @@ import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import type { SandboxReport } from '../sandbox.js';
 import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch } from '../../merge/world.js';
-import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage } from '../types.js';
+import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage, PersonAct } from '../types.js';
 import {
   gapsNamedBy,
   ghGaps,
@@ -214,6 +214,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
     let unreadableSince = 0;
     let pid: number | null = null;
     const parallelism: { at: number; running: number }[] = [];
+    const acts: PersonAct[] = [];
     let op: Operator | null = null;
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.single.appBinary();
@@ -245,11 +246,15 @@ export class LoncaBatchAdapter implements BatchAdapter {
       // Lonca takes ten writes a minute from a connected assistant: a larger batch waits
       // out the window inside the hand-over, and t0 stays at the first hand-off.
       const writeWaits = { count: 0, ms: 0 };
+      // one go, however many calls: the issues in it are the ones Lonca took
+      const given: string[] = [];
+      acts.push({ kind: 'handover', at: t0, issues: given });
       for (const u of units) {
         const handed = await writeCall(op, 'hand_off', { issueKey: u.key, queryLabel: QUERY_LABEL, source: 'local', repoId: template.repoId }, writeWaits, this.opts.writeLimitWaitMs, input.signal);
         await followLog('hand_off', { task: u.t.issue.key, ...handed });
         if (handed.isError) throw new LoncaHarnessError(`hand_off of ${u.t.issue.key} (${u.key}) refused: ${handed.text.slice(0, 1000)}`);
         handedOff++;
+        given.push(u.t.issue.key);
       }
       details.handOffMs = Date.now() - t0;
       details.writeLimitWaits = writeWaits;
@@ -312,6 +317,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
             const r = await replyOnCard(op, u.key, u.t.replies, u.replies, verdict.question ?? '', verdict.questionKind, followLog);
             u.replyLog.push(r.log);
             if (r.replied) {
+              acts.push({ kind: 'answer', at: Date.now() });
               u.stopSeen = null;
               continue;
             }
@@ -319,6 +325,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
             // a question Lonca keeps for the person settles this task only: the others go on
             if (r.personOnly) u.personOnly = true;
           }
+          if (verdict.claim === 'asked') acts.push({ kind: 'question', at: u.stopSeen.since });
           Object.assign(u, { settled: true, settledMs: since(), claim: verdict.claim, questionKind: verdict.questionKind, ...(verdict.question ? { question: verdict.question } : {}), ...(verdict.error ? { error: verdict.error } : {}) });
           if (verdict.harnessIfGhGap) {
             const gaps = await ghGaps(world.stateDir);
@@ -526,6 +533,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
       endedMs,
       t0,
       toolVersion,
+      acts,
       details,
     };
   }

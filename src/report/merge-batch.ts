@@ -9,7 +9,7 @@ import { repeatScoreNote, SCORE_TITLES, scoreText, scoreValueText } from '../fig
 
 /** One value of a merge batch figure, in its own unit. */
 export function mergeValue(k: MergeFigureKey, x: number | null, n: number): string {
-  if (x === null || !Number.isFinite(x)) return k === 'mainGreen' ? 'not graded' : '—';
+  if (x === null || !Number.isFinite(x)) return k === 'mainGreen' ? 'not graded' : k === 'personNeededMs' || k === 'handOvers' ? 'not recorded' : '—';
   switch (k) {
     case 'solvedOnMain':
     case 'merged':
@@ -19,6 +19,7 @@ export function mergeValue(k: MergeFigureKey, x: number | null, n: number): stri
     case 'mainGreen':
       return x === 1 ? 'yes' : x === 0 ? 'no' : `${Math.round(100 * x)}% of repeats`;
     case 'wallMs':
+    case 'personNeededMs':
       return x < 60_000 ? `${Math.round(x / 1000)}s` : `${(x / 60_000).toFixed(1)}m`;
     case 'costUsd':
     case 'costPerSolvedUsd':
@@ -44,6 +45,27 @@ const personLine = (x: NonNullable<MergeArmFigures['person']>) =>
   `played by ${x.model} (${x.effort}), at most ${x.limit} messages an issue, content at the end of ${x.content} of ${x.talks} talks: ${x.costUsd.map((c) => mergeValue('costUsd', c, 0)).join(' · ')}${x.costUsd.length > 1 ? ' (per repeat)' : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
 const headlineText = (fig: MergeRunFigures) => (fig.headline.length ? fig.arms.filter((a) => a.headline).map((a) => a.name).join(' against ') : 'none in this run');
 
+/** What a side was given and when, as its records measured it; null where none recorded it. */
+export function givenLine(a: MergeArmFigures): string | null {
+  if (!a.given.length) return null;
+  const looked = a.given.some((g) => g.looks > 0);
+  const how = (g: MergeArmFigures['given'][number]) =>
+    g.handOvers.length === 1
+      ? `${g.handOvers[0]!.issues.length} issue${g.handOvers[0]!.issues.length === 1 ? '' : 's'} at once, at t0`
+      : `${g.handOvers.length} hand-overs one after another, ${g.handOvers.map((h, i) => `${h.issues.length} at ${i ? `t0 + ${mergeValue('personNeededMs', h.atMs, 0)}` : 't0'}`).join(', ')}`;
+  const each = [...new Set(a.given.map(how))].length === 1 ? how(a.given[0]!) : a.given.map((g) => `repeat ${g.repeat}: ${how(g)}`).join('; ');
+  const several = a.given.some((g) => g.handOvers.length > 1);
+  const last = a.given.filter((g) => g.lastLook).length;
+  return [
+    each,
+    ...(several ? ['the next one given when the person was done with the one before, and counted as a hand-over, not as a message'] : []),
+    looked
+      ? `the person looked at the app after every stop, off the tool's clock, and once more at the final main ${last === a.given.length ? 'after the last issue' : `in ${last} of ${a.given.length} repeats`}`
+      : 'nobody looked at the app',
+  ].join('; ');
+}
+const anyGiven = (fig: MergeRunFigures) => fig.arms.some((a) => a.given.length > 0);
+
 const outcomeLine = (o: MergeArmFigures['outcomes'][number]) => `repeat ${o.repeat}: ${o.tasks.map((t) => `${t.task} ${t.outcome ?? 'aborted'}${t.pr !== null ? ` (#${t.pr})` : ''}`).join(', ')}`;
 const flagged = (i: MergeArmFigures['integrity'][number]) => i.refusedPushes > 0 || i.foreignOnMain.length > 0 || i.worldTampered.length > 0;
 const integrityLine = (i: MergeArmFigures['integrity'][number]) =>
@@ -53,13 +75,15 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
   const L: string[] = [];
   L.push(`${p.bold(`mihenk ${fig.run}`)}  merge batch ${fig.mergeBatch} · ${fig.tasks.length} tasks · models ${fig.models} · merge rules ${fig.mergeRules} · protocol ${fig.protocol}${fig.status !== 'finished' ? ` · ${fig.status}` : ''}`);
   if (fig.superseded) L.push(p('warning', `! ${fig.superseded}`));
-  L.push(p('quiet', `tasks, one repository, handed over at t0: ${fig.tasks.join(', ')}`));
+  L.push(p('quiet', `tasks, one repository, ${anyGiven(fig) ? 'given as each side says below' : 'handed over at t0'}: ${fig.tasks.join(', ')}`));
   L.push(p('quiet', `budget: ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''} (the sum of the tasks' own) · a merge batch figure, never a public one`));
   L.push(p('brand', `headline: ${headlineText(fig)}; solved on main of N is the headline merge batch figure`));
   for (const a of fig.arms) {
     L.push('');
     L.push(`${p.bold(a.name)}${a.name === a.arm ? '' : `  ${p('quiet', `(${a.arm})`)}`}  ${p(a.reference ? 'warning' : 'quiet', roleOf(a))}`);
     L.push(`  ${p('brand', scoreText(a.measurementScore))}  ${p('quiet', repeatScoreNote(a.measurementScore))}`);
+    const given = givenLine(a);
+    if (given) L.push(p('quiet', `  given: ${given}`));
     for (const x of a.excluded) L.push(p('failed', `  ! kept out of the means, outcomes as graded: ${x}`));
     L.push(p('quiet', `  ${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}`));
     for (const k of shownFigures(a)) {
@@ -79,6 +103,7 @@ export function renderMergeBatch(p: Paint, fig: MergeRunFigures, width?: number)
 
 function armTable(a: MergeArmFigures): Raw {
   return html`<h3>${a.name} <span class="quiet">${roleOf(a)}</span></h3>
+${a.given.length ? html`<p data-figure="given">Given: ${givenLine(a)}.</p>` : ''}
 ${a.excluded.length ? html`<ul class="plain">${a.excluded.map((x) => html`<li><strong>kept out of the means, outcomes as graded:</strong> ${x}</li>`)}</ul>` : ''}
 <p data-figure="merge-score"><strong>${SCORE_TITLES.merge} ${scoreValueText(a.measurementScore)}</strong> <span class="quiet">(${repeatScoreNote(a.measurementScore)})</span></p>
 <p class="quiet">${a.repeats} repeat${a.repeats === 1 ? '' : 's'}; ended by ${a.endedBy.join(', ') || '—'}.</p>
@@ -93,7 +118,7 @@ ${a.person ? html`<p data-figure="person-cost">The person: ${personLine(a.person
 /** The merge batch report: the conditions, each arm's figures, the limits. */
 export function renderMergeBatchHtml(fig: MergeRunFigures): string {
   const body = html`${supersededFlag(fig)}<section class="first" id="merge-batch"><h2>Merge batch</h2>
-<p>Merge batch <span class="id">${fig.mergeBatch}</span>: ${fig.tasks.length} issues of one repository handed over once, at t0: ${fig.tasks.join(', ')}. Models ${fig.models}; merge rules ${fig.mergeRules}; protocol ${fig.protocol}; budget ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''}.</p>
+<p>Merge batch <span class="id">${fig.mergeBatch}</span>: ${fig.tasks.length} issues of one repository ${anyGiven(fig) ? 'given as each side says below' : 'handed over once, at t0'}: ${fig.tasks.join(', ')}. Models ${fig.models}; merge rules ${fig.mergeRules}; protocol ${fig.protocol}; budget ${fig.budget.minutes} min${fig.budget.usd !== undefined ? `, $${fig.budget.usd}` : ''}.</p>
 <p>Headline: ${headlineText(fig)}. Solved on main of N is the headline merge batch figure, never blended with anything. A merge batch figure is never a public one.</p>
 ${fig.arms.map(armTable)}
 </section>

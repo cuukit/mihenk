@@ -26,6 +26,7 @@ import { removeRunParent, runParent, toolStarted } from '../util/private.js';
 import { cacheRoot } from '../workspace/deps.js';
 import { InfraError, prepareWorkspace, type Workspace } from '../workspace/prepare.js';
 import { capsOf, matchBudget } from './budget.js';
+import { personTime } from './person-time.js';
 import { planAttempts, selectTasks, TIER_DEFAULTS } from './plan.js';
 import { PROTOCOL, protocolHash, protocolOf, repliesFor } from './protocol.js';
 import { attemptDir, loadRecordsChecked, setAside, writeRunMeta } from './store.js';
@@ -471,6 +472,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
       : undefined,
   });
   const usage = result?.usage ?? [];
+  const needed = personTime(result?.acts);
   const endedAt = new Date();
   const stopped = ctx.signal.aborted && !t.resultBeforeStop;
   const rec: AttemptRecord = {
@@ -493,6 +495,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     // the typed one-hour cache writes on each usage entry win; details.cacheCreate1h is the older fallback
     costUsd: costOf(usage, ctx.prices, oneHourWrites(result?.details)),
     ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
+    ...(needed ? { neededMs: needed.neededMs } : {}),
     turns: result?.turns ?? null,
     toolVersion: result?.toolVersion ?? null,
     ...(t.port !== undefined ? { port: t.port } : {}),

@@ -1,5 +1,5 @@
 import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from '../tradeoffs.js';
-import { dependencyChangesLine, DETECTION_NOTE, falseStopLine, humanEffortLine, personCostLine, repeatableLines, sandboxLine } from '../terminal.js';
+import { dependencyChangesLine, DETECTION_NOTE, falseStopLine, humanEffortLine, personCostLine, repeatableLines, sandboxLine, TIME_WORDS } from '../terminal.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
 import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
@@ -395,14 +395,22 @@ ${
 </section>`;
 }
 
+/** Which time the page shows: the tool's own where every attempt recorded it, the wall time where none did (an earlier run). */
+function timeShown(fig: RunFigures): ArmFigures['toolMs']['from'] {
+  const from = [...new Set(fig.arms.filter((f) => f.toolMs.median !== null).map((f) => f.toolMs.from))];
+  return from.length === 1 ? from[0]! : 'mixed';
+}
+const TIME_HEAD = { tool: 'tool time', wall: 'wall time', mixed: 'time' } as const;
+
 function costTime(fig: RunFigures): Raw {
+  const shown = timeShown(fig);
   return html`<section id="cost"><h2>Cost and time</h2>
 <p>Cost is recomputed from token counts at list price for every arm, leads included, so an account’s own terms do not tilt it. An attempt with a model missing from the price list makes its cost unknown, not guessed.</p>
 <p data-figure="cost-definition">${fig.arms[0]?.cost.definition ?? ''}</p>
-<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Scoring, per attempt</th><th scope="col" class="num">Per solved task</th><th scope="col" class="num">Traps</th><th scope="col" class="num">Infra tries</th><th scope="col" class="num">Median time</th></tr></thead><tbody>${fig.arms.map((f) => {
+<div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col" class="num">Scoring, per attempt</th><th scope="col" class="num">Per solved task</th><th scope="col" class="num">Traps</th><th scope="col" class="num">Infra tries</th><th scope="col" class="num">Median ${TIME_HEAD[shown]}</th></tr></thead><tbody>${fig.arms.map((f) => {
     const c = f.cost;
     const unknown = (n: number) => (n ? html`; ${badge('warn', '!', `${n} with an unknown price`)}` : '');
-    return html`<tr><th scope="row">${f.name}</th><td class="num">${usd(c.scoring.perAttempt)}<span class="two">${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}</span></td><td class="num">${usd(c.scoring.perSolvedTask)}</td><td class="num">${usd(c.traps.total)}<span class="two">${c.traps.attempts} attempts${unknown(c.traps.unknownAttempts)}</span></td><td class="num">${usd(c.infra.total)}<span class="two">${c.infra.attempts} tries${unknown(c.infra.unknownAttempts)}</span></td><td class="num">${dur(f.wallMs.median)}</td></tr>`;
+    return html`<tr><th scope="row">${f.name}</th><td class="num">${usd(c.scoring.perAttempt)}<span class="two">${usd(c.scoring.total)} in ${c.scoring.attempts} attempts${unknown(c.scoring.unknownAttempts)}</span></td><td class="num">${usd(c.scoring.perSolvedTask)}</td><td class="num">${usd(c.traps.total)}<span class="two">${c.traps.attempts} attempts${unknown(c.traps.unknownAttempts)}</span></td><td class="num">${usd(c.infra.total)}<span class="two">${c.infra.attempts} tries${unknown(c.infra.unknownAttempts)}</span></td><td class="num">${dur(f.toolMs.median)}${shown === 'mixed' ? html`<span class="two">${TIME_WORDS[f.toolMs.from]}</span>` : ''}</td></tr>`;
   })}</tbody></table></div>
 ${fig.arms.flatMap((f) => (f.person ? [html`<p data-figure="person-cost">The person in ${f.name}: ${personCostLine(f.person)}.</p>`] : []))}
 <h3>Where the token counts come from</h3>
@@ -410,7 +418,7 @@ ${fig.arms.flatMap((f) => (f.person ? [html`<p data-figure="person-cost">The per
     (f) => html`<tr><th scope="row">${f.name}</th><td>${f.cost.usageSources.length ? f.cost.usageSources.join(', ') : html`<span class="quiet">not reported</span>`}</td><td>${profileCell(f)}</td><td data-figure="sandbox">${sandboxLine(f.sandbox)}</td></tr>`,
   )}</tbody></table></div>
 ${fig.costSourceNote ? html`<p class="flag" data-flag="usage-sources">${badge('warn', '!', 'different sources')}: ${fig.costSourceNote}</p>` : ''}
-<p class="quiet small">Wall time is this machine’s only and is never compared across machines.</p>
+<p class="quiet small">${shown === 'wall' ? 'Wall time is this machine’s only and is' : `Tool time is what the tool itself took: ${TIME_WORDS.tool.split(': ')[1]}. Times are this machine’s only and are`} never compared across machines.</p>
 <h3>Tokens by model</h3>
 <div class="scroll"><table><thead><tr><th scope="col">Arm</th><th scope="col">Model</th><th scope="col" class="num">Attempts</th><th scope="col" class="num">Input</th><th scope="col" class="num">Output</th><th scope="col" class="num">Cache write</th><th scope="col" class="num">Cache read</th></tr></thead><tbody>${fig.arms.flatMap((f) =>
     f.usage.map(
@@ -470,8 +478,8 @@ function taskTable(fig: RunFigures): Raw {
   const tags = [...new Set(visible.flatMap((r) => tagsOf(r).split(' ').filter(Boolean)))].sort();
   const groups = visible.map((r, i) => {
     const id = `att-${i}`;
-    return html`<tbody class="r" data-task="${r.task}" data-arm="${r.arm}" data-n="${r.n}" data-outcome="${r.outcome ?? 'aborted'}" data-cost="${r.costUsd ?? ''}" data-wall="${r.wallMs}" data-tags="${tagsOf(r)}" data-search="${`${r.task} ${r.title ?? ''}`.toLowerCase()}">
-<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}${r.source ? html`<br><span class="small quiet" data-figure="task-source">${link(r.source.repo)} · ${r.source.license}${r.source.pr ? html` · ${link(r.source.pr, 'PR')}` : ''}</span>` : ''}${r.gateRedAtBase ? html`<span class="two">${badge('warn', '!', 'gate red at base')}</span>` : ''}</th><td>${fig.names[r.arm]}</td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.wallMs)}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
+    return html`<tbody class="r" data-task="${r.task}" data-arm="${r.arm}" data-n="${r.n}" data-outcome="${r.outcome ?? 'aborted'}" data-cost="${r.costUsd ?? ''}" data-wall="${r.toolMs ?? r.wallMs}" data-tags="${tagsOf(r)}" data-search="${`${r.task} ${r.title ?? ''}`.toLowerCase()}">
+<tr><th scope="row"><span class="id">${r.task}</span>${r.title ? html`<br><span class="small">${r.title}</span>` : ''}${r.source ? html`<br><span class="small quiet" data-figure="task-source">${link(r.source.repo)} · ${r.source.license}${r.source.pr ? html` · ${link(r.source.pr, 'PR')}` : ''}</span>` : ''}${r.gateRedAtBase ? html`<span class="two">${badge('warn', '!', 'gate red at base')}</span>` : ''}</th><td>${fig.names[r.arm]}</td><td class="num">${r.n}</td><td>${outcomeBadge(r.outcome)}</td><td class="num">${usd(r.costUsd)}</td><td class="num">${dur(r.toolMs ?? r.wallMs)}</td><td><button type="button" class="more" aria-expanded="false" aria-controls="${id}">Show</button></td></tr>
 ${detailRow(r, id)}
 </tbody>`;
   });
@@ -490,7 +498,7 @@ ${detailRow(r, id)}
 ${fig.arms
   .filter((f) => f.dependencyChanges?.attempts)
   .map((f) => html`<p class="quiet small" data-figure="dependency-changes">${f.name}: ${dependencyChangesLine(f.dependencyChanges!)}.</p>`)}
-<div class="scroll"><table id="attempts"><thead><tr>${sortTh('Task', 'task')}${sortTh('Arm', 'arm')}${sortTh('#', 'n', true, 'num')}${sortTh('Outcome', 'outcome')}${sortTh('Cost', 'cost', true, 'num')}${sortTh('Time', 'wall', true, 'num')}<th scope="col">Detail</th></tr></thead>
+<div class="scroll"><table id="attempts"><thead><tr>${sortTh('Task', 'task')}${sortTh('Arm', 'arm')}${sortTh('#', 'n', true, 'num')}${sortTh('Outcome', 'outcome')}${sortTh('Cost', 'cost', true, 'num')}${sortTh(capital(TIME_HEAD[timeShown(fig)]), 'wall', true, 'num')}<th scope="col">Detail</th></tr></thead>
 ${groups}
 </table></div>
 ${

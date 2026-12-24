@@ -66,6 +66,11 @@ of the tasks' budgets; a batch is handed over whole or not at all.
 | `claude-code` | one stock session in one clone of the repository, all N issues in one prompt, each named with its branch `mihenk/<task>`; delivery is a pull request from that branch |
 | `claude-code/fanout` | the reference: N stock sessions, each in its own clone of the same remote, each with one issue |
 
+Each arm's report says what it was given and when, as its record measured it:
+all N at t0 with nobody looking, or one after another with the time of each
+hand-over, the looks off the tool's clock, and whether the last look at the
+final `main` took place.
+
 Mihenk never tells an arm to wait for another issue, to rebase, or to merge.
 Lonca's own dependency wait, its base refresh and its conflict handling run
 as Lonca ships them; so does whatever stock Claude Code does by itself.
@@ -114,8 +119,8 @@ Per arm and repeat, never blended into one number:
 | merged, of N | pull requests merged |
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
-| wall time | from t0 to the last task settled |
-| person effort | messages sent after the hand-over, times they had to look at the app, and person-only questions left open ([docs/fairness.md](fairness.md), "Person effort") |
+| the tool's own time | from t0 to the last task settled, without the time a person spent looking |
+| person effort | messages sent after the hand-over, times they had to look at the app, person-only questions left open, how long they were needed, and how many times they handed issues over ([docs/figures.md](figures.md), "Person effort") |
 | cost | of the batch, and per solved task |
 | conflicts met | pull requests that were conflicting at least once, and how many of those ended merged; printed only when there were any |
 

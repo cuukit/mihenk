@@ -173,7 +173,8 @@ version moves.
 The messages a person sent after the hand-over (the standing replies among
 them) and the times they had to look at the app, on the headline's scoring
 attempts: the means per attempt and **the share of attempts that needed a
-message** (docs/fairness.md, "Person effort"). It is effort a person would
+message**, and how long a person was needed (docs/figures.md, "Person
+effort"). It is effort a person would
 have spent, not a failure: an attempt answered three times and solved is
 solved. The reports show it per arm beside every score. The false-stop line counts what still
 ends as a question on a well-specified task: a question after the reply

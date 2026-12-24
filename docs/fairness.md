@@ -146,13 +146,18 @@ definition for every arm:
   person in vibe coding, an answered question card of Lonca's;
 - **looks**: the times they had to look at the app. Nobody looks at the app of
   an arm that is handed over once, so it is 0 there;
+- **how long a person was needed**: from the hand-over to the last thing they
+  had to do (a message, a look, the next issue given, an answered question), in
+  wall time with the looks in it (docs/figures.md, "Person effort"). It is 0
+  for a side nobody had to come back to. It is not how long they were busy;
+- **hand-overs**, in a merge batch: how many times they handed issues over;
 - **questions left waiting**: attempts that ended on a question only the person
   may answer, or one past the reply limit (in a merge batch: Lonca's
   person-only questions).
 
 The reports print it beside every score, also when it is zero. It is effort,
-not failure, and it is never added up into one number, money or time: nobody
-measured a person at work.
+not failure, and it is never added up into one number, into money or into
+minutes of a person's work: nobody measured a person at work.
 
 ## Differences that remain
 
@@ -162,6 +167,23 @@ measured a person at work.
   (docs/vibe-coding.md, "What this cannot show"). How well it plays them moves
   the baseline's score in either direction, and is only known from reading
   attempts.
+- **What is kinder to vibe coding.** Four rules of the arm give it something
+  the other arms do not get. Each follows from having a person in the session,
+  and all four favour the baseline:
+  - *A later turn that breaks off is graded as it is.* When the budget ends the
+    second turn or a later one, the work of the turns before it stands and is
+    graded. An arm with one turn that runs out of time is a `timeout`.
+  - *A second word on a trap.* A first turn that neither changed anything nor
+    asked is `stuck` for `claude-code`. Here the person looks, writes that
+    nothing has changed, and the agent may then ask, which is the right answer
+    on a trap.
+  - *The order of a batch.* The person gives the issues in the list's order, in
+    which an issue comes after the ones it needs, and one at a time, so few
+    collide. The other arms are told of no order.
+  - *Issues 2 to N are not messages.* Giving the next issue is counted as a
+    hand-over and not as a message, so the messages read lower than the times
+    the person came back. The hand-overs and the time they were needed stand
+    beside them for that reason.
 - **Permissions.** The Claude Code arms bypass permissions; Lonca's stage
   agents run in `auto` mode, where Claude Code may refuse an action. This
   favours the baseline.

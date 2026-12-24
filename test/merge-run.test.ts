@@ -120,6 +120,10 @@ describe('the outcome of a task', () => {
     });
     expect(s).toMatchObject({ n: 4, solvedOnMain: 1, merged: 2, leftOpen: 1, undelivered: 1, wallMs: 120_000, personActions: { replies: 3, personOnlyOpen: 0 }, cost: { totalUsd: 3, perSolvedUsd: 3 }, conflictsMet: { prs: 2, merged: 1 } });
     expect(s.mergeOrder.map((m) => m.pr)).toEqual([1, 2]);
+    // no acts: how long a person was needed is not recorded, never zero
+    expect(s.personActions).not.toHaveProperty('neededMs');
+    const acts = [{ kind: 'handover' as const, at: 1_000, issues: ['x'] }, { kind: 'look' as const, at: 4_000 }, { kind: 'handover' as const, at: 5_000, issues: ['y'] }];
+    expect(summariseMerge({ perTask: [], state: { prs: [] }, endedMs: 9_000, sharedUsd: 0, sharedReplies: 0, mainGreen: null, acts }).personActions).toEqual({ replies: 0, personOnlyOpen: 0, looks: 0, neededMs: 4_000, handOvers: [{ atMs: 0, issues: ['x'] }, { atMs: 4_000, issues: ['y'] }] });
   });
 });
 

@@ -22,7 +22,7 @@ import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcr
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit } from '../profile.js';
 import { renderRepoFacts, repoFacts } from '../repo-facts.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
-import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, Fixture, ModelUsage } from '../types.js';
+import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, Fixture, ModelUsage, PersonAct } from '../types.js';
 import { ClaudeCodeAdapter, committedBranchIn, copySessionTranscripts, hasWorkIn, MEMORY_FILE, memoryFileProblem, PERSON_TRANSCRIPTS, vibeRefusal, writeMemoryFile, type ClaudeCodeOptions } from './adapter.js';
 import { ASK_RULE, asksQuestion, callUsage, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 
@@ -180,6 +180,8 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     let sessionSoFar: { usage: ModelUsage[]; costUsd: number | null } | null = null;
     let sandbox: SandboxReport = { kind: 'none', reason: 'no call was made' };
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok' }[] = [];
+    const acts: PersonAct[] = [];
+    let stoppedAt = 0;
     const spent = async (): Promise<number | null> => {
       if (!this.opts.prices) return null;
       const fromTranscripts = await transcriptCost(path.join(profile.dir, 'projects'), ownRoots, this.opts.prices).catch(() => null);
@@ -230,6 +232,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       if (summary.usageFrom === 'result') sessionSoFar = { usage: summary.usage, costUsd: summary.result?.reportedCostUsd ?? null };
       usage = addUsage(usage, own_.usage);
       turns += summary.turns ?? 0;
+      stoppedAt = Date.now();
       const after = await spent();
       return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
@@ -253,6 +256,8 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const textOf = (c: CallOutcome) => (c.summary.result?.text || c.summary.lastAssistantText) ?? '';
     const anyWork = () => hasWorkIn(cwd, first.baseSha);
 
+    const handOver = (tasks: readonly BatchTaskInput[]) => void acts.push({ kind: 'handover', at: Date.now(), issues: tasks.map((x) => x.issue.key) });
+    handOver(person ? [first] : input.tasks);
     let last = await call(prompt, 'implement');
     let mainFail = failure(last) as ReturnType<typeof failure>;
     roundLog.push({ round: 1, stage: 'implement', costUsd: last.costUsd, claim: mainFail?.claim ?? 'ok' });
@@ -281,6 +286,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
         }
       }
       replies.push({ question: text.trim(), answer: rule.text });
+      acts.push({ kind: 'answer', at: Date.now() });
       last = await call(rule.text, 'reply');
       mainFail = failure(last);
       roundLog.push({ round: rounds, stage: 'reply', costUsd: last.costUsd, claim: mainFail?.claim ?? 'ok' });
@@ -330,6 +336,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
         if (i > 0) {
           cut ??= await overBudget();
           if (cut || personFailed || (mainFail && !goesOn(mainFail))) break;
+          handOver([t]);
           last = await call(promptOf([t]), 'implement');
           mainFail = failure(last);
           roundLog.push({ round: rounds, stage: 'implement', costUsd: last.costUsd, claim: mainFail?.claim ?? 'ok' });
@@ -401,6 +408,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       } else if (untouched ? stoppedForPerson(lastWords) : asksQuestion(lastWords)) {
         details.claimBasis = `nothing changed in this repository and the session's final message puts a question to the person${untouched ? ' or says the work was not begun' : ''}${person ? ` after ${base.replies.length} message${base.replies.length === 1 ? '' : 's'} from the person` : replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}` : ''}`;
         r = { ...base, claim: 'asked', question: lastWords.trim(), claimedDone: false, settledMs: settled };
+        acts.push({ kind: 'question', at: stoppedAt });
       } else {
         details.claimBasis = 'the session stopped with nothing delivered in this repository';
         r = { ...base, claim: 'gave-up', error: 'the session stopped with nothing delivered in this repository', claimedDone: false, settledMs: settled };
@@ -422,6 +430,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       toolVersion,
       sharedReplies: replies,
       ...(person ? { person: person.report() } : {}),
+      acts: [...acts, ...(person?.acts ?? [])],
       details: {
         sessionId,
         rounds,

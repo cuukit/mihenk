@@ -15,6 +15,7 @@ import { taskScore, pOf, scoreInterval, type BootstrapOptions, type ScoreInterva
 import { armNames, HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, nameIn, VIBE_ARM } from './names.js';
 import { mean, median } from './stats.js';
 import { ceilingNote, evidenceFigure, reliablySolved, type CeilingNote, type RepeatableFigures } from './repeatable.js';
+import { neededOf } from '../runner/person-time.js';
 import { PROTOCOL, protocolOf, supersededBanner } from '../runner/protocol.js';
 
 export { counted, headlinePredicate, headlineSet, headlineTrack, isScoringTask, SET_WORDS, setPredicate, trackOf, trapPredicate, trapSet, type ScoringSet };
@@ -120,6 +121,8 @@ export type AttemptRow = {
   outcome: Outcome | null;
   costUsd: number | null;
   wallMs: number;
+  /** The tool's own time; null in a record made before it was. */
+  toolMs: number | null;
   models: string[];
   /** synthetic or real; a real task's provenance (none for a held-out task); a gate red at base. */
   track: Track;
@@ -149,8 +152,10 @@ export type ModelRan = { model: string; arms: string[]; attempts: number; inSett
  * definition for every arm (docs/fairness.md): the messages sent after the
  * hand-over (a standing reply, a person's own words, an answered question
  * card), the times they had to look at the app, and the questions still
- * waiting for them at the end. Effort, not failure, and never turned into
- * money or time, which nobody measured. Not measured in a protocol-1 run,
+ * waiting for them at the end. Beside them how long a person was needed: from
+ * the hand-over to the last of these, in wall time, which is not how long
+ * they were busy. Effort, not failure, and never turned into money or minutes
+ * of attention, which nobody measured. Not measured in a protocol-1 run,
  * where nobody answered.
  */
 export type HumanEffort = {
@@ -163,6 +168,8 @@ export type HumanEffort = {
   looks: number;
   looksPerAttempt: number | null;
   waiting: number;
+  /** The mean; null when an attempt recorded before it was measured asked something of a person: leaving those out would leave only the zeros. */
+  neededMs: number | null;
 };
 
 /**
@@ -171,6 +178,15 @@ export type HumanEffort = {
  * Mihenk's cost, in no other figure.
  */
 export type PersonCost = { model: string; effort: string; limit: number; attempts: number; /** Talks (one per issue) and how many of them the person ended content. */ talks: number; content: number; total: number | null; perAttempt: number | null; unknownAttempts: number };
+
+/** `from`: whether every attempt recorded the tool's own time, none did, or some. */
+export type ToolTime = { median: number | null; from: 'tool' | 'wall' | 'mixed' };
+
+const toolTimeOf = (r: AttemptRecord): number => r.toolMs ?? r.wallMs;
+function toolTime(recs: AttemptRecord[]): ToolTime {
+  const with_ = recs.filter((r) => r.toolMs !== undefined).length;
+  return { median: recs.length ? median(recs.map(toolTimeOf)) : null, from: with_ === recs.length ? 'tool' : with_ ? 'mixed' : 'wall' };
+}
 
 export type ArmFigures = {
   arm: string;
@@ -222,6 +238,8 @@ export type ArmFigures = {
     usageSources: string[];
   };
   wallMs: { median: number | null };
+  /** The time a report shows: the tool's own (no preparation, no grading, no look of a person's), or the wall time of an attempt made before it was recorded. */
+  toolMs: ToolTime;
   /**
    * Trap and false-stop figures mean something only for an arm told it may
    * stop and ask (every attempt reports `details.mayAsk: true`); for any
@@ -604,6 +622,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
   // nobody looks at the app of an arm that is handed over once
   const looks = scoringCounted.map((r) => r.person?.looks ?? 0);
   const effortMeasured = protocolOf(meta) >= 2;
+  const needed = scoringCounted.map(neededOf);
   return {
     arm,
     name: nameIn(meta, arm),
@@ -644,6 +663,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       usageSources,
     },
     wallMs: { median: finished.length ? median(finished.map((r) => r.wallMs)) : null },
+    toolMs: toolTime(finished),
     traps: {
       measured: mayAsk,
       set: tSet,
@@ -669,6 +689,7 @@ export function armFigures(meta: RunMeta, records: AttemptRecord[], arm: string,
       looks: looks.reduce((a, b) => a + b, 0),
       looksPerAttempt: effortMeasured && looks.length ? mean(looks) : null,
       waiting: stops,
+      neededMs: effortMeasured && needed.length && needed.every((x) => x !== null) ? mean(needed as number[]) : null,
     },
     person: personCost(finished),
     infra: {
@@ -982,6 +1003,7 @@ export function attemptRows(meta: RunMeta, records: AttemptRecord[], graderTails
       outcome: r.outcome,
       costUsd: r.costUsd,
       wallMs: r.wallMs,
+      toolMs: r.toolMs ?? null,
       models: [...new Set(r.usage.map((u) => u.model))].sort(),
       track: t ? trackOf(t) : 'synthetic',
       source: t?.source && !isHeldOut(t) ? t.source : null,

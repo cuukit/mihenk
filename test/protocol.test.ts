@@ -126,10 +126,10 @@ describe('human effort', () => {
     const fig = runFigures(meta, recs, { resamples: 20 });
     // Assert
     const f = fig.arms[0]!;
-    expect(f.humanEffort).toEqual({ measured: true, attempts: 2, replies: 2, perAttempt: 1, withReply: 1, share: 0.5, looks: 0, looksPerAttempt: 0, waiting: 0 });
+    expect(f.humanEffort).toEqual({ measured: true, attempts: 2, replies: 2, perAttempt: 1, withReply: 1, share: 0.5, looks: 0, looksPerAttempt: 0, waiting: 0, neededMs: null });
     expect(f.person).toBeNull();
     expect(f.score!.value).toBe(100);
-    expect(renderRun(painter('none'), fig)).toContain('person effort  1.00 messages and 0.00 looks at the app per scoring attempt after the hand-over · 1/2 attempts needed a message (50%) · effort, not failure');
+    expect(renderRun(painter('none'), fig)).toContain('person effort  1.00 messages and 0.00 looks at the app per scoring attempt after the hand-over · how long a person was needed: not recorded · 1/2 attempts needed a message (50%) · effort, not failure');
     expect(renderRunHtml(fig)).toContain('data-figure="human-effort"');
   });
 

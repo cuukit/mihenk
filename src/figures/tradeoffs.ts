@@ -1,3 +1,4 @@
+import { neededOf } from '../runner/person-time.js';
 import { protocolOf } from '../runner/protocol.js';
 import type { AttemptRecord, RunMeta } from '../runner/types.js';
 import { counted } from './counted.js';
@@ -22,6 +23,8 @@ export type Tradeoffs = {
   replies: Delta | null;
   /** Times the person looked at the app; null where nobody's effort was measured. */
   looks: Delta | null;
+  /** How long a person was needed; null where an attempt does not say. */
+  neededMs: Delta | null;
 };
 
 type Pair = [AttemptRecord[], AttemptRecord[]];
@@ -100,5 +103,6 @@ export function tradeoffs(meta: RunMeta, records: AttemptRecord[], a: string, b:
     withinBudget: costUsd && sharedCaps ? rate((r) => solved(r) && r.costUsd! <= r.budgetUsd!) : null,
     replies: measured ? perAttempt((r) => r.replies?.length ?? 0) : null,
     looks: measured ? perAttempt((r) => r.person?.looks ?? 0) : null,
+    neededMs: measured ? perAttempt(neededOf) : null,
   };
 }

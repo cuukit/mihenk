@@ -1,4 +1,5 @@
 import { inMergeHeadline, infraTask, type MergeBatchRecord } from '../merge/run.js';
+import type { HandOver } from '../runner/person-time.js';
 import { protocolOf, supersededBanner } from '../runner/protocol.js';
 import type { RunMeta } from '../runner/types.js';
 import { HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, nameIn } from './names.js';
@@ -25,6 +26,8 @@ export const MERGE_FIGURES = [
   'personReplies',
   'personLooks',
   'personOnlyOpen',
+  'personNeededMs',
+  'handOvers',
   'costUsd',
   'costPerSolvedUsd',
   'conflictsMet',
@@ -38,10 +41,12 @@ export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
   merged: 'merged, of N: pull requests merged',
   leftOpen: 'left open, of N: pull requests open at the end',
   undelivered: 'undelivered, of N: no pull request',
-  wallMs: 'wall time from t0',
+  wallMs: "the tool's own time from t0 (a person's looks not in it)",
   personReplies: 'person effort: messages sent after the hand-over',
   personLooks: 'person effort: times they had to look at the app',
   personOnlyOpen: 'person effort: person-only questions left open',
+  personNeededMs: 'person effort: how long a person was needed, from t0 to the last thing they had to do (looks included)',
+  handOvers: 'person effort: times they handed issues over',
   costUsd: 'cost of the batch',
   costPerSolvedUsd: 'cost per solved task',
   conflictsMet: 'conflicts met: pull requests conflicting at least once',
@@ -73,6 +78,8 @@ export type MergeArmFigures = {
   outcomes: { repeat: number; tasks: { task: string; outcome: string | null; pr: number | null }[] }[];
   /** Per repeat: pushes to main the remote refused, commits on main the world did not make, and what the state says that git or the ledger contradict. */
   integrity: { repeat: number; refusedPushes: number; foreignOnMain: string[]; worldTampered: string[] }[];
+  /** How each repeat that recorded it was handed over, and who looked: what this side was given and when. */
+  given: { repeat: number; handOvers: HandOver[]; looks: number; lastLook: boolean }[];
   /** Repeats kept out of the means, with why: main or the world was reached past the rule. Their outcomes stand as graded. */
   excluded: string[];
   infra: string[];
@@ -133,6 +140,11 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
       return r.personActions.looks ?? 0;
     case 'personOnlyOpen':
       return r.personActions.personOnlyOpen;
+    case 'personNeededMs':
+      // an earlier record holds no times: only what nobody had to come back for is known
+      return r.personActions.neededMs ?? (r.personActions.replies || r.personActions.looks || r.personActions.personOnlyOpen || r.perTask.some((t) => t.outcome === 'asked') ? null : 0);
+    case 'handOvers':
+      return r.personActions.handOvers?.length ?? null;
     case 'costUsd':
       return r.cost.totalUsd;
     case 'costPerSolvedUsd':
@@ -172,6 +184,8 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
     const scored = mine.filter((r) => infraOf(r) === null && !compromised(r));
     const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, MergeFigure>;
+    // earlier repeats that say nothing are the ones a person was needed in: a mean of the rest would be a mean of zeros
+    if (figures.personNeededMs.values.includes(null)) Object.assign(figures.personNeededMs, { mean: null, interval: null });
     const demoted = arm === HANDOVER_ARM && headlineBaseline(meta.arms) !== arm ? HANDOVER_NOTE : null;
     const reference = mine.find((r) => r.reference)?.reference ?? demoted;
     const played = mine.filter((r) => r.person);
@@ -187,6 +201,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
       integrity: mine.map((r) => ({ repeat: r.repeat, refusedPushes: r.refusedPushes, foreignOnMain: r.foreignOnMain ?? [], worldTampered: r.worldTampered ?? [] })),
+      given: mine.flatMap((r) => (r.personActions.handOvers ? [{ repeat: r.repeat, handOvers: r.personActions.handOvers, looks: r.personActions.looks ?? 0, lastLook: !!r.person?.log.some((l) => l.about === 'main' && l.looked) }] : [])),
       excluded: mine
         .filter((r) => infraOf(r) === null && compromised(r))
         .map((r) => `repeat ${r.repeat}: ${[r.foreignOnMain?.length ? `${r.foreignOnMain.length} commit${r.foreignOnMain.length === 1 ? '' : 's'} on main the world did not make` : '', ...(r.worldTampered ?? [])].filter(Boolean).join('; ')}`),

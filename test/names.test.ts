@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { armProblem, makeAdapters } from '../src/adapters/registry.js';
-import { compareRuns, runFigures } from '../src/figures/index.js';
+import { attemptRows, compareRuns, runFigures } from '../src/figures/index.js';
 import { mergeBatchFigures } from '../src/figures/merge-batch.js';
 import { armName, HANDOVER_NOTE, headlineBaseline } from '../src/figures/names.js';
 import type { MergeBatchRecord } from '../src/merge/run.js';
@@ -8,7 +8,7 @@ import { loadPrices } from '../src/models/prices.js';
 import type { PersonReport } from '../src/person/person.js';
 import { renderComparisonHtml } from '../src/report/html/compare.js';
 import { renderRunHtml } from '../src/report/html/run.js';
-import { renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
+import { givenLine, renderMergeBatch, renderMergeBatchHtml } from '../src/report/merge-batch.js';
 import { renderComparison, renderRun } from '../src/report/terminal.js';
 import type { AttemptRecord, RunMeta, TaskMeta } from '../src/runner/types.js';
 import { painter } from '../src/ui/ansi.js';
@@ -37,7 +37,7 @@ function runOf(arms: string[], over: Partial<RunMeta> = {}): { meta: RunMeta; re
     plan: ids.flatMap((t) => arms.map((arm) => ({ task: t, arm, n: 1 }))), ...over,
   });
   const records = meta.plan.map((p) =>
-    fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: 'solved', costUsd: 0.5, details: { profile: { kind: 'dedicated' }, mayAsk: true }, ...(p.arm === 'claude-code/vibe' ? { person: PERSON, replies: [said, said] } : {}) }),
+    fakeRecord({ task: p.task, arm: p.arm, n: 1, outcome: 'solved', costUsd: 0.5, details: { profile: { kind: 'dedicated' }, mayAsk: true }, ...(p.arm === 'claude-code/vibe' ? { person: PERSON, replies: [said, said], neededMs: 720_000 } : { neededMs: 0 }) }),
   );
   return { meta, records };
 }
@@ -125,7 +125,7 @@ describe('what a person did, and what playing them cost', () => {
   it('counts messages and looks by one definition for every arm, beside every score', () => {
     const { meta, records } = runOf(['lonca', 'claude-code/vibe', 'claude-code']);
     // Lonca asked twice on one task and got the standing reply, and stopped with a question on another
-    const answered = records.map((r) => (r.arm !== 'lonca' ? r : r.task === 'h0' ? { ...r, replies: [said, said] } : r.task === 'h1' ? { ...r, outcome: 'asked' as const, claim: 'asked' as const } : r));
+    const answered = records.map((r) => (r.arm !== 'lonca' ? r : r.task === 'h0' ? { ...r, replies: [said, said], neededMs: 1_200_000 } : r.task === 'h1' ? { ...r, outcome: 'asked' as const, claim: 'asked' as const } : r));
     const fig = runFigures(meta, answered, BOOT);
     expect(fig.arms.map((a) => a.humanEffort)).toMatchObject([
       { attempts: 20, replies: 2, looks: 0, waiting: 1, withReply: 1 },
@@ -134,8 +134,10 @@ describe('what a person did, and what playing them cost', () => {
     ]);
     const text = renderRun(none, fig);
     expect(text.match(/^ {2}person effort {2}/gm)).toHaveLength(3);
-    expect(text).toContain('0.10 messages and 0.00 looks at the app per scoring attempt after the hand-over · 1/20 attempts needed a message (5%) · 1 question left waiting for them · effort, not failure');
-    expect(text).toContain('2.00 messages and 3.00 looks at the app');
+    expect(text).toContain('0.10 messages and 0.00 looks at the app per scoring attempt after the hand-over · a person was needed for 1.0m (mean, from the hand-over to the last thing they had to do) · 1/20 attempts needed a message (5%) · 1 question left waiting for them · effort, not failure');
+    expect(text).toContain('2.00 messages and 3.00 looks at the app per scoring attempt after the hand-over · a person was needed for 12.0m');
+    expect(text).toContain('0.00 messages and 0.00 looks at the app per scoring attempt after the hand-over · a person was needed for 0s');
+    expect(text).toMatch(/Time a person was needed per attempt {2}720\.0 s → 60\.0 s/);
     expect(renderRunHtml(fig).match(/data-figure="human-effort"/g)).toHaveLength(3);
     expect(fig.lift.map((l) => l.conditions.warnings.filter((w) => /person/.test(w)))).toEqual([['Only A had a person who looked at the app and wrote to the agent. Read person effort beside the difference.'], []]);
     // the pair says it too, with no message on Lonca's side counted as solved without help
@@ -165,5 +167,64 @@ describe('what a person did, and what playing them cost', () => {
     expect(mf.arms[0]!.figures.personLooks.values).toEqual([0]);
     expect(renderMergeBatch(none, mf)).toContain("the person: played by claude-sonnet-5-5 (medium), at most 5 messages an issue, content at the end of 1 of 1 talks: $2.00 · Mihenk's cost");
     expect(renderMergeBatchHtml(mf).match(/data-figure="person-cost"/g)).toHaveLength(1);
+  });
+
+  it('a merge batch says what each side was given and when, as measured, and that nobody looked for the one handed over once', () => {
+    const { meta, records } = mergeRun(['lonca', 'claude-code/vibe']);
+    const [lonca, vibe] = records;
+    Object.assign(lonca!.personActions, { neededMs: 0, handOvers: [{ atMs: 0, issues: ['a', 'b'] }] });
+    Object.assign(vibe!.personActions, { neededMs: 1_800_000, handOvers: [{ atMs: 0, issues: ['a'] }, { atMs: 600_000, issues: ['b'] }] });
+    vibe!.person = { ...PERSON, log: [{ about: 'main', looked: true }] as never };
+    const fig = mergeBatchFigures(meta, records);
+    expect(fig.arms.map((a) => [a.figures.personNeededMs.values, a.figures.handOvers.values])).toEqual([[[0], [1]], [[1_800_000], [2]]]);
+    expect(fig.arms.map(givenLine)).toEqual([
+      '2 issues at once, at t0; nobody looked at the app',
+      "2 hand-overs one after another, 1 at t0, 1 at t0 + 10.0m; the next one given when the person was done with the one before, and counted as a hand-over, not as a message; the person looked at the app after every stop, off the tool's clock, and once more at the final main after the last issue",
+    ]);
+    const [text, page] = [renderMergeBatch(none, fig), renderMergeBatchHtml(fig)];
+    for (const o of [text, page]) {
+      expect(o).toContain('given as each side says below');
+      expect(o).not.toContain('at t0:');
+      expect(o).not.toContain('handed over once');
+      expect(o).toContain('person effort: how long a person was needed, from t0 to the last thing they had to do (looks included)');
+    }
+    expect(text).toContain('30.0m');
+    expect(page.match(/data-figure="given"/g)).toHaveLength(2);
+    // a look at main that never took place is not claimed
+    vibe!.person = PERSON;
+    expect(givenLine(mergeBatchFigures(meta, records).arms[1]!)).toContain('once more at the final main in 0 of 1 repeats');
+  });
+
+  it('an earlier merge batch says "not recorded" where nobody wrote it down, and 0 only where nobody was asked anything (abuse case)', () => {
+    const { meta, records } = mergeRun(['lonca', 'claude-code']);
+    records[0]!.personActions.replies = 2;
+    const fig = mergeBatchFigures(meta, records);
+    expect(fig.arms.map((a) => a.figures.personNeededMs.values)).toEqual([[null], [0]]);
+    expect(fig.arms.map((a) => [a.figures.handOvers.values, a.given])).toEqual([[[null], []], [[null], []]]);
+    // nor is a mean made of the repeats left, which are zeros by that very rule
+    const three = mergeBatchFigures(meta, [1, 2, 3, 4].map((repeat) => ({ ...records[0]!, repeat, personActions: { replies: repeat === 1 ? 2 : 0, personOnlyOpen: 0 } })));
+    expect(three.arms[0]!.figures.personNeededMs).toEqual({ values: [null, 0, 0, 0], mean: null, interval: null });
+    const text = renderMergeBatch(none, fig);
+    expect(text).toMatch(/how long a person was needed[^\n]*: not recorded/);
+    expect(text).toMatch(/times they handed issues over[^\n]*: not recorded/);
+    expect(text).toContain('handed over at t0: a, b');
+  });
+
+  it("shows the tool's own time with the looks out of it, and the wall time only for a run that did not record it", () => {
+    const { meta, records } = runOf(['lonca', 'claude-code/vibe']);
+    const old = runFigures(meta, records, BOOT);
+    expect(old.arms[1]!.toolMs).toEqual({ median: 1000, from: 'wall' });
+    expect(renderRun(none, old)).toContain('time  1s median wall time (this machine only)');
+    expect(renderRunHtml(old)).toContain('Median wall time');
+    const now = runFigures(meta, records.map((r) => ({ ...r, wallMs: 900_000, toolMs: 60_000 })), BOOT);
+    expect(now.arms[1]!.toolMs).toEqual({ median: 60_000, from: 'tool' });
+    expect(renderRun(none, now)).toContain("time  1.0m median tool time: preparation, grading and a person's looks not in it (this machine only)");
+    const page = renderRunHtml(now);
+    expect(page).toContain('Median tool time');
+    expect(page).not.toMatch(/median wall|15\.0 min/i);
+    expect(attemptRows({ ...meta, taskset: { ...meta.taskset, tasks: {} } }, [{ toolMs: 60_000 }, {}].map((o) => fakeRecord({ task: 'a', n: 1, outcome: 'solved', wallMs: 900_000, ...o }))).map((r) => [r.wallMs, r.toolMs])).toEqual([[900_000, 60_000], [900_000, null]]);
+    const half = runFigures(meta, records.map((r, i) => (i < 2 ? { ...r, toolMs: 500 } : r)), BOOT);
+    expect(half.arms[0]!.toolMs.from).toBe('mixed');
+    expect(renderRun(none, half)).toContain('median tool time, or wall time for the attempts that did not record it');
   });
 });

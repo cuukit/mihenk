@@ -428,8 +428,8 @@ Which tool is ahead on it is never a reason to keep or drop it.
 | Does it finish the work? | task score with its interval; reliably solved |
 | Can its "done" be trusted? | false done; broke existing; evidence |
 | Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
-| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, wall time, cost |
-| What did it take of a person? | person effort: messages after the hand-over, looks at the app, beside every score |
+| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, the tool's time, cost |
+| What did it take of a person? | person effort: messages after the hand-over, looks at the app, how long a person was needed, beside every score |
 | What does it cost? | cost per attempt and per solved task; median time |
 
 Everything else a report prints is a condition or a safeguard, not a
@@ -575,8 +575,8 @@ Unit of analysis: the task. Repeats are not independent samples.
   the base's source and passes on the branch: presence, not relevance). With
   the headline baseline in the run, a **ceiling note** lists the scoring tasks it
   solved in every repeat, where a harness can only match or lose.
-- **Time**: the median wall time of an attempt, this machine's; never
-  compared across machines.
+- **Time**: the median of the tool's own time per attempt (docs/figures.md,
+  "Time"), this machine's; never compared across machines.
 
 ## Drift
 

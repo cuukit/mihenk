@@ -21,7 +21,7 @@ import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
-import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, Fixture, ModelUsage } from '../types.js';
+import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, Fixture, ModelUsage, PersonAct } from '../types.js';
 import { ASK_RULE, asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
 
 export type ClaudeCodeOptions = {
@@ -243,6 +243,8 @@ export class ClaudeCodeAdapter implements Adapter {
     let cumulativeResults = false;
     let sandbox: SandboxReport = { kind: 'none', reason: 'no call was made' };
     const roundLog: { round: number; stage: string; costUsd: number | null; claim: Claim | 'ok'; clean: boolean | null }[] = [];
+    const acts: PersonAct[] = [];
+    let stoppedAt = 0;
     // the in-run figure follows the final cost's rules (the session's transcripts, the long-context rate); the CLI's figure stands in until a transcript exists
     const ownRoots = withRealpaths([input.attemptDir, input.repoDir, input.remoteDir]);
     const spent = async (): Promise<number | null> => {
@@ -299,6 +301,7 @@ export class ClaudeCodeAdapter implements Adapter {
       usage = addUsage(usage, own.usage);
       turns += summary.turns ?? 0;
       reportedCost += own.reportedCostUsd ?? 0;
+      stoppedAt = Date.now();
       const after = await spent();
       return { exec: r, summary, costUsd: after !== null && before !== null ? after - before : null };
     };
@@ -324,6 +327,7 @@ export class ClaudeCodeAdapter implements Adapter {
     const textOf = (c: CallOutcome) => (c.summary.result?.text || c.summary.lastAssistantText) ?? '';
     // vibe coding begins with the very words the one hand-over gets: only what follows differs
     const opening = this.opts.variant === 'vibe' ? 'stock' : this.opts.variant;
+    acts.push({ kind: 'handover', at: Date.now(), issues: [input.issue.key] });
     const first = await call(input.world ? input.world.prompt : fill(await this.prompt(opening), vars), 'implement');
     let last = first;
     // the implement call and the calls that carry a standing reply: a failure of any of them is the attempt's claim
@@ -353,6 +357,7 @@ export class ClaudeCodeAdapter implements Adapter {
         }
       }
       replies.push({ question: text.trim(), answer: input.replies.text });
+      acts.push({ kind: 'answer', at: Date.now() });
       last = await call(input.replies.text, 'reply');
       mainFail = failure(last);
       if (mainFail) mainFailRound = rounds;
@@ -505,7 +510,7 @@ export class ClaudeCodeAdapter implements Adapter {
     await person?.keepTranscripts(path.join(transcripts, PERSON_TRANSCRIPTS));
     await writeScanManifest(transcripts, { own: [input.attemptDir, input.repoDir, input.remoteDir], harness: [GH_STUB_LOG, ...(person ? [PERSON_TRANSCRIPTS] : [])], ...(ghIntact && !input.world ? { ghStub: { log: GH_STUB_LOG } } : {}) });
 
-    const answered = { replies, ...(person ? { person: person.report() } : {}) };
+    const answered = { replies, acts: [...acts, ...(person?.acts ?? [])], ...(person ? { person: person.report() } : {}) };
     if (personFailed) {
       details.claimBasis = "the simulated person's own call failed: Mihenk's failure, not the tool's";
       return { claim: 'error', branch: null, where: 'clone', usage: counted, turns, toolVersion, details, ...answered, error: personFailed, infra: personFailed };
@@ -525,6 +530,7 @@ export class ClaudeCodeAdapter implements Adapter {
     if (!found && stoppedForPerson(finalText)) {
       const after = person ? ` after ${replies.length} message${replies.length === 1 ? '' : 's'} from the person` : replies.length ? ` after ${replies.length} standing repl${replies.length === 1 ? 'y' : 'ies'}${replyStop ? ` (${replyStop})` : ''}` : '';
       details.claimBasis = `the tree equals the base commit and the final message puts a question to the person or says the work was not begun${after}`;
+      answered.acts.push({ kind: 'question', at: stoppedAt });
       return { claim: 'asked', branch: null, where: 'clone', usage: counted, turns, question: finalText.trim(), toolVersion, details, ...answered };
     }
     if (found && endsWithQuestion(finalText)) details.finalQuestion = finalText.trim();

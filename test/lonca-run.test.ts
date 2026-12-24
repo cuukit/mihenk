@@ -8,6 +8,7 @@ import { projectDirName } from '../src/adapters/lonca/paths.js';
 import type { AttemptInput } from '../src/adapters/types.js';
 import { loadPrices } from '../src/models/prices.js';
 import { loadModelSetting } from '../src/models/settings.js';
+import { personTime } from '../src/runner/person-time.js';
 import { REPLY_LIMIT, STANDING_REPLY } from '../src/runner/protocol.js';
 import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
@@ -279,6 +280,9 @@ describe('the standing reply through Lonca\'s cards', () => {
     expect(result.claim).toBe('done');
     expect(result.replies).toEqual([{ question: 'Per line or per cart?', answer: STANDING_REPLY }]);
     expect(result.details).toMatchObject({ replies: 1, replyLog: [{ question: 'Per line or per cart?', questionKind: 'needs-human', text: STANDING_REPLY, answered: true }] });
+    // a person was needed from the hand-over until the card was answered
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
+    expect(personTime(result.acts)).toEqual({ neededMs: result.acts![1]!.at - result.acts![0]!.at, handOvers: [{ atMs: 0, issues: ['ex-bulk-discount'] }] });
   });
 
   it('picks the option the card marks as recommended, else the first', async () => {

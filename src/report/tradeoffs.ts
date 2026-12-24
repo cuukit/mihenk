@@ -21,6 +21,7 @@ export function comparisonRows(l: LiftFigure) {
     row('Broke existing', t.brokeExisting),
     ...(some(t.replies) ? [row('Messages from the person per attempt', t.replies, 2, '')] : []),
     ...(some(t.looks) ? [row('Times the person looked at the app per attempt', t.looks, 2, '')] : []),
+    ...(some(t.neededMs) ? [row('Time a person was needed per attempt', t.neededMs, 1, ' s', 1000)] : []),
     row('USD per attempt', t.costUsd, 4, ''),
     row('Tool time per attempt', t.durationMs, 1, ' s', 1000),
   ];

@@ -1,0 +1,29 @@
+import type { PersonAct } from '../adapters/types.js';
+import type { AttemptRecord } from './types.js';
+
+/** One time issues were given to the tool, in ms after the first. */
+export type HandOver = { atMs: number; issues: string[] };
+
+export type PersonTime = {
+  /**
+   * How long a person was needed (docs/figures.md): from the first hand-over
+   * to the last thing asked of them, in wall time, looking included. 0: nobody
+   * had to come back. It is not how long they were busy.
+   */
+  neededMs: number;
+  handOvers: HandOver[];
+};
+
+/** The one computation for every arm, from what its adapter wrote down as it happened; null where nothing was handed over or the adapter keeps no acts. */
+export function personTime(acts: readonly PersonAct[] | undefined): PersonTime | null {
+  const given = (acts ?? []).filter((a) => a.kind === 'handover').sort((a, b) => a.at - b.at);
+  if (!given.length) return null;
+  const t0 = given[0]!.at;
+  return {
+    neededMs: Math.max(0, ...acts!.map((a) => a.at - t0)),
+    handOvers: given.map((a) => ({ atMs: a.at - t0, issues: a.issues ?? [] })),
+  };
+}
+
+/** How long a person was needed in one attempt; a record made before it was measured says so only where nothing at all was asked of one. */
+export const neededOf = (r: AttemptRecord): number | null => r.neededMs ?? (r.replies?.length || r.person || r.outcome === 'asked' ? null : 0);
