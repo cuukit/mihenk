@@ -247,7 +247,20 @@ open, or a lead's pause for the person, it is not in Lonca's time (docs/figures.
 when it was first seen, which is before the wait (docs/figures.md, "Person
 effort").
 
-**The standing reply** (docs/protocol.md). When a stop that holds maps to
+**The person at the card** (docs/protocol.md). On a fixture with a browser, a
+stop that holds, maps to `asked` and is not a trap's is answered in Lonca's
+window (`window.ts`): `task.list` gives Lonca's id of the story, `pipeline.status`
+its open question, and the answer goes out as `pipeline.answer` with the
+question that was read, so an answer to one since replaced is refused. A fixed
+choice is sent by its id. An offer on criteria is its own call:
+`pipeline.setAsideOfferedE2e` (shown while `setsAsideE2e`), `pipeline.skipCriteria`
+(while `skipsCriteria`), `pipeline.dropCriteria`, each with the question's id.
+Other extras of a card (a restack, objections to keep or drop) are not drawn as
+buttons: the box takes an answer about them. A button Lonca refuses is followed
+by the standing reply in the box, both in `details.replyLog`. The calls are kept
+in `transcripts/person/`.
+
+**The standing reply** (docs/protocol.md), on every other fixture. When a stop that holds maps to
 `asked` and the task is not a trap (`AttemptInput.replies` is set), the
 adapter reads `list_cards {}` and finds the task's `question` card:
 

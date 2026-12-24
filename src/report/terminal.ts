@@ -1,6 +1,6 @@
 import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from './tradeoffs.js';
 import { cappedLabel } from '../figures/budget.js';
-import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, runningAppNote, SET_WORDS, type ArmFigures, type Comparison, type HumanEffort, type PersonCost, type RunFigures } from '../figures/index.js';
+import { loadedLine, NOT_MEASURED, personDid, QUESTIONS_UNCHECKED, runningAppNote, SET_WORDS, type ArmFigures, type Comparison, type HumanEffort, type PersonCost, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { ceilingLine, REPEATABLE_WORDS, type RepeatableFigures, type Share } from '../figures/repeatable.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
@@ -169,7 +169,7 @@ export function humanEffortLine(h: HumanEffort): string {
 
 /** Who played the person and what that cost: Mihenk's own expense, on its own line (docs/vibe-coding.md). */
 export function personCostLine(c: PersonCost): string {
-  return `played by ${c.model} (${c.effort}), at most ${c.limit} messages an issue, content at the end of ${c.content} of ${times(c.talks, 'talk')}: ${usd(c.perAttempt)} per attempt · ${usd(c.total)} in ${times(c.attempts, 'attempt')}${c.unknownAttempts ? ` · ${c.unknownAttempts} with an unknown price` : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
+  return `played by ${c.model} (${c.effort}), ${personDid(c)}: ${usd(c.perAttempt)} per attempt · ${usd(c.total)} in ${times(c.attempts, 'attempt')}${c.unknownAttempts ? ` · ${c.unknownAttempts} with an unknown price` : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
 }
 
 function n0(p: Paint, n: number): string {

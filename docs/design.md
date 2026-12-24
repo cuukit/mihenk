@@ -47,7 +47,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
   `claude-code`. Commands, records and JSON use these ids; what a person
   reads uses the arm's name (`src/figures/names.ts`).
 - **Protocol**: what every arm is given and how a question is answered,
-  frozen and numbered (docs/protocol.md; protocol 4 today). Runs of
+  frozen and numbered (docs/protocol.md; protocol 5 today). Runs of
   different protocols are never compared.
 - **Model setting**: a named, pinned choice of models and efforts
   (`models/<name>.yaml`).
@@ -360,7 +360,8 @@ usage (tokens by model, turns, wall time), plus the transcripts.
 
 - **lonca**: the released app on a throwaway profile, driven over its MCP
   server. Leads on, autonomy autopilot. A question card the card itself lets
-  an outside assistant answer gets the standing reply (docs/protocol.md);
+  an outside assistant answer gets the standing reply, and on a fixture with a
+  browser the simulated person answers every question (docs/protocol.md);
   the rest stay for the person, and the attempt ends `asked`. `done` is the
   task reaching `watch` (the PR is open against a stand-in `gh`). Its
   `config.yaml` comes from the fixture's commands and is frozen with the task

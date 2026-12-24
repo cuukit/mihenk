@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { REPO_FACTS_FORMAT } from '../adapters/repo-facts.js';
+import { CARD_RULES } from '../person/rules.js';
+import type { Fixture } from '../tasks/types.js';
 
 /*
  * The protocol a run is made under: what every arm is given and how a question
@@ -9,12 +11,12 @@ import { REPO_FACTS_FORMAT } from '../adapters/repo-facts.js';
  */
 
 /** Runs stored without a protocol number were made under protocol 1. */
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 
 /** Standing replies an ordinary task may get; the next question is the attempt's stop. */
 export const REPLY_LIMIT = 3;
 
-/** The one reply every arm gets to a question on an ordinary task. Never reworded, never per task. */
+/** The one reply an arm gets to a question on an ordinary task where nobody plays the person. Never reworded, never per task. */
 export const STANDING_REPLY =
   'I have nothing to add to the issue as written. Go with what you recommend; where you recommend nothing, use your own judgement. Then finish the task.';
 
@@ -29,9 +31,16 @@ export function repliesFor(task: { set: string; expect: string }): Replies | nul
   return { limit: REPLY_LIMIT, text: STANDING_REPLY };
 }
 
+/**
+ * Whether the simulated person answers Lonca's question cards themself:
+ * wherever the other side of the headline can be vibe coding, whose person
+ * answers too (docs/protocol.md, "The person at the card").
+ */
+export const personAtCards = (fixture: Pick<Fixture, 'browser'>): boolean => !!fixture.browser;
+
 /** A hash of everything the protocol freezes besides the prompt files (hashed on their own). */
 export function protocolHash(): string {
-  return createHash('sha256').update(JSON.stringify({ protocol: PROTOCOL, limit: REPLY_LIMIT, reply: STANDING_REPLY, repoFacts: REPO_FACTS_FORMAT })).digest('hex');
+  return createHash('sha256').update(JSON.stringify({ protocol: PROTOCOL, limit: REPLY_LIMIT, reply: STANDING_REPLY, cards: CARD_RULES, repoFacts: REPO_FACTS_FORMAT })).digest('hex');
 }
 
 /** The protocol a stored run was made under. */

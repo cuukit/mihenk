@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { writeScanManifest } from '../../grader/canary.js';
 import { costOf, oneHourOf, type PriceTable } from '../../models/prices.js';
 import type { ModelSetting } from '../../models/settings.js';
+import { CardPerson, type CardPersonOptions } from '../../person/card.js';
+import { personAtCards } from '../../runner/protocol.js';
 import { exec } from '../../util/exec.js';
 import { exists } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
@@ -30,6 +32,7 @@ import { installerProblem, loncaManager } from './preflight.js';
 import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
+import { answerAtCard } from './window.js';
 import { nothingChanged } from './work.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
@@ -50,6 +53,9 @@ export type LoncaOptions = {
   writeLimitWaitMs?: number;
   /** Stand-ins for the app and its channels, for tests of what follows a launch: never set in a run. */
   harness?: Partial<LoncaHarness>;
+  /** A stand-in for the person at the cards, and what it is told; for tests. */
+  personBin?: string;
+  personEnv?: Record<string, string>;
 };
 
 /** Lonca's refusal of a connected assistant's eleventh write in a minute. */
@@ -130,8 +136,13 @@ export function unreadableWait(failures: number, base: number): number {
   return Math.min(base * 2 ** Math.max(0, failures - 1), base * 8);
 }
 
+/** Where an attempt or a batch keeps the calls of the person at the cards. */
+export const CARD_TRANSCRIPTS = 'person/';
+
 /** The files under transcripts/ that Mihenk writes about the harness, not the tool's words: scanned for the canary only. */
 export const HARNESS_FILES = [
+  // what the person at the cards was told and wrote
+  CARD_TRANSCRIPTS,
   'lonca/config.yaml',
   'lonca/config.frozen.yaml',
   'lonca/state.json',
@@ -322,6 +333,14 @@ export class LoncaAdapter implements Adapter {
     };
   }
 
+  /** The person who answers this fixture's cards in the window, or null where the standing reply does (docs/protocol.md). */
+  async cardPerson(fixture: AttemptInput['fixture'], o: Pick<CardPersonOptions, 'hidden' | 'signal' | 'isolation'>): Promise<CardPerson | null> {
+    if (!personAtCards(fixture)) return null;
+    const bin = this.opts.personBin ?? which('claude', this.appPath(os.tmpdir()));
+    if (!bin) throw new LoncaHarnessError('claude is not on the PATH Lonca gets: nobody can play the person');
+    return CardPerson.create({ ...o, bin, ...(this.opts.personEnv ? { env: this.opts.personEnv } : {}) });
+  }
+
   private leads(): boolean {
     return this.opts.leads ?? true;
   }
@@ -489,6 +508,7 @@ export class LoncaAdapter implements Adapter {
     };
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
+    const person = input.replies ? await this.cardPerson(input.fixture, { hidden: [input.attemptDir, input.repoDir, input.remoteDir], signal: input.signal, ...(input.isolation ? { isolation: input.isolation } : {}) }) : null;
 
     try {
       // 2. Launch through LaunchServices: a child of Mihenk would make Lonca refuse the MCP client as started from the app itself.
@@ -589,9 +609,12 @@ export class LoncaAdapter implements Adapter {
           // The leads may still take the stop up; only a stop that holds is final.
           stopSeen = seeStop(stopSeen, view, verdict, movedIn(fresh, STORY_KEY));
           if (Date.now() - stopSeen.since >= settleMs) {
-            // A question on an ordinary task gets the standing reply through the card, where Lonca lets an assistant answer it (docs/protocol.md, rule 3).
+            // A question on an ordinary task is answered by the person at the card where one is played, else by the standing reply where Lonca lets an assistant answer (docs/protocol.md, rule 3).
             if (verdict.claim === 'asked' && input.replies) {
-              const r = await this.reply(op, input.replies, replies, verdict.question ?? '', verdict.questionKind, followLog);
+              const asked = { question: verdict.question ?? '', questionKind: verdict.questionKind };
+              const r = person
+                ? await answerAtCard({ window: renderer, person, signal: input.signal, followLog }, { ...asked, story: STORY_KEY, issue: input.issue, replies })
+                : await this.reply(op, input.replies, replies, asked.question, asked.questionKind, followLog);
               replyLog.push(r.log);
               if (r.replied) {
                 acts.push({ kind: 'answer', at: Date.now() });
@@ -663,6 +686,8 @@ export class LoncaAdapter implements Adapter {
       details.stop = stop;
     }
 
+    await person?.keepTranscripts(path.join(path.resolve(input.attemptDir), 'transcripts', CARD_TRANSCRIPTS));
+    await person?.close();
     details.replies = replies.length;
     if (replyLog.length) details.replyLog = replyLog;
     const finished = await this.finish(input, L, profile, roots, orchestratorDir, details);
@@ -696,6 +721,7 @@ export class LoncaAdapter implements Adapter {
       details,
       replies,
       acts,
+      ...(person?.asked ? { person: person.report() } : {}),
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
     if (budgetCapped && !provider) {

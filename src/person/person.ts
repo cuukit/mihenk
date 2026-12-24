@@ -32,7 +32,8 @@ import { newVisit, PERSON_SERVER, PERSON_TOOL_NAMES, PERSON_TOOLS, serveTools, t
 /** One time the person was asked to look. */
 export type LookLog = {
   n: number;
-  kind: LookKind;
+  /** `card`: no look, an answer to a question card (card.ts). */
+  kind: LookKind | 'card';
   /** The issue's key, or `main` for the look at the whole app. */
   about: string;
   /** They opened the app as it is now; an answer to a question can come without. */
@@ -48,6 +49,8 @@ export type LookLog = {
   ms: number;
   /** Calls it took: a call that failed is made once more. */
   tries: number;
+  /** An answer to a card: the last call that failed, and how. */
+  failed?: string;
 };
 
 /** What a look comes to: one of the two things they can say, or that nothing they wrote could be sent. */
@@ -55,6 +58,8 @@ export type Answer = Verdict | { kind: 'refused'; text: string; why: string };
 
 /** What the person cost and did, kept apart from the tool in every record. */
 export type PersonReport = {
+  /** `cards`: the person who answers Lonca's question cards and never looks at the app (card.ts); absent, the one in a vibe coding session. */
+  at?: 'cards';
   rules: number;
   /** Over everything frozen about the person (personHash). */
   hash: string;
@@ -114,16 +119,21 @@ export type Look = {
 /** Tools Claude Code may still list beside ours when every built-in one is off: this one only ends the call. */
 const HARMLESS = new Set(['EndConversation']);
 
-/** What the call's own init event says it can use beyond the person's tools; anything here ends the look unseen. */
-export function foreignTools(init: Record<string, unknown> | null): string[] {
+/** What the call's own init event says it can use beyond the person's tools (`own`); anything here ends the look unseen. */
+export function foreignTools(init: Record<string, unknown> | null, own: readonly string[] = PERSON_TOOL_NAMES): string[] {
   const list = (k: string) => (init && Array.isArray(init[k]) ? (init[k] as unknown[]) : []);
-  const tools = list('tools').map(String).filter((t) => !PERSON_TOOL_NAMES.includes(t) && !HARMLESS.has(t));
-  const servers = (list('mcp_servers') as { name?: unknown }[]).map((s) => String(s.name)).filter((s) => s !== PERSON_SERVER);
+  const tools = list('tools').map(String).filter((t) => !own.includes(t) && !HARMLESS.has(t));
+  const servers = (list('mcp_servers') as { name?: unknown }[]).map((s) => String(s.name)).filter((s) => s !== PERSON_SERVER || !own.length);
   return [...tools, ...servers.map((s) => `MCP server ${s}`)];
 }
 
 /** The call's flags: no built-in tool, no setting, plugin, skill or server but the browser's, no file of a session kept. */
 export function personArgs(o: { mcpConfig: string; systemPrompt: string; maxTurns: number }): string[] {
+  return personCallArgs({ ...o, tools: ['--allowedTools', PERSON_TOOL_NAMES.join(',')], server: ['--mcp-config', o.mcpConfig] });
+}
+
+/** The flags of any call that plays the person; without `tools` and `server` it can only write. */
+export function personCallArgs(o: { systemPrompt: string; maxTurns: number; tools?: string[]; server?: string[] }): string[] {
   return [
     '-p',
     '--output-format', 'stream-json',
@@ -131,15 +141,47 @@ export function personArgs(o: { mcpConfig: string; systemPrompt: string; maxTurn
     '--model', PERSON_MODEL.model,
     '--effort', PERSON_MODEL.effort,
     '--tools', '',
-    '--allowedTools', PERSON_TOOL_NAMES.join(','),
+    ...(o.tools ?? []),
     '--permission-mode', 'dontAsk',
     ...ISOLATION_FLAGS,
-    '--mcp-config', o.mcpConfig,
+    ...(o.server ?? []),
     '--system-prompt-file', o.systemPrompt,
     '--disable-slash-commands',
     '--no-session-persistence',
     '--max-turns', String(o.maxTurns),
   ];
+}
+
+/** The environment of a call that plays the person: signed in, and nothing of the person whose machine it is. */
+export function personEnv(room: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const profile = claudeProfile();
+  const env = cleanEnv(room, {
+    claudeAuth: true,
+    extra: {
+      ...ISOLATION_ENV,
+      // the browser's tools are listed from the start, and nothing else of the signed-in account's comes with them
+      ENABLE_TOOL_SEARCH: 'false',
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+      CLAUDE_CODE_DISABLE_ARTIFACT: '1',
+      CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+      CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
+      ...(profile.configDir ? { CLAUDE_CONFIG_DIR: profile.configDir } : {}),
+      ...extra,
+    },
+  });
+  // the browser's tools are on this machine, never behind a proxy
+  for (const k of ['NO_PROXY', 'no_proxy']) env[k] = [env[k], '127.0.0.1', 'localhost'].filter(Boolean).join(',');
+  return env;
+}
+
+/** The call keeps no session; what Claude Code notes of the folder it ran in goes too. */
+export async function forgetPersonCall(room: string): Promise<void> {
+  const profile = claudeProfile();
+  const roots = withRealpaths([room]);
+  const projects = path.join(profile.dir, 'projects');
+  await attemptProjectDirs(projects, roots).then(({ matched }) => forgetProjectDirs(projects, matched)).catch(() => undefined);
+  await forgetTrust(profile.claudeJson, roots).catch(() => undefined);
+  await forgetHistory(path.join(profile.dir, 'history.jsonl'), roots).catch(() => undefined);
 }
 
 export class SimulatedPerson {
@@ -297,28 +339,12 @@ export class SimulatedPerson {
   }
 
   private async call(o: { id: string; room: string; notes: string; url: string; prompt: string; minutes: number; maxTurns: number; visit: Visit }): Promise<void> {
-    const profile = claudeProfile();
     const mcpConfig = path.join(o.notes, 'browser.json');
     const systemPrompt = path.join(o.notes, 'you.md');
     // Claude Code gives a server of this kind 60 seconds per call, less than building and starting an app may take: a step may last as long as the look
     await writeFile(mcpConfig, JSON.stringify({ mcpServers: { [PERSON_SERVER]: { type: 'http', url: o.url, timeout: o.minutes * 60_000 } } }), { mode: 0o600 });
     await writeFile(systemPrompt, this.prompts.person);
-    const env = cleanEnv(o.room, {
-      claudeAuth: true,
-      extra: {
-        ...ISOLATION_ENV,
-        // the browser's tools are listed from the start, and nothing else of the signed-in account's comes with them
-        ENABLE_TOOL_SEARCH: 'false',
-        ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-        CLAUDE_CODE_DISABLE_ARTIFACT: '1',
-        CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
-        CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
-        ...(profile.configDir ? { CLAUDE_CONFIG_DIR: profile.configDir } : {}),
-        ...(this.o.env ?? {}),
-      },
-    });
-    // the browser's tools are on this machine, never behind a proxy
-    for (const k of ['NO_PROXY', 'no_proxy']) env[k] = [env[k], '127.0.0.1', 'localhost'].filter(Boolean).join(',');
+    const env = personEnv(o.room, this.o.env);
     const isolation: Isolation = { denyRead: [...(this.o.isolation?.denyRead ?? []), ...this.o.hidden.map((p) => ({ label: 'the attempt', path: p })), { label: 'the copies of the app', path: this.dir }] };
     const wrapped = await sandboxed([this.o.bin, ...personArgs({ mcpConfig, systemPrompt, maxTurns: o.maxTurns })], isolation, [o.room, o.notes]);
     this.sandbox = wrapped.report;
@@ -349,7 +375,7 @@ export class SimulatedPerson {
     await new Promise<void>((res) => out.end(res));
     const s = parser.summary();
     this.usage = addUsage(this.usage, s.usage);
-    await this.forget(o.room);
+    await forgetPersonCall(o.room);
     if (foreign.length) throw new PersonFailed(`the simulated person's call was given more than the browser: ${foreign.join(', ')}`);
     // what they said stands, however the call ended after it
     if (o.visit.verdict) return;
@@ -358,16 +384,6 @@ export class SimulatedPerson {
     if (o.visit.refused.length && !r.spawnError && !provider) return;
     const why = r.spawnError ?? (r.timedOut ? `they were not done after ${o.minutes} minutes` : provider ? `an API error: ${provider}` : (s.result?.isError ? s.result.text || s.result.subtype : '') || r.stderr.trim().split('\n').slice(-3).join(' ') || 'the call ended without a word to the agent');
     throw new PersonFailed(`the simulated person said nothing: ${why}`);
-  }
-
-  /** The call keeps no session; what Claude Code notes of the folder it ran in goes too. */
-  private async forget(room: string): Promise<void> {
-    const profile = claudeProfile();
-    const roots = withRealpaths([room]);
-    const projects = path.join(profile.dir, 'projects');
-    await attemptProjectDirs(projects, roots).then(({ matched }) => forgetProjectDirs(projects, matched)).catch(() => undefined);
-    await forgetTrust(profile.claudeJson, roots).catch(() => undefined);
-    await forgetHistory(path.join(profile.dir, 'history.jsonl'), roots).catch(() => undefined);
   }
 
   report(): PersonReport {

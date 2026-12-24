@@ -21,6 +21,7 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { fakeCardPerson, fakeWindow } from './helpers/card-person.js';
 import { EXAMPLES, ROOT, tempDir } from './helpers/env.js';
 import { FakeAdapter } from './helpers/fake-adapter.js';
 import { writeSession } from './helpers/transcripts.js';
@@ -363,6 +364,35 @@ describe("Lonca's arm in a merge batch", () => {
     expect(personTime(r.acts)!.neededMs).toBeLessThanOrEqual(r.endedMs);
     expect(Date.now() - t0).toBeLessThan(60_000);
     expect(log.some((x) => x.name === 'answer_card')).toBe(false);
+  });
+
+  it('on a fixture a browser opens, the person answers a question Lonca keeps for them, from their request, and the batch goes on', async () => {
+    // Arrange: MH-1 waits on a person-only question until the window answers it
+    const log: { name: string; args: Record<string, unknown> }[] = [];
+    const input = await conflictingWorld({ budget: { minutes: 0.05 } });
+    for (const x of input.tasks) x.fixture = { ...x.fixture, browser: 'playwright' };
+    let answered = false;
+    const card = { kind: 'question', task: 'MH-1', operatorMayAnswer: false, options: [] };
+    const person = await fakeCardPerson(t.dir, ['Mine wins.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which side wins?' }, { answered: () => void (answered = true) });
+    const h = lonca(log, (key) => (key === 'MH-1' && !answered ? stuckOn('needs-human', 'Which side wins?') : watching), () => (answered ? [] : [card]));
+    const connectRenderer: LoncaHarness['connectRenderer'] = async (...a) => {
+      const r = await h.connectRenderer!(...a);
+      return { ...r, invoke: async <T,>(op: string, i?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, i) : window.invoke<T>(op, i)) };
+    };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: { ...h, connectRenderer }, personBin: person.bin, personEnv: person.env });
+    // Act
+    const r = await adapter.runBatch(input);
+    // Assert
+    expect(window.writes()).toMatchObject([{ op: 'pipeline.answer', input: { answer: 'Mine wins.', question: { text: 'Which side wins?' } } }]);
+    expect(r.tasks[MAX]).toMatchObject({ replies: [{ question: 'Which side wins?', answer: 'Mine wins.' }], claimedDone: false });
+    expect(r.tasks[MAX]!.personOnly).toBeUndefined();
+    expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
+    expect(r.person).toMatchObject({ at: 'cards', messages: 1, log: [{ about: MAX }] });
+    expect(r.sharedUsage).toEqual([]);
+    expect(log.some((x) => x.name === 'answer_card')).toBe(false);
+    // their request is the issue as they wrote it: what the world adds for the tool is not theirs
+    expect((await person.calls())[0]!.prompt).not.toContain(WORLD_SENTENCE);
   });
 
   it('gives an answerable question in watch the standing reply, counted, and follows the task on', async () => {

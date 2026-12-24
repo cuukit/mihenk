@@ -34,10 +34,10 @@ function protocolOne(arms: string[]): { meta: RunMeta; records: AttemptRecord[] 
 }
 
 describe('the protocol constants', () => {
-  it('holds the standing reply word for word, a limit of three, and protocol 4', () => {
+  it('holds the standing reply word for word, a limit of three, and protocol 5', () => {
     expect(STANDING_REPLY).toBe('I have nothing to add to the issue as written. Go with what you recommend; where you recommend nothing, use your own judgement. Then finish the task.');
     expect(REPLY_LIMIT).toBe(3);
-    expect(PROTOCOL).toBe(4);
+    expect(PROTOCOL).toBe(5);
     expect(protocolHash()).toMatch(/^[0-9a-f]{64}$/);
   });
 
@@ -153,7 +153,7 @@ describe('protocol 1 runs', () => {
       ['claude-code/naive', 'legacy'],
     ]);
     expect(fig.public.publishable).toBe(false);
-    expect(fig.public.reasons[0]).toBe('the run was made under protocol 1, superseded by protocol 4');
+    expect(fig.public.reasons[0]).toBe('the run was made under protocol 1, superseded by protocol 5');
     const text = renderRun(painter('none'), fig);
     expect(text.split('\n')[0]).toMatch(/^! protocol 1, superseded: this run's arms and comparisons were made under an earlier protocol/);
     expect(renderRunHtml(fig)).toContain('data-flag="superseded"');
@@ -173,13 +173,13 @@ describe('protocol 2 runs', () => {
     const fig = runFigures(two, r.records, { resamples: 20 });
     // Assert
     expect(fig.protocol).toBe(2);
-    expect(fig.superseded).toMatch(/^protocol 2, superseded: this run's arms and comparisons were made under an earlier protocol \(protocol 4 is current/);
+    expect(fig.superseded).toMatch(/^protocol 2, superseded: this run's arms and comparisons were made under an earlier protocol \(protocol 5 is current/);
     expect(renderRun(painter('none'), fig).split('\n')[0]).toMatch(/^! protocol 2, superseded/);
-    expect(fig.public.reasons[0]).toBe('the run was made under protocol 2, superseded by protocol 4');
+    expect(fig.public.reasons[0]).toBe('the run was made under protocol 2, superseded by protocol 5');
     // human effort is measured from protocol 2 on
     expect(fig.arms[0]!.humanEffort.measured).toBe(true);
     const side = (meta: RunMeta) => ({ meta, records: r.records, arm: 'lonca' });
-    expect(() => compareRuns(side(two), side(publishable(['lonca', 'claude-code']).meta), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 2; run-a: protocol 4\)/);
+    expect(() => compareRuns(side(two), side(publishable(['lonca', 'claude-code']).meta), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 2; run-a: protocol 5\)/);
   });
 });
 
@@ -190,9 +190,9 @@ describe('compare across protocols', () => {
     const b = publishable(['lonca']);
     const side = (r: typeof a) => ({ meta: r.meta, records: r.records, arm: 'lonca' });
     // Act and assert
-    expect(() => compareRuns(side(a), side(b), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 1; run-a: protocol 4\)/);
+    expect(() => compareRuns(side(a), side(b), { margin: 10, resamples: 50 })).toThrow(/the protocols differ \(run-a: protocol 1; run-a: protocol 5\)/);
     const c = compareRuns(side(a), side(b), { margin: 10, resamples: 50, force: true });
-    expect(c.forced).toContain('the protocols differ (run-a: protocol 1; run-a: protocol 4)');
+    expect(c.forced).toContain('the protocols differ (run-a: protocol 1; run-a: protocol 5)');
     expect(c.paired.descriptive).toBe(true);
     expect(c.paired.reasons.join(' ')).toMatch(/forced across a difference: the protocols differ/);
     expect(renderComparison(painter('none'), c)).toMatch(/FORCED: the protocols differ/);

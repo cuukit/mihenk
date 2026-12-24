@@ -10,9 +10,10 @@ import { binFingerprint } from '../gh-stub.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import { endedByProvider, modelCallsIn } from '../provider.js';
 import type { SandboxReport } from '../sandbox.js';
-import { deliveredPr, writeWorldGh, type PrMatch, type TaskMatch } from '../../merge/world.js';
+import { deliveredPr, WORLD_SENTENCE, writeWorldGh, type PrMatch, type TaskMatch } from '../../merge/world.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, MergeWorld, ModelUsage, PersonAct } from '../types.js';
 import {
+  CARD_TRANSCRIPTS,
   gapsNamedBy,
   ghGaps,
   HARNESS_FILES,
@@ -39,6 +40,7 @@ import { installShim } from './install.js';
 import { loncaManager } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
+import { answerAtCard } from './window.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir, type ProjectMatch } from './transcripts.js';
 import { nothingChanged, storyIn } from './work.js';
 
@@ -76,7 +78,7 @@ type Unit = {
  * Lonca's time, as in a single attempt). From then on Mihenk only follows: Lonca's own load control and defaults decide how many tasks run at
  * once (the config writes no concurrency). A task settles when its pull
  * request is merged, ends on a question past the reply rule, or stops; a
- * person-only question on one task never stops the others.
+ * question on one task never stops the others.
  */
 export class LoncaBatchAdapter implements BatchAdapter {
   readonly id = 'lonca';
@@ -224,6 +226,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
     let op: Operator | null = null;
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.single.appBinary();
+    const person = await this.single.cardPerson(fixture, { hidden: [input.batchDir, input.root, repoDir, ...units.flatMap((u) => [u.t.attemptDir, u.t.remoteDir])], signal: input.signal, ...(input.isolation ? { isolation: input.isolation } : {}) });
     const since = () => Date.now() - started;
     const settle = (u: Unit, how: Partial<Unit>) => {
       const now = Date.now();
@@ -327,7 +330,10 @@ export class LoncaBatchAdapter implements BatchAdapter {
           u.stopSeen = seeStop(u.stopSeen, view, verdict, movedIn(fresh, u.key));
           if (Date.now() - u.stopSeen.since < settleMs) continue;
           if (verdict.claim === 'asked' && u.t.replies) {
-            const r = await replyOnCard(op, u.key, u.t.replies, u.replies, verdict.question ?? '', verdict.questionKind, followLog);
+            const issue = { ...u.t.issue, markdown: u.t.issue.markdown.replace(WORLD_SENTENCE, '').trim() };
+            const r = person
+              ? await answerAtCard({ window: renderer, person, signal: input.signal, followLog }, { story: u.key, issue, replies: u.replies, question: verdict.question ?? '', questionKind: verdict.questionKind })
+              : await replyOnCard(op, u.key, u.t.replies, u.replies, verdict.question ?? '', verdict.questionKind, followLog);
             u.replyLog.push(r.log);
             if (r.replied) {
               const now = Date.now();
@@ -407,6 +413,8 @@ export class LoncaBatchAdapter implements BatchAdapter {
       details.stop = stop;
     }
     const endedMs = since();
+    await person?.keepTranscripts(path.join(path.resolve(input.batchDir), 'transcripts', CARD_TRANSCRIPTS));
+    await person?.close();
 
     // 3. After the app stopped: what Lonca kept, each task's branch and transcripts, the profile cleaned.
     const keep = async (from: string, to: string) => {
@@ -566,6 +574,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
       t0: started,
       toolVersion,
       acts,
+      ...(person?.asked ? { person: person.report() } : {}),
       details,
     };
   }

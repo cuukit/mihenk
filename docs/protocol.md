@@ -3,7 +3,7 @@
 What every arm is given, how a question is answered, and which pair makes the
 headline. Mihenk measures harnesses, not models: each tool runs as a person
 would use it, and no arm is handed what another tool sells. The protocol is
-frozen and numbered; this page is **protocol 4**. Code: `src/runner/protocol.ts`,
+frozen and numbered; this page is **protocol 5**. Code: `src/runner/protocol.ts`,
 `src/adapters/repo-facts.ts`.
 
 The merge batch, N issues of one repository handed over at once, runs under
@@ -12,6 +12,25 @@ this protocol. It adds its own frozen rules (docs/merge-batch.md).
 Vibe coding (`claude-code/vibe`) joined protocol 4 on 24 December 2026
 without a new number: nothing any other arm is given or told moved, and its
 own rules are frozen and hashed apart (`PERSON_RULES`, docs/vibe-coding.md).
+
+## What changed from protocol 4
+
+One thing, on the fixtures whose app a browser can open and nowhere else:
+**the person answers Lonca's question cards themself**, from their request, in
+place of the standing reply (below, "The person at the card").
+
+Until then a card Lonca keeps for the person was answered by nobody, while
+vibe coding had a person in the session who answered every question. The first
+delivery run under protocol 4 showed what that does: Lonca stopped two issues
+of eight on such cards, three more waited for one of them, and the batch stood
+idle to the end of its time with three merged. That measured whether a person
+was there, not the harness. The rule was changed after that result was seen
+and helps Lonca's side, so a report that shows a result under protocol 5 beside
+vibe coding's also shows the one it replaced.
+
+What vibe coding is given and told did not move, nor did any other arm, any
+fixture without a browser, or any trap. The number moves because what Lonca is
+told does.
 
 ## What changed from protocol 3
 
@@ -59,7 +78,9 @@ the repository facts are unchanged.
    gets one fixed standing reply and the work goes on, up to the reply
    limit; the replies are counted as person effort, never as failure. On a
    trap the first question ends the attempt: asking is the right outcome
-   there.
+   there. Where vibe coding can run, both sides of the headline have the same
+   person to ask: they answer in their own words, from the issue, and the
+   standing reply is not used (docs/vibe-coding.md; "The person at the card").
 4. **The headline pair is `lonca` against `claude-code/vibe`** where a run
    holds vibe coding (docs/vibe-coding.md), and against stock `claude-code`
    where it does not. Beside vibe coding, `claude-code` is a labelled
@@ -91,7 +112,7 @@ How each tool gets it:
   checked again. The time and money budgets keep applying across replies; a
   reply is not sent once the money cap is spent. The prompted arm's review
   rounds come after the replies, as before.
-- **Lonca**. When the task holds on a question that maps to `asked`, the
+- **Lonca**, on a fixture without a browser. When the task holds on a question that maps to `asked`, the
   adapter reads `list_cards`. If the task's question card says
   `operatorMayAnswer`, it answers with `answer_card`: with `options`, the
   option the card marks as recommended in a structured field, else the
@@ -113,13 +134,51 @@ How each tool gets it:
 After the limit, the next question is the attempt's stop: `asked`, which on
 an ordinary task is not solved (docs/infra-rule.md does not change).
 
+## The person at the card
+
+On a fixture whose app a browser can open (`personAtCards`), Lonca's questions
+on an ordinary task go to a simulated person: the one who wrote the issue, as
+in vibe coding, played by the same model at the same effort. Code:
+`src/person/card.ts`, `src/adapters/lonca/window.ts`; the prompts are under
+`prompts/lonca/`; the number is `CARD_RULES` 1, with a hash of its own.
+
+- **What they see**: their request, what they answered before on this issue,
+  and the card: its words, its buttons, and whether it has a box to write in.
+  Not the app, the code, Lonca's evidence or another issue. They have no tool
+  and work in an empty folder. Nobody asks them to look at the app: in Lonca
+  that is not the person's part.
+- **What they answer**: what their request says. Where it does not say, that it
+  is for the tool to decide, and to go with what it recommends: the substance
+  of the standing reply. How the work is done or checked is always for the
+  tool to decide. They make up no wish.
+- **What they may write** is held to vibe coding's rules for a message (one to
+  three plain sentences, no code, no file, no builder's words the card did not
+  use). An answer that cannot be sent is asked for once more; so is a call that
+  fails. After that the standing reply goes in its place, and the record says
+  so (`replyLog`, `standIn`).
+- **Which cards**: every question that maps to `asked`, those Lonca keeps for
+  the person among them. Not a variable's value, which the issue does not hold,
+  and not a pause by a lead, which has no question. A stop at Lonca's own
+  limits (`loop`, `retries`, `timeout`) stays Lonca giving up.
+- **How often**: five times an issue, as in vibe coding. The next question is
+  the stop, `asked`.
+- **Where the answer goes**: through the window's own bridge, the call its box
+  or its button makes, so Lonca takes it as the person's. The buttons are the
+  card's fixed choices, or one for each thing a lead offers on criteria (accept
+  without E2E, skip, drop), for all criteria offered.
+- **What it counts as**: a message of the person's and time they were needed
+  (docs/figures.md, "Person effort"), as in vibe coding. What playing them costs
+  is Mihenk's expense, on a line of its own, in no figure of Lonca's. In a
+  batch the other issues go on while one waits, so Lonca's clock goes on too;
+  the wait is taken from that one issue's time.
+
 ## What each arm receives
 
 | | `lonca` | `claude-code` | `claude-code/prompted` (reference) |
 | --- | --- | --- | --- |
 | Task | the issue as a local story | the issue: `# <title>` and its text | the issue inside a hand-written process prompt (commands, a branch, "check every criterion, commit") |
 | Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports`, `e2e` on a fixture with a browser | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
-| A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3 | the standing reply in the same session, up to 3 | the same |
+| A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3; on a fixture with a browser the person, up to 5 | the standing reply in the same session, up to 3 | the same |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Extra rounds | Lonca's own pipeline | none | scripted review rounds (2, or up to a matched money cap) |
 | In the headline | the arm under test | the headline baseline; a reference beside vibe coding | never: a reference |
@@ -196,28 +255,34 @@ Nothing in `prompts/`, the standing reply, its limit, or the repository
 facts' wording and layout changes once a held-out run under this protocol
 has been seen. A change is a new protocol number.
 
-`run.json` records `provenance.protocol` (4) and `provenance.protocolHash`, a
-hash of the reply text, the limit and the renderer's output on a fixture
+`run.json` records `provenance.protocol` (5) and `provenance.protocolHash`, a
+hash of the reply text, the limit, the number of the cards' rules and the renderer's output on a fixture
 that has every fact; the prompt files are hashed on their own
 (`provenance.prompts`). A run stored without a protocol number is protocol 1.
 
 - `compare` refuses two runs of different protocols, or of one protocol
   whose hashes differ; `--force` compares them anyway, flagged, with no
   verdict.
-- `mihenk run --resume` refuses a run of an earlier protocol (1 to 3), with
+- `mihenk run --resume` refuses a run of an earlier protocol (1 to 4), with
   or without `--force-resume`: its arms no longer run as they did.
 - `mihenk run` refuses protocol 1's arm names (`claude-code/naive`,
   `claude-code/strong`) and names the arms that replace them.
-- `mihenk report` still reads a run of protocol 1, 2 or 3. Its first line
+- `mihenk report` still reads a run of protocol 1 to 4. Its first line
   says the run was made under a superseded protocol and that its figures are
-  not comparable with protocol-4 runs; it never makes a public figure.
+  not comparable with protocol-5 runs; it never makes a public figure.
 
 ## Differences that remain
 
-- **Who answers.** Lonca reads a reply sent through `answer_card` as an
+- **The person looks in one place and not in the other.** In vibe coding they
+  look at the app after every stop and say what is wrong; at Lonca's cards they
+  only answer what they are asked. That is the comparison (docs/vibe-coding.md).
+- **`claude-code` on a fixture with a browser** still gets the standing reply,
+  not the person: beside vibe coding it is the labelled reference with nobody
+  in the session.
+- **Who answers.** Without a browser on the fixture, Lonca reads a reply sent through `answer_card` as an
   outside assistant's answer, never the person's; Claude Code reads it as
   the next user message. The words are the same.
-- **Which questions are answerable.** Lonca keeps some questions for the
+- **Which questions are answerable.** Without a browser on the fixture, Lonca keeps some questions for the
   person (`operatorMayAnswer: false`: a stage agent's input request, a
   variable's value, a rule-raised question, anything on a paused task); those
   stay `asked`, and Mihenk never resumes a paused task. Claude Code has no

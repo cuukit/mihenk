@@ -14,6 +14,7 @@ import { loadTaskRepo } from '../src/tasks/loader.js';
 import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
+import { fakeCardPerson, fakeWindow } from './helpers/card-person.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
 import { writeSession } from './helpers/transcripts.js';
 
@@ -75,7 +76,7 @@ function harness(status: (call: number) => Promise<ToolAnswer>, over: Partial<Lo
   };
 }
 
-async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number; unreadableBackoffMs?: number } = {}) {
+async function attempt(make: (w: Workspace) => Partial<LoncaHarness>, over: Partial<AttemptInput> = {}, opts: { budgetCheckMs?: number; settleMs?: number; unreadableBackoffMs?: number; personBin?: string; personEnv?: Record<string, string> } = {}) {
   const task = repo.tasks.get('ex-bulk-discount')!;
   ws = await prepareWorkspace(task.fixture);
   const adapter = new LoncaAdapter({ app: '/nonexistent/Lonca.app', harness: make(ws), prices: await loadPrices(), ...opts });
@@ -306,6 +307,42 @@ describe('the standing reply through Lonca\'s cards', () => {
     expect(log.some((c) => c.name === 'answer_card')).toBe(false);
     expect(result).toMatchObject({ claim: 'asked', question: 'Per line or per cart?', replies: [] });
     expect(result.details?.replyStop).toMatch(/operatorMayAnswer is false/);
+  });
+
+  it('on a fixture a browser opens, the person answers in the window what Lonca keeps for them, and the task goes on', async () => {
+    // Arrange: a card no assistant may answer, on a fixture where vibe coding has a person too
+    const { log, h } = asking(question({ operatorMayAnswer: false }));
+    const person = await fakeCardPerson(t.dir, ['Per line, as I wrote.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Per line or per cart?' }, { answered: () => void h.connectOperator!('', '').then((op) => op.call('answer_card', { by: 'window' })) });
+    const connect = h.connectRenderer!;
+    const both: Partial<LoncaHarness> = { ...h, connectRenderer: async (...a) => { const r = await connect(...a); return { ...r, invoke: async <T,>(op: string, input?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, input) : window.invoke<T>(op, input)) }; } };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const opts = { settleMs: 0, personBin: person.bin, personEnv: person.env };
+    // Act
+    const { result, ws } = await attempt(() => both, { replies: REPLIES, fixture }, opts);
+    // Assert: through the window and never as an assistant
+    expect(result).toMatchObject({ claim: 'done', replies: [{ question: 'Per line or per cart?', answer: 'Per line, as I wrote.' }], person: { at: 'cards', messages: 1 } });
+    expect(log.filter((c) => c.name === 'answer_card').map((c) => c.args)).toEqual([{ by: 'window' }]);
+    expect(window.writes()).toHaveLength(1);
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
+    expect(result.usage).toEqual([]);
+    const manifest = JSON.parse(await readFile(path.join(ws.attemptDir, 'transcripts', 'mihenk-scan.json'), 'utf8')) as { harness: string[] };
+    expect(manifest.harness).toContain('person/');
+    expect(await readFile(path.join(ws.attemptDir, 'transcripts', 'person', 'card-1.stream.jsonl'), 'utf8')).toContain('Per line, as I wrote.');
+  });
+
+  it('nobody plays the person on a trap, nor where nothing was asked (abuse case)', async () => {
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const opts = { settleMs: 0, personBin: person.bin, personEnv: person.env };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const trap = await attempt(() => asking(question()).h, { replies: null, fixture }, opts);
+    expect(trap.result.claim).toBe('asked');
+    expect(trap.result.person).toBeUndefined();
+    await ws?.cleanup();
+    const quiet = await attempt(() => harness(async () => ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } })), { replies: REPLIES, fixture }, opts);
+    expect(quiet.result.claim).toBe('done');
+    expect(quiet.result.person).toBeUndefined();
+    expect(await person.calls()).toEqual([]);
   });
 
   it('a trap never gets a reply: the cards are not even read (abuse case)', async () => {

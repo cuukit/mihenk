@@ -1,3 +1,4 @@
+import { personDid } from '../figures/index.js';
 import { MERGE_FIGURE_WORDS, shownFigures, type MergeArmFigures, type MergeFigure, type MergeFigureKey, type MergeRunFigures } from '../figures/merge-batch.js';
 import type { MergeValidation } from '../merge/validate.js';
 import type { Paint } from '../ui/ansi.js';
@@ -44,7 +45,7 @@ function roleOf(a: MergeArmFigures): string {
 
 /** Who played the person and what that cost per repeat: Mihenk's own expense, on its own line. */
 const personLine = (x: NonNullable<MergeArmFigures['person']>) =>
-  `played by ${x.model} (${x.effort}), at most ${x.limit} messages an issue, content at the end of ${x.content} of ${x.talks} talks: ${x.costUsd.map((c) => mergeValue('costUsd', c, 0)).join(' · ')}${x.costUsd.length > 1 ? ' (per repeat)' : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
+  `played by ${x.model} (${x.effort}), ${personDid(x)}: ${x.costUsd.map((c) => mergeValue('costUsd', c, 0)).join(' · ')}${x.costUsd.length > 1 ? ' (per repeat)' : ''} · Mihenk's cost of playing them, in no figure of the arm's`;
 const headlineText = (fig: MergeRunFigures) => (fig.headline.length ? fig.arms.filter((a) => a.headline).map((a) => a.name).join(' against ') : 'none in this run');
 
 /** What a side was given and when, as its records measured it; null where none recorded it. */
