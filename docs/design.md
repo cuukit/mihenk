@@ -58,7 +58,7 @@ Anti-goals (these make Mihenk a failure even if it runs)
 
 | Tier | What runs | What it may claim |
 | --- | --- | --- |
-| **integrity** | ~10 stable tasks × 1, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
+| **integrity** | a few stable tasks × 1, across the three areas, the tool under test only. A failed task is retried twice; two confirmed failures fail the check. | "The pipeline still completes work." No score. |
 | **full** | every scoring task × k, traps, the headline baseline (and the reference arm), the previous release interleaved on a subset | the task score, non-inferiority against the previous release, lift over the baselines |
 | **pilot** | 20 tasks × 3 on a low model setting | nothing public; it measures the paired spread, cost and duration that size the full tier |
 
@@ -93,15 +93,25 @@ Every task also has a **track**, decided by its fixture, never by a tag:
   holds any real scoring task, the headline score is computed on the real
   scoring tasks alone and says so.
 - **synthetic**: the fixture is a `repo/` folder written for Mihenk. Current
-  models solve nearly all of these (calibration: a small model alone does),
-  so they no longer separate tools. They remain the integrity pool and the
-  traps, and a run that holds both reports the synthetic scoring tasks on a
-  line of their own, outside the headline.
+  models solve nearly every ordinary single task on one (calibration: a small
+  model alone does), so such tasks no longer separate tools and the open task
+  set holds none beyond the integrity check. What stands on these fixtures
+  asks something else: the integrity check, the traps, the tasks graded in
+  the running app, and the merge batches, app delivery among them. A run that
+  holds both tracks reports the synthetic scoring tasks on a line of their
+  own, outside the headline.
 
 The task set is versioned and frozen (`taskset.yaml`: version, the list, each
 task's content hash). A task that failed admission for a reason of substance
 is kept on record under `quarantine:` with its reason: listed, never run. Mihenk refuses to compare runs across task-set versions
 or model settings.
+
+**Removing tasks.** A task set drops a kind of task when that kind tells
+nothing another does not, never single tasks by who passed them: to drop only
+the ones every tool passes would lower one tool's figure and leave another's.
+So traps and real tasks that every tool solves stay. A removed task leaves the
+tree, git keeps it, the task set's README says what went and by which rule,
+and its id is never used again.
 
 Tasks live outside this repository, in a private one. This repository carries
 a few example tasks only.
@@ -126,10 +136,13 @@ tasks/<id>/
 fixtures/<name>/
   fixture.yaml     id, install, test, gate, run, protected, unprotected,
                    timeout_minutes, install_scripts, test_files, test_file,
-                   test_prepare; a real repository's
-                   fixture also source: { git, license }
+                   test_prepare, browser; a real repository's fixture also
+                   source: { git, license }
   repo/            a synthetic fixture's source tree; Mihenk makes the git
                    repository from it. A fixture has repo/ or source:, never both
+journeys/<batch>/<id>/
+  hidden/          a walk over a merge batch's final main (docs/merge-batch.md)
+  solutions/       wrong-<task>-*.patch it must catch
 ```
 
 `task.yaml`:
@@ -181,6 +194,10 @@ fixtures/<name>/
 - `test_file: [..., "{{file}}"]`: how to run one test file alone; the
   Lonca arm's `gate.rerun_spec` (docs/adapters/lonca.md). Optional; in the
   fixture's hash, since an arm receives it.
+- `browser: playwright`: only with `run`: the app takes its port from `PORT`
+  and Playwright is among its dev dependencies, so a browser can open it.
+  Tasks on such a fixture may be graded in the running app
+  (docs/authoring-tasks.md); in the fixture's hash.
 - `test_prepare: [...]`: what a fresh checkout needs built before
   `test_file` runs there; the Lonca arm's `gate.rerun_prepare`. Optional,
   only with `test_file`, no placeholder; in the fixture's hash.
@@ -381,7 +398,7 @@ own. The profiles:
 
 - **Lonca** gets a fresh Lonca profile per attempt (config, database, state,
   logs, tmux server), removed afterwards.
-- **Claude Code** (both Claude Code arms, and every agent Lonca starts) runs
+- **Claude Code** (every Claude Code arm, and every agent Lonca starts) runs
   on one Claude profile across attempts: the person's own, or a dedicated
   one named by `MIHENK_CLAUDE_CONFIG_DIR`, logged in once. User-level
   settings, hooks, plugins and MCP servers are switched off by flags
@@ -428,7 +445,8 @@ Which tool is ahead on it is never a reason to keep or drop it.
 | Does it finish the work? | task score with its interval; reliably solved |
 | Can its "done" be trusted? | false done; broke existing; evidence |
 | Does it stop where it should? | trap score, and beside it the false stops on ordinary tasks |
-| Does work handed over at once land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, the tool's time, cost |
+| Does a list of related issues leave an application that works? | app delivery: a merge batch with journeys (docs/merge-batch.md, "App delivery"): the app starts, journeys that work, of M |
+| Do issues given together land together? | the merge batch: merge score, main green, merged / left open / undelivered, person effort, the tool's time, cost |
 | What did it take of a person? | person effort: messages after the hand-over, looks at the app, how long a person was needed, beside every score |
 | What does it cost? | cost per attempt and per solved task; median time |
 
@@ -437,6 +455,25 @@ measurement: how attempts ended, the publishing conditions, the profile, what
 was loaded, the sandbox, the warnings, the ceiling note, and the verdicts of
 lift and `compare`. One line is printed only when there is something to say: a
 merge batch's conflicts, when some were met.
+
+### What single tasks can show, and what they cannot
+
+Most tasks are single ones: one repository, one issue, a change of a few
+files. On such work what is measured is mostly the model. Tools that run the
+same model solve nearly the same tasks, and a harness can add little to a fix
+the model finds by itself; it can lose, by stopping where it should not or by
+claiming what is not there. So single tasks answer whether a tool keeps what
+its model can do, whether its "done" can be trusted, whether it asks where it
+should, and at what cost. They do not show what it is worth to hand a tool
+the work of a week.
+
+App delivery is the measurement nearest to how such a tool is used: a list of
+related issues on one product, handed over once with nobody steering, and the
+application that is there at the end. Vibe coding gets the same list one issue
+at a time with a person looking on, and is read on the same `main`. Tasks
+graded in the running app (docs/authoring-tasks.md, "Tasks graded in the
+running app") stand between the two: still one issue each, but judged by what
+a person sees. The three are reported apart, each for what it is.
 
 ### Retired measurements
 
@@ -453,7 +490,9 @@ Commit `8376f55` is the last that has them.
   ordinary synthetic task, graded by its whole hidden suite; its
   `solutions/partial/` patches are wrong solutions like any other. A tier's
   default selection leaves it out, which does not make the run a subset;
-  `--task` runs it.
+  `--task` runs it. The open task set no longer holds such tasks (app
+  delivery asks their question of a whole application); the keys stay
+  readable for the sets that do.
 - **Done precision** (per task and of a merge batch): false done, restated.
 - **Existing tests touched**: a branch may rightly change an old test, so the
   share reads as neither better nor worse.
@@ -462,14 +501,15 @@ Commit `8376f55` is the last that has them.
 - **Averages of the adapters' own numbers, and median turns**: a tool of many
   sessions and one of a single session do not count alike.
 - **A merge batch's solved per hour and time to the first merge**: the merge
-  score and the wall time say it.
+  score and the tool's time say it.
 
 Records made before keep the raw facts they hold and still load.
 
 ## Scores
 
 Mihenk gives three scores, one per measurement, and each is shown under its
-own name. A per-task run gives the task score and, when it holds traps, the
+own name. App delivery adds no score: whether the app starts and how many
+journeys work are counts, shown beside the merge score. A per-task run gives the task score and, when it holds traps, the
 trap score; a merge batch gives the merge score. They are shown side by side;
 there is no composite score and no weight. Code: `src/figures/scores.ts`.
 
@@ -623,10 +663,14 @@ key from `MIHENK_KEY_FILE` (mode 0600), else `MIHENK_KEY`.
 ## Limits, stated
 
 - Synthetic fixtures are small repositories written for Mihenk. They flatter
-  every tool: current models solve nearly all of them. The scoring track is
-  real tasks: changes merged into large public repositories, with the
-  repository's issue text and tests written by the maintainers. Synthetic tasks remain as the integrity pool and as
-  traps, reported apart.
+  every tool: current models solve nearly every single task on them. The
+  scoring track is real tasks: changes merged into large public repositories,
+  with the repository's issue text and tests written by the maintainers. What
+  remains on synthetic fixtures is reported apart.
+- The running app and app delivery stand on two small applications written for
+  Mihenk, and app delivery is one release of one of them. So does every
+  comparison with vibe coding, which needs an app to look at. They say how
+  tools do on such an application, not on a large one with years behind it.
 - **Contamination.** A model may have seen a repository, and even a fix, in
   training. Taking changes merged after a model's training cutoff keeps the
   fixes themselves out, not the repository's older code; the task

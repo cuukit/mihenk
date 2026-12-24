@@ -336,6 +336,8 @@ export type RunHeader = {
   forcedResumes: { at: string; changes: string[] }[];
   /** Why this run gives no verdict, whatever its figures: unfinished, a subset. */
   blocks: string[];
+  /** How many of the run's tasks are graded in the running app; absent when none is. */
+  runningApp?: number;
 };
 
 export type RunFigures = RunHeader & {
@@ -821,8 +823,16 @@ export function runBlocks(meta: RunMeta): string[] {
   return out;
 }
 
+/** What tasks graded in the running app can and cannot say, beside any figure that holds some (docs/fairness.md, "The running app"); null when the run has none. */
+export function runningAppNote(h: Pick<RunHeader, 'runningApp'>): string | null {
+  return h.runningApp
+    ? `${h.runningApp} task${h.runningApp === 1 ? ' is' : 's are'} graded in the running app: small applications written for Mihenk, and mostly work of the kind a tool's browser stage is made for; read them as that, never as the average of a person's work`
+    : null;
+}
+
 export function runHeader(meta: RunMeta, records: AttemptRecord[]): RunHeader {
   const ran = modelsRan(meta, records);
+  const runningApp = Object.values(meta.taskset.tasks).filter((t) => t.browser).length;
   return {
     run: meta.id,
     tier: meta.tier,
@@ -850,6 +860,7 @@ export function runHeader(meta: RunMeta, records: AttemptRecord[]): RunHeader {
     superseded: supersededBanner(protocolOf(meta)),
     forcedResumes: (meta.resumes ?? []).flatMap((r) => (r.forced?.length ? [{ at: r.at, changes: r.forced }] : [])),
     blocks: runBlocks(meta),
+    ...(runningApp ? { runningApp } : {}),
   };
 }
 

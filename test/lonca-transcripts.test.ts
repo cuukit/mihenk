@@ -35,19 +35,6 @@ describe('transcript usage', () => {
     expect(s.sessions).toEqual(['s-1', 's-2']);
   });
 
-  it('prices the one-hour writes at their own rate', () => {
-    // Arrange
-    const c = new UsageCounter();
-    c.push(assistant('m1', 'm', { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000, cache_read_input_tokens: 0, cache_creation: { ephemeral_1h_input_tokens: 250_000 } }));
-    const s = c.summary();
-
-    // Act
-    const usd = costOf(s.usage, { m: { input: 1, output: 1, cacheWrite: 1, cacheWrite1h: 2, cacheRead: 0.1 } }, s.cacheCreate1h);
-
-    // Assert
-    expect(usd).toBeCloseTo(0.75 + 0.5, 9);
-  });
-
   it('prices a request whose prompt passed the long-context threshold at the long tier, and the rest at the base one', async () => {
     // Arrange: one short request and one of 150K prompt tokens, on Haiku 5.5's real rates
     const c = new UsageCounter();

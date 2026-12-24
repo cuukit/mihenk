@@ -1,6 +1,6 @@
 import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from './tradeoffs.js';
 import { cappedLabel } from '../figures/budget.js';
-import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type Comparison, type HumanEffort, type PersonCost, type RunFigures } from '../figures/index.js';
+import { loadedLine, NOT_MEASURED, QUESTIONS_UNCHECKED, runningAppNote, SET_WORDS, type ArmFigures, type Comparison, type HumanEffort, type PersonCost, type RunFigures } from '../figures/index.js';
 import type { PairedComparison, Verdict } from '../figures/compare.js';
 import { ceilingLine, REPEATABLE_WORDS, type RepeatableFigures, type Share } from '../figures/repeatable.js';
 import { stateLabel, type Paint } from '../ui/ansi.js';
@@ -69,7 +69,7 @@ function armBlock(p: Paint, fig: RunFigures, f: ArmFigures): string[] {
     const o = f.otherTrack;
     if (o && !s.withheld) {
       const oci = o.interval ? ` [${o.interval.lo.toFixed(1)}, ${o.interval.hi.toFixed(1)}]` : '';
-      L.push(`  ${p('quiet', `${o.track} tasks apart: ${o.value === null ? '—' : o.value.toFixed(1)}${oci} · ${o.tasks} tasks · ${o.attempts} attempts${o.track === 'synthetic' ? ' · the integrity pool and traps, at ceiling for current models: not in the headline' : ''}`)}`);
+      L.push(`  ${p('quiet', `${o.track} tasks apart: ${o.value === null ? '—' : o.value.toFixed(1)}${oci} · ${o.tasks} tasks · ${o.attempts} attempts${o.track !== 'synthetic' ? '' : fig.runningApp ? ' · not in the headline' : ' · the integrity pool and traps, at ceiling for current models: not in the headline'}`)}`);
     }
     if (s.label) L.push(`  ${p('warning', `! ${s.label}`)}  ${p('quiet', 'infra attempts stay out of p; complete the run with --resume <id> --retry-infra')}`);
     if (s.interval) L.push(`  ${p('quiet', `interval: ${s.interval.method}`)}`);
@@ -205,6 +205,8 @@ export function renderRun(p: Paint, fig: RunFigures, width?: number): string {
   if (fig.tier !== 'integrity') {
     L.push(fig.public.publishable ? p('solved', `✓ publishable: ${SET_WORDS[fig.set]}, full tier, complete, sealed, dedicated profile`) : p('warning', `! Not a public figure because: ${fig.public.reasons.join('; ')}`));
   }
+  const app = runningAppNote(fig);
+  if (app) L.push(p('quiet', app));
   for (const f of fig.arms) L.push(...armBlock(p, fig, f));
   if (fig.arms.some((a) => a.score?.withheld)) L.push(...perTaskTable(p, fig));
   if (fig.ceiling) {

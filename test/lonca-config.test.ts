@@ -223,6 +223,15 @@ describe('a fixture whose app a browser can open', () => {
     expect(batchPorts(desk)).toBe(1);
   });
 
+  it('runs a merge batch with its E2E stage under the setting without a trial too, and changes nothing but that role', async () => {
+    const f: Fixture = { ...desk, browser: 'playwright' };
+    const [mixed, without] = await Promise.all(['mixed', 'mixed-no-trial'].map(async (name) => mergeConfigTemplate('a-batch', f, await loadModelSetting(name)).doc as Doc));
+    const { trial, ...others } = mixed!.orchestration.stage_agents;
+    expect(trial).toBeTruthy();
+    expect(repoOf(without!).e2e).toEqual({});
+    expect(without).toEqual({ ...mixed, orchestration: { ...mixed!.orchestration, stage_agents: others } });
+  });
+
   it('tells both tools of the app and the browser in the same one sentence', () => {
     // Arrange
     const f: Fixture = { ...desk, browser: 'playwright' };

@@ -219,6 +219,7 @@ export function taskMeta(t: LoadedTask): TaskMeta {
     track: t.track,
     ...(t.fixture.spec.source ? { source: taskSource(t) } : {}),
     ...(t.spec.gateRedAtBase ? { gateRedAtBase: true } : {}),
+    ...(t.fixture.spec.browser ? { browser: true as const } : {}),
     ...(t.spec.heldout ? { heldout: true } : {}),
     sealed: isSealed(t),
   };

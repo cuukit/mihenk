@@ -229,6 +229,32 @@ export type MergeBatch = {
   tasks: string[];
   conflicts: [string, string][];
   needs: Record<string, string[]>;
+  /** Present on a batch that measures app delivery (docs/merge-batch.md, "App delivery"); absent, nothing about a batch changes. */
+  journeys?: MergeJourneys;
+};
+
+/**
+ * What is walked on the final main beside the tasks' own hidden tests: whether
+ * the app starts at all, and journeys that each cross several issues. Their
+ * files lie in journeys/<batch>/<id>/hidden/ and are hidden like a task's.
+ */
+export type MergeJourneys = {
+  /** The command for a journey's files, laid over main as a task's hidden tests are. */
+  grade: Argv;
+  /** Expects only what the untouched app does, so it passes at the base too. */
+  starts: { id: string; dir: string };
+  walks: Journey[];
+  /** The declaration and every journey file; part of the set's fingerprint. */
+  hash: string;
+};
+
+export type Journey = {
+  id: string;
+  dir: string;
+  /** The issues it names; what those need is implied. */
+  needs: string[];
+  /** Wrong solutions of one task that this journey must catch, for `validate` only. */
+  wrong: { task: string; file: string }[];
 };
 
 /** The sets that count toward the task score. */

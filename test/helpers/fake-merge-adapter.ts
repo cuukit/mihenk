@@ -43,7 +43,7 @@ export class FakeMergeAdapter implements BatchAdapter {
   constructor(
     readonly arm: string,
     private readonly script: Record<string, FakeMergeTask>,
-    private readonly o: { endedBy?: BatchEnd; reference?: string; throws?: string; corruptState?: boolean; badDetails?: boolean } = {},
+    private readonly o: { endedBy?: BatchEnd; reference?: string; throws?: string; corruptState?: boolean; badDetails?: boolean; /** Write down the one hand-over, as Lonca's arm does. */ acts?: boolean } = {},
   ) {
     if (o.reference) this.reference = o.reference;
   }
@@ -139,6 +139,7 @@ export class FakeMergeAdapter implements BatchAdapter {
       sharedUsage: [],
       endedBy: this.o.endedBy ?? 'settled',
       endedMs: Date.now() - t0,
+      ...(this.o.acts ? { acts: [{ kind: 'handover' as const, at: t0, issues: input.tasks.map((x) => x.issue.key) }] } : {}),
       toolVersion: 'fake 1.0.0',
       // a getter that throws where the runner records the batch: what any failure after the arm stopped looks like
       details: this.o.badDetails

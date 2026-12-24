@@ -118,7 +118,7 @@ an ordinary task is not solved (docs/infra-rule.md does not change).
 | | `lonca` | `claude-code` | `claude-code/prompted` (reference) |
 | --- | --- | --- | --- |
 | Task | the issue as a local story | the issue: `# <title>` and its text | the issue inside a hand-written process prompt (commands, a branch, "check every criterion, commit") |
-| Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports` | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
+| Repository facts | `config.yaml`: tests guide, `gate`, `run`, `run_ports`, `e2e` on a fixture with a browser | `CLAUDE.local.md` | `CLAUDE.local.md` (and its prompt names the same commands) |
 | A question on an ordinary task | the standing reply through `answer_card`, where the card allows it, up to 3 | the standing reply in the same session, up to 3 | the same |
 | A question on a trap | ends the attempt (`asked`) | the same | the same |
 | Extra rounds | Lonca's own pipeline | none | scripted review rounds (2, or up to a matched money cap) |
@@ -142,6 +142,12 @@ the task's `gate_red_at_base` and the attempt's port:
 - on every fixture, the sentence that dependencies may not be added,
   removed or changed, every package.json and lockfile being restored to
   the base before grading;
+- on a fixture whose app a browser can open (`browser` in fixture.yaml), that
+  the app is a web app, its start command, that it takes its port from
+  `PORT`, and that Playwright is installed with its Chromium. This line was
+  added on 24 December 2026 with the first such fixtures; every other
+  fixture's facts are what they were, to the byte, so the protocol number
+  stands;
 - when the fixture runs an app, its start command with the attempt's port
   (Claude Code's file only: Lonca has the command in `run` and the port in
   `run_ports`).

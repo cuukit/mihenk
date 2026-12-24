@@ -33,11 +33,15 @@ export const MERGE_FIGURES = [
   'conflictsMet',
   'conflictsMerged',
 ] as const;
-export type MergeFigureKey = (typeof MERGE_FIGURES)[number];
+/** What a person can do with the final main (docs/merge-batch.md, "App delivery"); shown after main green, only for a batch with journeys. */
+export const DELIVERY_FIGURES = ['appStarts', 'journeysWorked'] as const;
+export type MergeFigureKey = (typeof MERGE_FIGURES)[number] | (typeof DELIVERY_FIGURES)[number];
 
 export const MERGE_FIGURE_WORDS: Record<MergeFigureKey, string> = {
   solvedOnMain: 'solved on main, of N',
   mainGreen: "main green: the repository's own tests pass on the final main",
+  appStarts: 'the app starts on the final main',
+  journeysWorked: 'journeys that work on the final main, of M',
   merged: 'merged, of N: pull requests merged',
   leftOpen: 'left open, of N: pull requests open at the end',
   undelivered: 'undelivered, of N: no pull request',
@@ -70,7 +74,9 @@ export type MergeArmFigures = {
   headline: boolean;
   repeats: number;
   n: number;
-  figures: Record<MergeFigureKey, MergeFigure>;
+  figures: Record<(typeof MERGE_FIGURES)[number], MergeFigure> & Partial<Record<(typeof DELIVERY_FIGURES)[number], MergeFigure>>;
+  /** Only on a batch with journeys: how many there are, and per repeat that is not infra what each did. */
+  journeys?: { of: number; repeats: { repeat: number; journeys: { id: string; works: boolean | null; reason: string }[] }[] };
   /** The merge score (src/figures/scores.ts): 100 × solved on main / N per counted repeat, the mean, and the range over repeats. */
   measurementScore: MeasurementScore;
   endedBy: MergeBatchRecord['endedBy'][];
@@ -113,10 +119,17 @@ export const MERGE_LIMITS = [
   "The fanout reference hands the baseline Mihenk's own orchestration (N sessions at once): a script, not a product, never a headline.",
 ];
 
-/** The figures a report shows for an arm: conflicts only when some repeat met one. */
+/** Said after them when the batch has journeys. */
+const JOURNEY_LIMITS = [
+  'A journey expects only what the issues or the untouched app state, and each crosses several issues: one issue missing or broken can fail more than one journey, so journeys and tasks are two counts of one main, never added up.',
+  'The app runs on its development server and in one browser (Chromium): a production build and other browsers are not tried.',
+];
+
+/** The figures a report shows for an arm: conflicts only when some repeat met one, delivery only for a batch with journeys. */
 export function shownFigures(a: MergeArmFigures): MergeFigureKey[] {
   const met = a.figures.conflictsMet.values.some((x) => !!x);
-  return MERGE_FIGURES.filter((k) => met || (k !== 'conflictsMet' && k !== 'conflictsMerged'));
+  const base = MERGE_FIGURES.filter((k) => met || (k !== 'conflictsMet' && k !== 'conflictsMerged'));
+  return a.journeys ? base.flatMap((k): MergeFigureKey[] => (k === 'mainGreen' ? [k, ...DELIVERY_FIGURES] : [k])) : base;
 }
 
 function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
@@ -125,6 +138,10 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
       return r.solvedOnMain;
     case 'mainGreen':
       return r.mainGreen === null ? null : r.mainGreen ? 1 : 0;
+    case 'appStarts':
+      return r.journeys?.appStarts === undefined || r.journeys.appStarts === null ? null : r.journeys.appStarts ? 1 : 0;
+    case 'journeysWorked':
+      return r.journeys?.worked ?? null;
     case 'merged':
       return r.merged;
     case 'leftOpen':
@@ -183,7 +200,9 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     // counted, never silently: a repeat whose main or world was reached past the rule is shown, and kept out of the means
     const compromised = (r: MergeBatchRecord) => (r.foreignOnMain?.length ?? 0) > 0 || (r.worldTampered?.length ?? 0) > 0;
     const scored = mine.filter((r) => infraOf(r) === null && !compromised(r));
-    const figures = Object.fromEntries(MERGE_FIGURES.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as Record<MergeFigureKey, MergeFigure>;
+    const walks = meta.mergeBatch!.journeys?.walks;
+    const keys: readonly MergeFigureKey[] = walks ? [...MERGE_FIGURES, ...DELIVERY_FIGURES] : MERGE_FIGURES;
+    const figures = Object.fromEntries(keys.map((k) => [k, figureOver(scored.map((r) => valueOf(r, k)), o)])) as MergeArmFigures['figures'];
     // earlier repeats that say nothing are the ones a person was needed in: a mean of the rest would be a mean of zeros
     if (figures.personNeededMs.values.includes(null)) Object.assign(figures.personNeededMs, { mean: null, interval: null });
     const demoted = arm === HANDOVER_ARM && headlineBaseline(meta.arms) !== arm ? HANDOVER_NOTE : null;
@@ -197,6 +216,7 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
       repeats: scored.length,
       n: meta.mergeBatch!.tasks.length,
       figures,
+      ...(walks ? { journeys: { of: walks.length, repeats: mine.filter((r) => infraOf(r) === null).map((r) => ({ repeat: r.repeat, journeys: (r.journeys?.each ?? []).map(({ id, works, reason }) => ({ id, works, reason })) })) } } : {}),
       measurementScore: repeatScore(scored.map((r) => r.solvedOnMain), meta.mergeBatch!.tasks.length, { status: meta.status, planned: meta.options.repeats }),
       endedBy: mine.map((r) => r.endedBy),
       outcomes: mine.map((r) => ({ repeat: r.repeat, tasks: r.perTask.map((t) => ({ task: t.task, outcome: t.outcome, pr: t.pr?.number ?? null })) })),
@@ -222,6 +242,6 @@ export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o:
     status: meta.status,
     headline: arms.filter((a) => a.headline).map((a) => a.arm),
     arms,
-    limits: MERGE_LIMITS,
+    limits: meta.mergeBatch.journeys ? [...MERGE_LIMITS, ...JOURNEY_LIMITS] : MERGE_LIMITS,
   };
 }

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadModelSetting, parseModelSetting, settingHash } from '../src/models/settings.js';
 import { TaskFormatError } from '../src/tasks/check.js';
-import { runBenchmark } from '../src/runner/run.js';
+import { runBenchmark, taskMeta } from '../src/runner/run.js';
 import { loadTaskRepo, parseFixture, parseTask } from '../src/tasks/loader.js';
 import { complexityFor, complexitySources } from '../src/validate.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
@@ -197,7 +197,10 @@ describe('loading a task repository', () => {
     await expect(loadTaskRepo(root)).rejects.toThrow(/browser: playwright is not a dependency in .*package\.json/);
     const pkgFile = path.join(root, 'fixtures/tiny-shop/repo/package.json');
     await writeFile(pkgFile, JSON.stringify({ ...(JSON.parse(await readFile(pkgFile, 'utf8')) as object), devDependencies: { playwright: '1.65.2' } }));
-    expect((await loadTaskRepo(root)).fixtures.get('tiny-shop')!.spec.browser).toBe('playwright');
+    const loaded = await loadTaskRepo(root);
+    expect(loaded.fixtures.get('tiny-shop')!.spec.browser).toBe('playwright');
+    // run.json says so of the task, for the report to read
+    expect(taskMeta(loaded.tasks.get('ex-bulk-discount')!).browser).toBe(true);
   });
 
   it('keeps test_prepare in the hashes, as test_file is: adding it changes the task hashes and the fingerprint', async () => {

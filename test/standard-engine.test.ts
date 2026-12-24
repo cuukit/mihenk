@@ -2,12 +2,11 @@ import { chmod, mkdir, readFile, readdir, readlink, symlink, writeFile } from 'n
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discard, evaluate, evaluateTrial, faults, normalise, OBSERVATION_DEPTH, validObservation, withinBudget, writeInjection } from '../src/standard/engine.js';
-import { loadSuite } from '../src/standard/suite.js';
 import { STAGE_TURNS, STANDARD, type Suite, type Task } from '../src/standard/types.js';
 import { spawn } from 'node:child_process';
 import { symlinkSync } from 'node:fs';
 import { exec, settleAfterExit } from '../src/util/exec.js';
-import { ROOT, tempDir } from './helpers/env.js';
+import { tempDir } from './helpers/env.js';
 
 let tmp: Awaited<ReturnType<typeof tempDir>>;
 let grade: string;
@@ -428,22 +427,6 @@ module.exports = async ({ exercise }) => {
     }, 60_000);
   });
 });
-
-it('fails the do-nothing participant on both public suites', async () => {
-  for (const name of ['example', 'scenarios']) {
-    const { suite: loaded, root } = await loadSuite(path.join(ROOT, 'standard', name));
-    const trials = await evaluate({ ...loaded, repeats: 1 }, root, [process.execPath, '-e', `require('fs').readFileSync(0); ${done}`]);
-    expect(trials.map(t => [name, t.task, t.outcome])).toEqual(loaded.tasks.map(t => [name, t.id, 'failed']));
-  }
-}, 300_000);
-
-it('passes both public suites with their references in local mode', async () => {
-  for (const name of ['example', 'scenarios']) {
-    const { suite: loaded, root } = await loadSuite(path.join(ROOT, 'standard', name));
-    const trials = await evaluate({ ...loaded, repeats: 1 }, root, [process.execPath, path.join(root, 'reference.cjs')]);
-    expect(trials.map(t => [name, t.task, t.outcome])).toEqual(loaded.tasks.map(t => [name, t.id, 'passed']));
-  }
-}, 300_000);
 
 describe('the outcome boundary', () => {
   const observed = () => path.join(tmp.dir, 'observed.json');

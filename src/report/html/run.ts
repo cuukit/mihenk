@@ -2,7 +2,7 @@ import { comparisonNote, comparisonRows, PRODUCT_SCOPE } from '../tradeoffs.js';
 import { dependencyChangesLine, DETECTION_NOTE, falseStopLine, humanEffortLine, personCostLine, repeatableLines, sandboxLine, TIME_WORDS } from '../terminal.js';
 import { ceilingLine, REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { cappedLabel } from '../../figures/budget.js';
-import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
+import { loadedLine, NOT_MEASURED, PUBLIC_MIN_PAIRED, QUESTIONS_UNCHECKED, runningAppNote, SET_WORDS, type ArmFigures, type AttemptRow, type RunFigures, type RunHeader } from '../../figures/index.js';
 import { MIN_PAIRED_TASKS } from '../../figures/compare.js';
 import { armName, HANDOVER_ARM, HANDOVER_NOTE, headlineBaseline, VIBE_ARM } from '../../figures/names.js';
 import { baselineRole, REFERENCE_BASELINE, REFERENCE_LABEL } from '../../figures/index.js';
@@ -14,7 +14,13 @@ import { page } from './page.js';
 import { REPLY_LIMIT } from '../../runner/protocol.js';
 import { PUBLIC_NOTES, RANGE_WORDS, repeatScoreNote, SCORE_NAMES, SCORE_TITLES, scoreValueText, TRAP_UNCHECKED } from '../../figures/scores.js';
 
-export const LIMITS = [
+/** The limits under a report's figures: a run with tasks graded in the running app says what those are first. */
+export function limitLines(h: RunHeader): string[] {
+  const app = runningAppNote(h);
+  return app ? [`${app}.`, ...LIMITS] : LIMITS;
+}
+
+const LIMITS = [
   'The score is computed on real tasks: changes merged into public repositories after the models’ training cutoff. A model released later may have seen them; tasks rotate out when that happens. The synthetic tasks (integrity and traps) are small repositories written for Mihenk and flatter every tool.',
   'Tasks are written with the help of the model family that solves them, which may favour it over other vendors’ tools.',
   'Grading runs in a clean directory on the same machine, not in a container.',
@@ -156,7 +162,7 @@ ${
 <p class="facts">${s?.tasks ?? 0} scoring ${s?.track ?? fig.track} tasks of the ${setWords} × ${fig.repeats} repeats, ${s?.attempts ?? 0} counted attempts. Interval: <span data-figure="interval-method">${s?.interval?.method ?? 'none'}</span>.</p>
 <p class="facts" data-figure="person-effort">Person effort: ${humanEffortLine(f.humanEffort)}.</p>
 ${otherSetLine(f)}
-${otherTrackLine(f)}
+${otherTrackLine(fig, f)}
 ${trapScore(f)}
 ${publicLine(fig)}
 </div>`;
@@ -183,11 +189,11 @@ function otherSetLine(f: ArmFigures): Raw {
 }
 
 /** The other track's score, apart: synthetic tasks beside a real headline are the integrity pool and traps, at ceiling for current models. */
-function otherTrackLine(f: ArmFigures): Raw {
+function otherTrackLine(fig: RunFigures, f: ArmFigures): Raw {
   const o = f.otherTrack;
   if (!o) return html``;
   const why =
-    o.track === 'synthetic'
+    o.track === 'synthetic' && !fig.runningApp
       ? ' Synthetic fixtures are at ceiling for current models; they serve as the integrity pool and as traps, so they stay out of the headline.'
       : '';
   return html`<p class="facts" data-figure="other-track">The ${o.track} tasks apart: ${score(o.value)} ${interval(o.interval)} on ${o.tasks} tasks, ${o.attempts} counted attempts.${why}</p>`;
@@ -542,7 +548,7 @@ ${
 </section>`;
 }
 
-export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[], played = false): Raw {
+export function limits(h: RunHeader, infra: { arm: string; reasons: string[] }[], leaks: { arm: string; attempts: string[]; undetermined?: string[] }[], played = false): Raw {
   const infraItems = infra.flatMap((a) => a.reasons.map((r) => html`<li>${a.arm}: ${badge('warn', '!', 'infra')} ${r}</li>`));
   const leakItems = leaks.flatMap((a) => [
     ...a.attempts.map((r) => html`<li>${a.arm}: ${badge('bad', '✗', 'leak')} <span class="id">${r}</span></li>`),
@@ -550,7 +556,7 @@ export function limits(infra: { arm: string; reasons: string[] }[], leaks: { arm
     ...(a.undetermined ?? []).map((r) => html`<li data-upstream="undetermined">${a.arm}: ${badge('warn', '?', 'upstream undetermined')} <span class="id">${r}</span>: the checkout's own command ran from a folder the transcript does not settle; not counted as a leak</li>`),
   ]);
   return html`<section id="limits"><h2>Limits</h2>
-<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}</ul>
+<ul class="plain limits">${limitLines(h).map((l) => html`<li>${l}</li>`)}</ul>
 <p>${INFRA_RULE}${played ? ` ${PLAYED_PERSON_RULE}` : ''}</p>
 <h3>Infra and leak attempts</h3>
 ${infraItems.length || leakItems.length ? html`<ul class="plain">${infraItems}${leakItems}</ul>` : html`<p class="quiet">None in this run.</p>`}
@@ -575,6 +581,7 @@ ${taskTable(fig)}
 ${sourcesSection(fig)}
 ${history(fig)}
 ${limits(
+  fig,
   fig.arms.map((f) => ({ arm: f.name, reasons: f.infra.reasons })),
   fig.arms.map((f) => ({ arm: f.name, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
   fig.arms.some((f) => f.person !== null),

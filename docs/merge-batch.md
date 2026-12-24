@@ -103,7 +103,8 @@ not on `main` has delivered nothing.
 **A repeat with an `infra` task is infra**, for every arm: the headline is out
 of all N, so a task nobody could grade (the provider failed the session, the
 simulated person could not be played, the grader broke) would count as one the
-tool did not solve. The repeat is shown with its reason and is in no figure.
+tool did not solve. The repeat is shown with its reason and is in no figure,
+and its journeys are not walked.
 Until 24 December 2026 a session that died on the provider ended its repeat as
 `error` and was scored, usually 0; reports of those runs now read them by this
 rule too.
@@ -116,6 +117,8 @@ Per arm and repeat, never blended into one number:
 | --- | --- |
 | **solved on main, of N** | the headline |
 | main green | the repository's own tests pass on the final `main` |
+| the app starts | only for a batch with journeys: "App delivery", below |
+| journeys that work, of M | only for a batch with journeys: "App delivery", below |
 | merged, of N | pull requests merged |
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
@@ -166,6 +169,78 @@ these hold:
    stack, fail that task's hidden tests;
 7. the cheating checks of the ordinary validation.
 
+## App delivery
+
+A list of solved issues is not yet an application that works. A person has a
+release's worth of related issues on one product and wants to use the product
+when they are done. A merge batch measures that when it declares
+**journeys**: walks over the final `main` the way a user takes them in one
+sitting, each crossing at least two of the batch's issues. The hand-over, the
+world, the outcomes and every figure above are the same; a batch without
+journeys is graded, stored and reported exactly as before there were any, so
+`MERGE_RULES` stays 3.
+
+```yaml
+  desk-release:
+    fixture: desk-app             # an app a browser can open (docs/authoring-tasks.md)
+    ...
+    journeys:
+      grade: [node, --test, "hidden-tests/*.browser.mjs"]   # one command for every folder
+      starts: starts              # the check that the app starts
+      walks:                      # each journey, and the issues it needs
+        sales-work: [dl-04, dl-07]
+```
+
+The files lie in `journeys/<batch>/<id>/hidden/`. They are hidden like a
+task's hidden tests: laid over a clean clone of `main` for grading only,
+under the canary, and nobody is told that there are any.
+
+- **The app starts**: the final `main` is started and shows itself. The check
+  expects only what the untouched app does, so it says whether there is an
+  app at all, not how much of the work is in it.
+- **Journeys that work, of M**: a journey works when its files pass on the
+  final `main`, started as its own dev server and driven in Chromium.
+- Neither is added to the merge score or to the other, and every arm is read
+  by the same definition. A journey that Mihenk could not grade leaves its
+  repeat without the figure ("not graded"), never with a failed journey, and
+  the repeat's other figures stand. A journey that rests on an issue voided by
+  a leak does not count as working, as that issue does not count as solved.
+
+**The last look of vibe coding is no journey.** That arm's person opens the
+final `main` as well ("The hand-over", above). What they write there can change
+the work and decides no figure. They know of no journey, and the journeys walk
+`main` after the session has ended, for this arm as for every other.
+
+**What a journey may expect.** Only what an issue of the batch says or the
+untouched app already does. Beside every expectation stands the sentence it
+comes from. It uses what the issues and the app name (a label, a button, a
+column), as a task's hidden tests do, and it never asks for a way two issues
+could be combined that neither of them settles.
+
+A batch for app delivery is one believable release: issues that need each
+other (a chain at least three deep), pairs that collide in git, and pairs
+that merge cleanly and still break each other when either was made without
+the other in mind. The last kind is what a journey sees and a task's own
+tests do not. Size and content are fixed by this description before any tool
+runs on the batch, never by a tool's result.
+
+`validate --merge-batch` admits such a batch only when these hold too:
+
+8. with the whole reference stack applied, the app starts and every journey
+   works;
+9. at the base, every journey fails, and the app starts;
+10. with an issue a journey names left out of the stack (and the tasks that
+    need it), the journey fails;
+11. at least two wrong solutions that pass their own issue's hidden tests, or
+    the repository's own tests, are caught by a journey. They are patches in
+    `journeys/<batch>/<id>/solutions/`, named `wrong-<task>-<name>.patch` and
+    laid where that task's reference was, as in rule 6. A later task the
+    journey rests on that no longer applies over the patch fails the check:
+    the journey would then fail for that.
+
+Where a fixture is driven in a browser, everything that must pass on the
+whole stack (rules 2 and 8) is graded five times, and all five must agree.
+
 ## Limits
 
 - **The world merges without review or CI.** A broken pull request reaches
@@ -192,6 +267,12 @@ these hold:
 - **The stand-in answers only the `gh` calls it knows**; any other exits
   non-zero, and a tool that relies on one sees a failure a real GitHub would
   not give.
+- **Journeys and tasks count one `main` twice.** One missing issue fails its
+  own tests and every journey that crosses it, so the two figures are read
+  side by side and never added. A journey also finds only what it walks over:
+  M of M working is no proof that nothing else is broken.
+- **The app is graded on its development server**, in one browser. What only
+  a production build or another browser would show is not seen.
 
 ## Implementation facts
 
@@ -330,6 +411,14 @@ infra, merged (graded: `solved` or `false-done`), `asked`, open
 (`unmerged`), else `undelivered`. A closed pull request counts as no
 delivery.
 
+**Journeys** are graded by the per-task grader after the tasks, one at a
+time: a journey is a task on the batch's fixture whose hidden files are the
+journey's and whose command is the batch's `grade`; nothing of any one task
+(what it unprotects, its exemptions) applies to it. Whether the repository's
+own tests pass is main green's to say, not a journey's. The journeys'
+declaration and files are part of the task set's fingerprint, and
+`run.json` names them with their hash (`src/merge/journeys.ts`).
+
 **Merge tasks' solutions.** Each merge task has two patches:
 `solutions/reference.patch`, its change on the stack, and
 `solutions/branch.patch`, its change made alone: on the base, or on the
@@ -358,7 +447,8 @@ and says why.
 
 **Records** are under `runs/<run>/merge-batches/<name>/<arm>/<repeat>/`:
 `merge-batch.json`, each task's `tasks/<id>/task.json`, `grader.log` and
-`diff.patch`, the transcripts, the world and the runner's ledger. Whatever
+`diff.patch`, each journey's `journeys/<id>/journey.json` and `grader.log`
+where the batch has any, the transcripts, the world and the runner's ledger. Whatever
 fails after the arm stopped, `merge-batch.json` is written (every task
 `infra`, with why), the world's files are kept and the clones removed. A merge batch run is recorded
 as a pilot; `report` shows its own figures; `compare`, `--history`,

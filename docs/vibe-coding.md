@@ -194,7 +194,8 @@ every issue settles only then.
 
 ## What is counted
 
-- **The score** and every other figure: by the same grading as every arm.
+- **The score** and every other figure, the journeys of an app delivery batch
+  included (docs/merge-batch.md): by the same grading as every arm.
 - **Person effort**, one definition for every arm (docs/fairness.md, "Person
   effort"): messages after the hand-over, times they had to look at the app,
   and how long they were needed (docs/figures.md, "Person effort"). An answer
@@ -223,6 +224,10 @@ Only on fixtures that say how a browser opens their app (`browser` in
 `fixture.yaml`). Anywhere else there is nothing to look at: a run or a merge
 batch that asks for the arm there is refused before anything is spent. It
 never becomes a run with that arm's tasks missing.
+
+Today that is two small applications written for Mihenk. What such tasks can
+say, and what they cannot, is in docs/fairness.md, "The running app"; with
+fewer than twenty held-out ones, no figure of this arm is a public one yet.
 
 ## What this cannot show
 
