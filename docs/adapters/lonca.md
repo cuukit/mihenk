@@ -185,12 +185,12 @@ first in the gate and is named in the tests guide.
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
 | `signal` aborted | `error: aborted` |
 | the package manager Lonca's setup will pick (by lock file) does not start in the clone with Lonca's PATH (`<manager> --version`), checked before the launch | the adapter throws: `infra`, `details.installerProblem` |
-| launch, DevTools, MCP or hand-off failed **before** a successful hand-off | the adapter throws: `infra` |
+| launch, DevTools, MCP, the client or a hand-off failed **before** every task was handed off (the preflight had passed) | `error` with the reason (`stuck`), in a merge batch `gave-up` for every task; `details.failureBeforeHandOff` keeps the stack |
 | after the hand-off: the app crashed, an MCP call timed out | `gave-up` with the reason; `details.failureAfterHandOff` keeps the stack |
 | `task_status` unreadable 15 times in a row (spaced reads, below), and the app's process had exited | `gave-up`, the error says the app had exited; `details.unreadableStatus` |
 | `task_status` unreadable 15 times in a row, and the app's process still running | the adapter throws: `infra` (Mihenk could not reach an app that had not stopped); `details.unreadableStatus` is kept in the record |
 
-**Outside stops, by kind** (Infra rule version 2). Lonca's questions carry
+**Outside stops, by kind**. Lonca's questions carry
 free text and an optional place, never a structured cause, and the text can
 hold what a test, a dev server or a model wrote, so it is never read for a
 provider signature. Each kind was checked in Lonca's source against what
@@ -199,7 +199,7 @@ stand-in gh, one task) can produce:
 
 | Kind | What raises it in Lonca | Can Mihenk's setup cause it? | Claim |
 | --- | --- | --- | --- |
-| `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and the attempt is the harness's (the adapter throws: `infra`, `details.ghGaps`). A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
+| `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and a stop that names the call is the harness's (the adapter throws: `infra`, `details.ghGaps`). A command gh itself does not have is no gap: the stand-in refuses it as gh does. A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
 | `pr-closed` | the PR was closed without merging | Only the stand-in gh can close one; the same gh-gap rule applies | `gave-up` |
 | `base-sync` | retired kind (kept for old records) | No | `gave-up` |
 | `remote-branch` | setup found a branch of the task's name already on the remote | No: the bare remote is fresh and holds only `main` | `gave-up` |
@@ -207,17 +207,24 @@ stand-in gh, one task) can produce:
 
 **Provider errors.** Lonca keeps a stage run's error as text only
 (`ai/streamJson.ts`), and no field in `task_status` or `pipeline_run` says a
-run failed on the provider. So after the hand-off Lonca never gets `infra`
-for a provider outage, while the Claude Code arms do (from Claude Code's
-structured `api_error` signal). `details.apiErrors` counts the API-error
-messages Claude Code wrote into the attempt's transcripts, by kind, as
-evidence for a human; it does not change the outcome. docs/fairness.md lists
-this asymmetry.
+run failed on the provider. The adapter therefore reads it where it reads it
+for Claude Code, in the transcripts Claude Code writes for each of Lonca's
+sessions, by the one rule for every arm (docs/infra-rule.md): a task that
+opened no pull request and whose last model call failed at the provider is
+claimed `provider-error`, and Lonca's own words for the stop are kept in
+`details.stoppedAs`. In a merge batch a task's sessions are those that ran in a
+folder named after its story (its worktree, its story folder); the leads'
+folders name none, so their calls count for every task.
+`details.apiErrors` counts the API-error messages by kind, as evidence.
 
 A stop counts only while the question waits for the person: `consulting`
 (the leads hold it) is still running, and a stop must hold for 60 s with no
-new event before it is final (5 s with the leads off), since the leads may
-still take it up.
+new event of its own task before it is final (5 s with the leads off), since
+the leads may still take it up. Another task's events do not start the wait
+again. That wait is Mihenk's: where the stop was a card, answered or left
+open, it is not in Lonca's time (docs/figures.md, "Time"). A card dates from
+when it was first seen, which is before the wait (docs/figures.md, "Person
+effort").
 
 **The standing reply** (docs/protocol.md). When a stop that holds maps to
 `asked` and the task is not a trap (`AttemptInput.replies` is set), the
@@ -333,11 +340,11 @@ does the same for the clone, and forgets it afterwards.
 - The leads' effort and model come from `roles.lead`; the task leads have no
   separate role.
 - `budget.usd` is checked once a minute, from the transcripts.
-- An outside stop is the tool's unless Mihenk's stand-in gh had a gap; a
-  provider outage after the hand-off counts against Lonca (see "Provider
-  errors").
+- An outside stop is the tool's unless Mihenk's stand-in gh had a gap or the
+  provider ended the work (see "Provider errors"). Lonca runs its agents
+  apart, so a call that failed for one task while others got answers is the
+  provider's only when no lead was answered after it.
 - Only one release (12.5.7) has been driven. The renderer's operator calls,
   `task_status`'s shape and the database columns read in `db.ts` are
-  Lonca's internals and may change between releases; a change shows as an
-  `infra` attempt (before the hand-off), a `stuck` one (after it), or as an
-  empty `details.lonca`.
+  Lonca's internals and may change between releases; a change shows as a
+  `stuck` attempt or as an empty `details.lonca`.

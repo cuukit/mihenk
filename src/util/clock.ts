@@ -1,7 +1,8 @@
 /**
  * A tool's time limit that stands still while Mihenk itself holds the tool up
- * (the simulated person looking at the app, docs/vibe-coding.md): what is
- * measured and what is capped is the tool's own time.
+ * (the simulated person looking at the app, docs/vibe-coding.md; the wait
+ * before a stop counts as one, docs/adapters/lonca.md): what is measured and
+ * what is capped is the tool's own time.
  */
 export class ToolClock {
   private timer: NodeJS.Timeout | undefined;
@@ -38,6 +39,17 @@ export class ToolClock {
       this.stood.push({ from: this.pausedAt, to: Date.now() });
       this.arm();
     };
+  }
+
+  /** A stretch that is over and was not the tool's: taken out of its time and given back to its limit. */
+  hold(from: number, to: number): void {
+    if (to <= from) return;
+    this.stood.push({ from, to });
+    this.left += to - from;
+    if (this.holds > 0 || this.stopped) return;
+    clearTimeout(this.timer);
+    this.left -= Date.now() - this.since;
+    this.arm();
   }
 
   /** How long it has stood still so far. */

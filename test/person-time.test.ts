@@ -32,4 +32,20 @@ describe('how long a person was needed', () => {
     expect(of({ outcome: 'asked' })).toBeNull();
     expect(of({ outcome: 'asked', neededMs: 9 })).toBe(9);
   });
+
+  it('does not read an earlier record that ended on an open card as zero, whatever the card or what ended it (abuse case)', () => {
+    const of = (o: Partial<AttemptRecord>) => neededOf(fakeRecord({ task: 'a', n: 1, outcome: 'stuck', arm: 'lonca', claim: 'gave-up', ...o }));
+    for (const kind of ['loop', 'retries', 'timeout', 'environment', 'e2e-unverified']) expect(of({ details: { questionKind: kind } }), kind).toBeNull();
+    // the budget ended it: only the last view of the task shows the card
+    const lastView = (status: string, question?: object) => ({ lastView: { stage: 'plan', status, round: 1, ...(question ? { question } : {}) } });
+    expect(of({ claim: 'timeout', details: lastView('looped', { kind: 'retries', text: 'x' }) })).toBeNull();
+    expect(of({ claim: 'timeout', details: lastView('active') })).toBe(0);
+    const paused = (cards: string[]) => ({ lastView: { ...lastView('paused', { kind: 'needs-human', text: 'x' }).lastView, pendingCards: cards }, questionKind: null });
+    expect(of({ details: paused(['question']) })).toBeNull();
+    expect(of({ details: paused([]) })).toBe(0);
+    // a stop that left no card, a delivered task and a record of today
+    expect(of({ details: { questionKind: null } })).toBe(0);
+    expect(of({ claim: 'done', details: lastView('looped', { kind: 'retries', text: 'x' }) })).toBe(0);
+    expect(of({ details: { questionKind: 'loop' }, neededMs: 7 })).toBe(7);
+  });
 });

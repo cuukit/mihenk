@@ -4,12 +4,13 @@ import type { Claim } from '../types.js';
  * What a Lonca stop means for Mihenk. Lonca's question kinds are listed in
  * its src/shared/pipeline.ts (QUESTION_KINDS); docs/adapters/lonca.md keeps
  * the same table with the reasons. After the hand-off every stop is the
- * tool's (`asked`, or `gave-up` with Lonca's own words kept): Lonca records no
- * structured cause that would tell a provider or Mihenk's setup apart, and its
- * question text can carry what a tool, a test or a dev server wrote, so it is
- * never read for one. The one exception is structural: a stop about the
- * outside (`environment`, `pr-closed`) after Lonca called Mihenk's stand-in
- * gh for something it has no fake for (gh-calls.jsonl `unknown`) is Mihenk's.
+ * tool's (`asked`, or `gave-up` with Lonca's own words kept): its question
+ * text can carry what a tool, a test or a dev server wrote, so it is never
+ * read for a cause. Two things take a stop from the tool, both read from
+ * records: the task's last model call failed at the provider (the adapters
+ * read it from the transcripts, ../provider.ts), and a stop about the outside
+ * (`environment`, `pr-closed`) that names a call Mihenk's stand-in gh has no
+ * fake for (gh-calls.jsonl `unknown`).
  * A kind missing here falls to `error` naming it, so a new kind in a release
  * is visible.
  */
@@ -93,6 +94,15 @@ export function verdictOf(view: TaskView, opts: { openPrIsDone?: boolean } = {})
   if (!known) return { kind: 'stopped', claim, error: `unknown Lonca question kind "${kind ?? 'none'}" at ${view.stage}/${view.status}: ${text}${evidence}`, questionKind: kind };
   if (claim === 'asked') return { kind: 'stopped', claim, question: text, questionKind: kind };
   return { kind: 'stopped', claim, error: `${kind}: ${text}${evidence}`, questionKind: kind, ...(GH_GAP_KINDS.has(kind ?? '') ? { harnessIfGhGap: true } : {}) };
+}
+
+/**
+ * The kind of the card a stop left for the person, or null: the question the
+ * stop is about, or one Lonca still shows beside a pause. A paused task whose
+ * question waits is `gave-up` like any pause, and needs a person all the same.
+ */
+export function openCard(view: TaskView, verdict: Extract<Verdict, { kind: 'stopped' }>): string | null {
+  return verdict.questionKind ?? (view.pendingCards.includes('question') ? (view.question?.kind ?? 'question') : null);
 }
 
 /** Reads task_status's answer, which nests the pipeline under `data` in some releases. */

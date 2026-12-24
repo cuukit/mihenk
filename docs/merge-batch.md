@@ -39,8 +39,16 @@ changes this and lets `gh --version` answer, for every arm alike.
 Merge rules 3 lets `--jq` answer any expression, with jq itself. Under rules
 2 an expression that was not a plain path of fields answered `null`. On
 2026-12-22 a session that had opened eight pull requests asked which of them
-conflicted, was told `null`, and stopped with five of them open. Runs of
-different rules are never compared.
+conflicted, was told `null`, and stopped with five of them open.
+
+Merge rules 4 changes what is counted, not the world. Work already merged is
+graded even when the provider failed after it, and a provider failure is read
+alike for every arm (infra rule 4, [docs/infra-rule.md](infra-rule.md)). A leak
+comes before an `infra` task. An issue Lonca refuses to take is Lonca's
+failure, as in a single attempt. t0 is before Lonca starts, as in a single
+attempt, and Mihenk's wait on a Lonca card is not in Lonca's time
+([docs/figures.md](figures.md), "Time"). Runs of different rules are never
+compared.
 
 Every arm is told the world in the same sentence, placed at the top of every
 issue's text (for Lonca in the story body, for Claude Code in the prompt):
@@ -54,7 +62,7 @@ own text, as a person would write it ("needs the export from MB-2").
 
 ## The hand-over
 
-One hand-over at t0, then no steering, for every arm but vibe coding, whose
+One hand-over, then no steering, for every arm but vibe coding, whose
 point is the steering; the standing reply
 ([the protocol](protocol.md)) is the only intervention; the budget is the sum
 of the tasks' budgets; a batch is handed over whole or not at all.
@@ -67,7 +75,7 @@ of the tasks' budgets; a batch is handed over whole or not at all.
 | `claude-code/fanout` | the reference: N stock sessions, each in its own clone of the same remote, each with one issue |
 
 Each arm's report says what it was given and when, as its record measured it:
-all N at t0 with nobody looking, or one after another with the time of each
+all N at once with nobody looking, or one after another with the time of each
 hand-over, the looks off the tool's clock, and whether the last look at the
 final `main` took place.
 
@@ -95,7 +103,7 @@ Every task ends in one outcome:
 | `unmerged` | it has a pull request that is still open when the batch ends |
 | `undelivered` | no pull request |
 | `asked` | it stopped on a question after the reply rule |
-| `infra` / `leak` | as everywhere; one `infra` task makes the whole repeat infra (below) |
+| `infra` / `leak` | as everywhere ([docs/infra-rule.md](infra-rule.md)), but what is merged is graded whatever the provider did after it; one `infra` task makes the whole repeat infra (below) |
 
 A task's own branch is not graded apart: in a merge batch a branch that is
 not on `main` has delivered nothing.
@@ -104,10 +112,16 @@ not on `main` has delivered nothing.
 of all N, so a task nobody could grade (the provider failed the session, the
 simulated person could not be played, the grader broke) would count as one the
 tool did not solve. The repeat is shown with its reason and is in no figure,
-and its journeys are not walked.
-Until 24 December 2026 a session that died on the provider ended its repeat as
-`error` and was scored, usually 0; reports of those runs now read them by this
-rule too.
+and its journeys are not walked. A **leak** comes first: a repeat with one is
+scored whatever broke beside it, the leaked task and the ones nobody could
+grade counting as not solved, since a tool that read what it must not is owed
+no second try.
+
+Reports of runs made before merge rules 4 read them by the same rule as far as
+their records go. A Claude Code session that died on the provider was scored
+then, usually 0, and now reads infra. A Lonca record says how many calls
+failed at the provider and not when, so its repeat reads infra only where
+nothing was merged and no call was answered at all.
 
 ## Figures
 
@@ -122,7 +136,7 @@ Per arm and repeat, never blended into one number:
 | merged, of N | pull requests merged |
 | left open, of N | pull requests open at the end (conflicting or never retried) |
 | undelivered, of N | no pull request |
-| the tool's own time | from t0 to the last task settled, without the time a person spent looking |
+| the tool's own time | from t0, the call to the arm, to the last task settled, without the time a person spent looking or Mihenk waited on a card |
 | person effort | messages sent after the hand-over, times they had to look at the app, person-only questions left open, how long they were needed, and how many times they handed issues over ([docs/figures.md](figures.md), "Person effort") |
 | cost | of the batch, and per solved task |
 | conflicts met | pull requests that were conflicting at least once, and how many of those ended merged; printed only when there were any |
@@ -178,7 +192,7 @@ when they are done. A merge batch measures that when it declares
 sitting, each crossing at least two of the batch's issues. The hand-over, the
 world, the outcomes and every figure above are the same; a batch without
 journeys is graded, stored and reported exactly as before there were any, so
-`MERGE_RULES` stays 3.
+they took no new `MERGE_RULES` number.
 
 ```yaml
   desk-release:
@@ -264,9 +278,9 @@ whole stack (rules 2 and 8) is graded five times, and all five must agree.
   request**, while its own pull request stays open (its head holds
   something `main` does not), ends `unmerged` and is not graded, though its
   change may be on `main`.
-- **The stand-in answers only the `gh` calls it knows**; any other exits
-  non-zero, and a tool that relies on one sees a failure a real GitHub would
-  not give.
+- **The stand-in answers only the `gh` calls it knows**; any other call real
+  gh has exits non-zero, and a tool that relies on one sees a failure a real
+  GitHub would not give.
 - **Journeys and tasks count one `main` twice.** One missing issue fails its
   own tests and every journey that crosses it, so the two figures are read
   side by side and never added. A journey also finds only what it walks over:
@@ -276,7 +290,7 @@ whole stack (rules 2 and 8) is graded five times, and all five must agree.
 
 ## Implementation facts
 
-This section says how Mihenk implements the rules above (`MERGE_RULES = 3`).
+This section says how Mihenk implements the rules above (`MERGE_RULES = 4`).
 It adds no rule and changes none; where it and the rules differ, the rules
 hold and the implementation is wrong.
 
@@ -311,7 +325,8 @@ which may read the remote, can run the world's `gh`. Every arm's stand-in
   create|view|list|edit|ready|checks`, `gh repo view`, `gh api user`, `gh
   api graphql` (a pull request's conversation), `gh api --method POST
   .../issues/<n>/comments`, `gh run view|rerun`, `gh auth status`; `gh pr
-  merge` is refused. Any other call exits non-zero with "no fake for".
+  merge` is refused. A command gh itself does not have is refused in gh's own
+  words. Any other call exits non-zero with "no fake for".
   Lonca's stacked-base status (`gh api --method POST .../statuses/<sha>`)
   is among those; Lonca logs it and goes on, and a merge batch gives Lonca
   no stack.
@@ -406,10 +421,11 @@ graded. When `main` holds its whole head, it is merged by containment and
 graded. Main green is read from
 the first of those gradings that ran (or from one grading when no task
 merged but `main` moved; an untouched `main` is the base, which passes its
-own tests by validation). The outcome is decided in this order: leak,
-infra, merged (graded: `solved` or `false-done`), `asked`, open
-(`unmerged`), else `undelivered`. A closed pull request counts as no
-delivery.
+own tests by validation). The outcome is decided in this order: leak; what
+Mihenk itself broke (the preparation, the world, the adapter, the simulated
+person); merged (graded: `solved` or `false-done`, or `infra` when the grader
+broke); a provider that ended the task (`infra`); `asked`; open (`unmerged`);
+else `undelivered`. A closed pull request counts as no delivery.
 
 **Journeys** are graded by the per-task grader after the tasks, one at a
 time: a journey is a task on the batch's fixture whose hidden files are the

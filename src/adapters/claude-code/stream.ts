@@ -1,3 +1,4 @@
+import { NOT_PROVIDER } from '../provider.js';
 import type { ModelUsage } from '../types.js';
 
 /**
@@ -194,9 +195,6 @@ export function callUsage(
     .filter((u) => u.input + u.output + u.cacheCreate + u.cacheRead > 0);
   return { usage, reportedCostUsd: reported !== null && prev.costUsd !== null ? Math.max(0, reported - prev.costUsd) : reported, cumulative: true };
 }
-
-/** API error kinds Claude Code reports that are the tool's or the model's own doing, not the provider's. */
-const NOT_PROVIDER = new Set(['invalid_request', 'max_output_tokens']);
 
 /**
  * A provider failure, read from Claude Code's structured fields only: the

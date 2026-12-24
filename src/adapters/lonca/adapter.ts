@@ -14,6 +14,7 @@ import { toolStarted } from '../../util/private.js';
 import { FIXED_ENV } from '../env.js';
 import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
+import { endedByProvider, modelCallsIn } from '../provider.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage, PersonAct } from '../types.js';
 import { toolEnv } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
@@ -27,6 +28,7 @@ import { claudeProfile, loncaPath, which, withRealpaths, type ClaudeProfile } fr
 import { installShim } from './install.js';
 import { installerProblem, loncaManager } from './preflight.js';
 import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
+import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
@@ -374,7 +376,7 @@ export class LoncaAdapter implements Adapter {
 
   private async runOnce(input: AttemptInput): Promise<AttemptResult> {
     const started = Date.now();
-    const deadline = started + input.budget.minutes * 60_000;
+    let deadline = started + input.budget.minutes * 60_000;
     const versions = await this.versions();
     const toolVersion = `Lonca ${versions.lonca}`;
     const L = layout(input.attemptDir);
@@ -393,7 +395,7 @@ export class LoncaAdapter implements Adapter {
     const details: Record<string, unknown> = {
       conditions: {
         permissions: 'auto for stage agents', delivery: 'open PR',
-        providerErrors: 'tool failure after hand-off', capEnforcement: 'periodic transcript check',
+        providerErrors: 'structured signal', capEnforcement: 'periodic transcript check',
       },
       leads,
       autonomy: leads ? 'autopilot' : 'assistant',
@@ -475,6 +477,13 @@ export class LoncaAdapter implements Adapter {
     const replies: AttemptReply[] = [];
     const replyLog: Record<string, unknown>[] = [];
     const acts: PersonAct[] = [];
+    let stopSeen: StopSeen | null = null;
+    /** The wait on a stop that was a card is Mihenk's, not Lonca's: out of its time, and given back to its limit. */
+    const offHold = (s: StopSeen) => {
+      const now = Date.now();
+      input.offClock?.(s.since, now);
+      deadline += now - s.since;
+    };
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
 
@@ -519,7 +528,6 @@ export class LoncaAdapter implements Adapter {
       acts.push({ kind: 'handover', at: handedAt, issues: [input.issue.key] });
 
       const settleMs = this.opts.settleMs ?? (leads ? 60_000 : 5_000);
-      let stopSeen: { key: string; since: number } | null = null;
       let verdict: Verdict = { kind: 'running' };
       let lastBudgetCheck = Date.now();
       for (;;) {
@@ -576,8 +584,7 @@ export class LoncaAdapter implements Adapter {
         }
         if (verdict.kind === 'stopped') {
           // The leads may still take the stop up; only a stop that holds is final.
-          const key = `${view.stage}|${view.status}|${verdict.questionKind}|${view.question?.text ?? ''}`;
-          if (!stopSeen || stopSeen.key !== key || fresh.length > 0) stopSeen = { key, since: Date.now() };
+          stopSeen = seeStop(stopSeen, view, verdict, movedIn(fresh, STORY_KEY));
           if (Date.now() - stopSeen.since >= settleMs) {
             // A question on an ordinary task gets the standing reply through the card, where Lonca lets an assistant answer it (docs/protocol.md, rule 3).
             if (verdict.claim === 'asked' && input.replies) {
@@ -585,13 +592,13 @@ export class LoncaAdapter implements Adapter {
               replyLog.push(r.log);
               if (r.replied) {
                 acts.push({ kind: 'answer', at: Date.now() });
+                offHold(stopSeen);
                 stopSeen = null;
                 continue;
               }
               details.replyStop = r.why;
             }
             claim = verdict.claim;
-            if (claim === 'asked') acts.push({ kind: 'question', at: stopSeen.since });
             question = verdict.question;
             error = verdict.error;
             details.questionKind = verdict.questionKind;
@@ -634,6 +641,10 @@ export class LoncaAdapter implements Adapter {
         details.failureBeforeHandOff = err.stack ?? err.message;
       }
     } finally {
+      if (claim !== 'done' && stopSeen?.card) {
+        acts.push(...leftOpen(stopSeen));
+        offHold(stopSeen);
+      }
       await op?.close().catch(() => undefined);
       renderer?.close();
       // 5. Stop the app, keep what is worth reading, forget the Claude entries.
@@ -662,6 +673,15 @@ export class LoncaAdapter implements Adapter {
       throw harness;
     }
 
+    // nothing was delivered: whether the provider ended it is read from the calls themselves, whatever Lonca says of its stop
+    const capGraded = budgetCapped !== null && finished.branch.name !== null;
+    const provider = claim === 'done' || capGraded || error === 'aborted' ? null : endedByProvider(await modelCallsIn([L.claudeTranscripts]));
+    if (provider) {
+      details.stoppedAs = { claim, ...(error ? { error } : {}), ...(question ? { question } : {}) };
+      claim = 'provider-error';
+      error = `Lonca's last model call failed at the provider: ${provider}`;
+    }
+
     const where = finished.branch.where;
     const base: Omit<AttemptResult, 'claim'> = {
       branch: finished.branch.name,
@@ -674,7 +694,7 @@ export class LoncaAdapter implements Adapter {
       acts,
     };
     if (claim === 'asked') return { ...base, claim, ...(question ? { question } : {}) };
-    if (budgetCapped) {
+    if (budgetCapped && !provider) {
       details.endedBy = 'budget-cap';
       details.budgetCap = budgetCapped;
       if (finished.branch.name) return { ...base, claim: 'done' };

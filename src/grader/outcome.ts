@@ -40,12 +40,13 @@ export type Decision = { outcome: Outcome; reason: string };
 /**
  * Map one attempt to its outcome. The order is the rule: a leak voids
  * everything, infra is next, then the claim, then the grader's findings.
- * docs/infra-rule.md (rule version 3, `INFRA_RULE_VERSION`) states it in
+ * docs/infra-rule.md (rule version 4, `INFRA_RULE_VERSION`) states it in
  * words. `infra` is only: a failure before the tool was given the task (the
- * workspace, or the adapter's preflight), a
- * provider failure the adapter identified from a structured signal
- * (`provider-error`), Mihenk's own grader failing, or an install that fails
- * on the untouched base too.
+ * workspace, or the adapter's preflight), a task that delivered nothing and
+ * whose last model call failed at the provider (`provider-error`, read by one
+ * rule for every arm: adapters/provider.ts), Mihenk's own grader failing (a
+ * disk measured as full among it), or an install that fails on the untouched
+ * base too.
  */
 export function decideOutcome(i: OutcomeInput): Decision {
   if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.startsWith('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };

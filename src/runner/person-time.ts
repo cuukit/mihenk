@@ -1,3 +1,4 @@
+import { openCard, verdictOf, type TaskView } from '../adapters/lonca/claim.js';
 import type { PersonAct } from '../adapters/types.js';
 import type { AttemptRecord } from './types.js';
 
@@ -25,5 +26,14 @@ export function personTime(acts: readonly PersonAct[] | undefined): PersonTime |
   };
 }
 
+/** Whether an earlier Lonca record ended with a card open, whatever kind and whatever ended it: named in the record, or in the last view of the task. */
+function cardOpen(r: AttemptRecord): boolean {
+  if (r.claim === 'done') return false;
+  if (r.details?.questionKind) return true;
+  const view = r.details?.lastView as TaskView | null | undefined;
+  const v = view ? verdictOf(view) : null;
+  return v?.kind === 'stopped' && openCard({ ...view!, pendingCards: view!.pendingCards ?? [] }, v) !== null;
+}
+
 /** How long a person was needed in one attempt; a record made before it was measured says so only where nothing at all was asked of one. */
-export const neededOf = (r: AttemptRecord): number | null => r.neededMs ?? (r.replies?.length || r.person || r.outcome === 'asked' ? null : 0);
+export const neededOf = (r: AttemptRecord): number | null => r.neededMs ?? (r.replies?.length || r.person || r.outcome === 'asked' || cardOpen(r) ? null : 0);

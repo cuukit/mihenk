@@ -20,6 +20,7 @@ import { claudeProfile, withRealpaths } from '../lonca/paths.js';
 import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit } from '../profile.js';
+import { sessionEndedByProvider } from '../provider.js';
 import { renderRepoFacts, repoFacts } from '../repo-facts.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { AttemptReply, BatchAdapter, BatchEnd, BatchInput, BatchResult, BatchTaskInput, BatchTaskResult, Claim, Fixture, ModelUsage, PersonAct } from '../types.js';
@@ -357,6 +358,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
     const endMs = toolNow();
 
     const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    mainFail = (await sessionEndedByProvider(mainFail, path.join(transcripts, 'session'))) ?? mainFail;
     const ghIntact = (await binFingerprint(ghBin)) === ghPrint;
     const forget = await this.forget(profile, own, sessionId);
     const fromTranscripts = copied.length ? await usageOfDir(path.join(transcripts, 'session')) : null;

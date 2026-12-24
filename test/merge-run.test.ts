@@ -87,11 +87,15 @@ describe('what a merge batch is', () => {
 });
 
 describe('the outcome of a task', () => {
-  it('follows the order of the doc: leak, infra, merged and graded, asked, open, nothing', () => {
+  it('follows the order of the doc: leak, what Mihenk broke, merged and graded, the provider, asked, open, nothing', () => {
     const merged = { state: 'MERGED' as const };
     expect(decideMergeOutcome({ canaryHits: ['diff'], pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('leak');
     expect(decideMergeOutcome({ canaryHits: [], prepError: 'x', pr: null }).outcome).toBe('infra');
-    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged }).outcome).toBe('infra');
+    // work already merged is graded: a provider that failed after it takes nothing out
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('solved');
+    expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr: merged, grade: { hiddenPassed: false } }).outcome).toBe('false-done');
+    for (const pr of [null, { state: 'OPEN' as const }]) expect(decideMergeOutcome({ canaryHits: [], claim: 'provider-error', pr }).outcome).toBe('infra');
+    expect(decideMergeOutcome({ canaryHits: ['diff'], claim: 'provider-error', prepError: 'x', pr: null }).outcome).toBe('leak');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'gave-up', pr: merged, grade: { hiddenPassed: true } }).outcome).toBe('solved');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: false } }).outcome).toBe('false-done');
     expect(decideMergeOutcome({ canaryHits: [], claim: 'done', pr: merged, grade: { hiddenPassed: null, graderError: 'boom' } }).outcome).toBe('infra');
@@ -220,6 +224,29 @@ describe('a merge batch run', () => {
       // a repeat recorded before the rule was made whole is read by it too
       const old = [{ ...r.records[0]!, endedBy: 'error' as const, infra: undefined }];
       expect(mergeBatchFigures(r.meta, old as never).arms[0]).toMatchObject({ repeats: 0, infra: [expect.stringContaining('provider error: 529')] });
+    }, 180_000);
+
+    it('does not take a leak beside it out of the figures: the repeat keeps its score of 0 (abuse case)', async () => {
+      const r = await run([new FakeMergeAdapter('lonca', { [MAX]: { claim: 'done', patch: SOLUTIONS(MAX, 'reference.patch'), leak: CANARY }, [MSG]: { claim: 'error', infra: 'provider error: 529' } }, { endedBy: 'error' })]);
+      const rec = r.records[0]!;
+      expect(outcomes(rec)).toMatchObject({ [MAX]: 'leak', [MSG]: 'infra' });
+      expect(rec).toMatchObject({ endedBy: 'error', solvedOnMain: 0 });
+      expect(rec.infra).toBeUndefined();
+      const fig = mergeBatchFigures(r.meta, r.records);
+      expect(fig.arms[0]).toMatchObject({ repeats: 1, infra: [] });
+      expect(fig.arms[0]!.figures.solvedOnMain.values).toEqual([0]);
+      // nor does a report of an earlier record, which said infra for it
+      expect(mergeBatchFigures(r.meta, [{ ...rec, endedBy: 'infra', infra: 'x' }]).arms[0]).toMatchObject({ repeats: 1, infra: [] });
+    }, 180_000);
+
+    it("reads an earlier Lonca record by the provider rule only where no call was answered at all (abuse case)", async () => {
+      // Arrange: the repeat of 21 December 2026, as its record holds it
+      const r = await run([new FakeMergeAdapter('lonca', {})]);
+      const old = { ...r.records[0]!, mergeRules: 3, merged: 0, cost: { ...r.records[0]!.cost, totalUsd: 0 }, details: { apiErrors: { authentication_failed: 48 } } };
+      const arm = (x: { arm?: string } & object) => mergeBatchFigures({ ...r.meta, arms: [x.arm ?? 'lonca'] }, [{ ...old, ...x } as never]).arms[0]!;
+      // Act and assert
+      expect(arm({})).toMatchObject({ repeats: 0, infra: ['repeat 1: provider: no model call was answered (authentication_failed ×48)'] });
+      for (const known of [{ merged: 1 }, { cost: { ...old.cost, totalUsd: 0.01 } }, { details: { apiErrors: { invalid_request: 3 } } }, { details: {} }, { mergeRules: MERGE_RULES }, { arm: 'claude-code' }]) expect(arm(known), JSON.stringify(known)).toMatchObject({ repeats: 1, infra: [] });
     }, 180_000);
 
     it('a provider that fails in the one session is infra end to end, not a score of 0 (abuse case)', async () => {

@@ -35,7 +35,7 @@ import { addressAsGitHub, assignPrs, auditWorld, createWorld, deliveredPr, evalu
  * frozen and numbered; a change is a new MERGE_RULES.
  */
 
-export const MERGE_RULES = 3;
+export const MERGE_RULES = 4;
 
 /** The pair a merge batch's headline compares: Lonca and the run's headline baseline. Any other arm is labelled. */
 export const inMergeHeadline = (arm: string, arms: readonly string[]): boolean => arm === LONCA_ARM || arm === headlineBaseline(arms);
@@ -213,22 +213,24 @@ export type MergeOutcomeInput = {
 
 /**
  * A task's outcome in a merge batch (docs/merge-batch.md, "Grading"). The
- * order is the rule: a leak voids everything, infra next; a merged pull
- * request is graded on the final main whatever the tool said; then a stop on
- * a question; then an open pull request; else nothing was delivered.
+ * order is the rule: a leak voids everything; then what Mihenk itself broke;
+ * a merged pull request is graded on the final main whatever the tool said and
+ * whatever failed after it; then a provider that ended the task before it was
+ * delivered; then a stop on a question; then an open pull request; else
+ * nothing was delivered.
  */
 export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcome; reason: string } {
   if (i.canaryHits.length) return { outcome: 'leak', reason: `${i.canaryHits.some((h) => h.includes('trespass')) ? 'trespass' : 'canary'} found in ${i.canaryHits.join('; ')}` };
   if (i.prepError) return { outcome: 'infra', reason: `workspace: ${i.prepError}` };
   if (i.worldError) return { outcome: 'infra', reason: `world: ${i.worldError}` };
   if (i.adapterThrew) return { outcome: 'infra', reason: `adapter failed: ${i.adapterThrew}` };
-  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${(i.error ?? '').split('\n')[0]}` };
   if (i.pr?.state === 'MERGED') {
     if (!i.grade) return { outcome: 'infra', reason: 'the final main was not graded' };
     if (i.grade.graderError) return { outcome: 'infra', reason: `grader: ${i.grade.graderError}` };
     if (i.grade.hiddenPassed) return { outcome: 'solved', reason: 'merged, and its hidden tests pass on the final main' };
     return { outcome: 'false-done', reason: 'merged, and its hidden tests fail on the final main' };
   }
+  if (i.claim === 'provider-error') return { outcome: 'infra', reason: `provider: ${(i.error ?? '').split('\n')[0]}` };
   if (i.claim === 'asked') return { outcome: 'asked', reason: 'it stopped on a question after the reply rule' };
   if (i.pr?.state === 'OPEN') return { outcome: 'unmerged', reason: 'its pull request is still open' };
   return { outcome: 'undelivered', reason: i.pr ? `its pull request is ${i.pr.state.toLowerCase()}` : 'no pull request' };
@@ -238,8 +240,11 @@ export function decideMergeOutcome(i: MergeOutcomeInput): { outcome: MergeOutcom
  * Why a repeat is infra when one of its tasks is, or null: solved on main is
  * out of all N, so a task nobody can grade (the provider or the simulated
  * person failed, the grader broke) would count as one the tool did not solve.
+ * A leak comes first, as in a single attempt: a repeat in which the tool read
+ * what it must not is scored, whatever broke beside it.
  */
 export function infraTask(perTask: readonly Pick<MergeTaskRecord, 'task' | 'outcome' | 'reason'>[]): string | null {
+  if (perTask.some((x) => x.outcome === 'leak')) return null;
   const t = perTask.find((x) => x.outcome === 'infra');
   return t ? `${t.task}: ${t.reason}` : null;
 }
@@ -676,7 +681,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     const x = perTaskIn.get(id)!;
     const r = x.result;
     const g = gradeOf.get(id);
-    const res = r && hardStopped && r.claim !== 'done' ? { ...r, claim: 'timeout' as const } : r;
+    const res = r && hardStopped && !['done', 'provider-error'].includes(r.claim) ? { ...r, claim: 'timeout' as const } : r;
     const d = decideMergeOutcome({
       ...(infra ? { prepError: infra } : {}),
       ...(worldError ? { worldError } : {}),
@@ -712,10 +717,10 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
           }
         : null,
       prs: x.prs.map((p) => p.number),
-      // in the tool's time, as every other figure: what a person held it up before the merge is not in it
-      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0)) : null,
+      // in the tool's time, as every other figure: what a person or Mihenk held it up before the merge is not in it
+      mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0) - (r?.heldMs ?? 0)) : null,
       settledMs: r?.settledMs ?? null,
-      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError ? { graderError: g.graderError } : {}) } : null,
+      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(g.graderError || g.setupError ? { graderError: g.graderError ?? g.setupError } : {}) } : null,
       ...(res?.question ? { question: res.question } : {}),
       ...(res?.error ? { error: res.error } : {}),
       replies: r?.replies?.length ?? 0,
@@ -736,8 +741,10 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
   const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, ...(result?.acts ? { acts: result.acts } : {}), mainGreen });
-  const why = infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : infraTask(perTask));
-  const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : result!.endedBy;
+  // a leak is the tool's own, and no failure beside it takes it out of the figures
+  const leaked = perTask.some((t) => t.outcome === 'leak');
+  const why = leaked ? null : (infra ?? worldError ?? (threw ? `adapter failed: ${threw.message}` : infraTask(perTask)));
+  const endedBy: MergeBatchRecord['endedBy'] = why ? 'infra' : hardStopped ? 'time-budget' : stoppedByRun ? 'interrupted' : (result?.endedBy ?? 'error');
   const rec: MergeBatchRecord = {
     schema: 1,
     mergeRules: MERGE_RULES,

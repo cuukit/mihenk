@@ -199,11 +199,20 @@ named.
 - **Permissions.** The Claude Code arms bypass permissions; Lonca's stage
   agents run in `auto` mode, where Claude Code may refuse an action. This
   favours the baseline.
-- **Provider outages after the hand-off.** Claude Code reports an API error
-  in a structured field, so a Claude Code attempt that dies on the provider is
-  `infra` and retried. Lonca records only error text, so after the hand-off a
-  provider outage is Lonca's failure (`stuck`). This counts against Lonca.
-  `details.apiErrors` shows how often it happened.
+- **Provider outages.** One rule reads them for both sides, from the
+  transcripts Claude Code writes (docs/infra-rule.md): a task that delivered
+  nothing and whose last model call failed at the provider is `infra`. What
+  differs is what a failure stops. It ends a Claude Code session, and with it
+  everything still open. Lonca's agents run apart, so one may fail while others
+  go on; in a merge batch such a task stays Lonca's failure when a lead was
+  answered after it. This counts against Lonca.
+- **Whose clock.** What Mihenk itself waits for is on neither side's clock:
+  the person's looks, and the 60 seconds a Lonca card must hold before Mihenk
+  takes it as one. What the tools do is on theirs. Lonca's start is, as the
+  start of every `claude` call is, and so is the install of each of its
+  worktrees, which a Claude Code arm does not need: it works in the clone
+  Mihenk installed before the clock started. This counts against Lonca
+  (docs/figures.md, "Time").
 - **Usage.** Both arms are counted from transcripts the same way; neither
   includes Claude Code's background small-model calls. The baseline's
   CLI-reported figure is kept as a cross-check.

@@ -392,7 +392,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
     const release = toolStarted();
     const start = performance.now();
     try {
-      t.result = await adapter.run({ ...input, signal: ac.signal, pauseClock: () => clock.pause() });
+      t.result = await adapter.run({ ...input, signal: ac.signal, pauseClock: () => clock.pause(), offClock: (from, to) => clock.hold(from, to) });
       t.resultBeforeStop = !ctx.signal.aborted;
     } catch (e) {
       t.adapterThrew = (e as Error).message;
@@ -404,7 +404,7 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       clock.stop();
       ctx.signal.removeEventListener('abort', onRunAbort);
     }
-    if (t.result && hardStopped) t.result = { ...t.result, claim: 'timeout' };
+    if (t.result && hardStopped && t.result.claim !== 'provider-error') t.result = { ...t.result, claim: 'timeout' };
     await collectTry(ctx, t, ws);
   } catch (e) {
     t.adapterThrew ??= `mihenk: ${(e as Error).message}`;

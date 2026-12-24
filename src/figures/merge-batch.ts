@@ -1,3 +1,4 @@
+import { NOT_PROVIDER } from '../adapters/provider.js';
 import { inMergeHeadline, infraTask, type MergeBatchRecord } from '../merge/run.js';
 import type { HandOver } from '../runner/person-time.js';
 import { protocolOf, supersededBanner } from '../runner/protocol.js';
@@ -158,8 +159,8 @@ function valueOf(r: MergeBatchRecord, k: MergeFigureKey): number | null {
     case 'personOnlyOpen':
       return r.personActions.personOnlyOpen;
     case 'personNeededMs':
-      // an earlier record holds no times: only what nobody had to come back for is known
-      return r.personActions.neededMs ?? (r.personActions.replies || r.personActions.looks || r.personActions.personOnlyOpen || r.perTask.some((t) => t.outcome === 'asked') ? null : 0);
+      // an earlier record holds no times: only what nobody had to come back for is known, and a Lonca task that did not end done may have left a card
+      return r.personActions.neededMs ?? (r.personActions.replies || r.personActions.looks || r.personActions.personOnlyOpen || r.perTask.some((t) => t.outcome === 'asked' || (r.arm === 'lonca' && r.mergeRules < 4 && !t.claimedDone)) ? null : 0);
     case 'handOvers':
       return r.personActions.handOvers?.length ?? null;
     case 'costUsd':
@@ -189,8 +190,22 @@ function figureOver(values: (number | null)[], o: { seed?: number; resamples?: n
   return { values, mean: m, interval: percentileInterval(means) };
 }
 
-/** Why a repeat is infra, or null. A record written before one infra task made the whole repeat infra (merge/run.ts, infraTask) is read by the same rule. */
-const infraOf = (r: MergeBatchRecord): string | null => (r.endedBy === 'infra' ? (r.infra ?? 'infra') : infraTask(r.perTask));
+/**
+ * A provider failure in a Lonca record made before the rule was read for every
+ * arm (merge rules 4): it holds how many calls failed and not when, so only a
+ * repeat in which no call was ever answered is known to be one.
+ */
+function unansweredByProvider(r: MergeBatchRecord): string | null {
+  if (r.arm !== 'lonca' || r.mergeRules >= 4 || r.merged > 0 || r.cost.totalUsd !== 0) return null;
+  const kinds = Object.entries((r.details?.apiErrors ?? {}) as Record<string, number>).filter(([k, n]) => n > 0 && !NOT_PROVIDER.has(k));
+  return kinds.length ? `provider: no model call was answered (${kinds.map(([k, n]) => `${k} ×${n}`).join(', ')})` : null;
+}
+
+/** Why a repeat is infra, or null. Records of earlier merge rules are read by the same rule: a leak first, then one infra task makes the whole repeat infra (merge/run.ts, infraTask). */
+function infraOf(r: MergeBatchRecord): string | null {
+  if (r.perTask.some((t) => t.outcome === 'leak')) return null;
+  return r.endedBy === 'infra' ? (r.infra ?? 'infra') : (infraTask(r.perTask) ?? unansweredByProvider(r));
+}
 
 export function mergeBatchFigures(meta: RunMeta, records: MergeBatchRecord[], o: { seed?: number; resamples?: number } = {}): MergeRunFigures {
   if (!meta.mergeBatch) throw new Error(`run ${meta.id} is not a merge batch run`);

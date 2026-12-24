@@ -15,6 +15,7 @@ import type { TaskRepo } from '../src/tasks/types.js';
 import { git } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { EXAMPLES, tempDir } from './helpers/env.js';
+import { writeSession } from './helpers/transcripts.js';
 
 /*
  * The Lonca adapter past the launch, with the app and its channels stood in
@@ -331,5 +332,110 @@ describe('the standing reply through Lonca\'s cards', () => {
     const { result } = await attempt(() => h, { replies: REPLIES }, { settleMs: 0 });
     expect(result).toMatchObject({ claim: 'asked', replies: [] });
     expect(result.details?.replyStop).toMatch(/answer_card refused: This question is the person's/);
+  });
+});
+
+/** A Lonca whose task stops on this question and stays there; `before` runs at the first status read. */
+const stoppedOn = (kind: string, before: () => Promise<void> = async () => undefined) =>
+  harness(async (n) => {
+    if (n === 1) await before();
+    return ok({ pipeline: { stage: 'implement', status: 'looped', round: 2, question: { kind, data: { text: 'API Error: 529 Overloaded' } } } });
+  });
+
+describe("a provider's failure under Lonca", () => {
+  const now = Date.now();
+
+  it('makes the stop the provider\'s whatever Lonca says of it, and keeps its words', async () => {
+    for (const kind of ['loop', 'needs-human', 'environment']) {
+      // Act: the last call of the one session failed
+      const { result } = await attempt((w) => stoppedOn(kind, () => writeSession(w.repoDir, [[now, null], [now + 1, 'authentication_failed']])), {}, { settleMs: 0 });
+      // Assert
+      expect(result, kind).toMatchObject({ claim: 'provider-error', error: "Lonca's last model call failed at the provider: authentication_failed", details: { stoppedAs: { claim: kind === 'needs-human' ? 'asked' : 'gave-up' } } });
+      await ws?.cleanup();
+      ws = undefined;
+    }
+  });
+
+  it('ends an attempt that ran out of time on it', async () => {
+    const working = (w: Workspace) =>
+      harness(async (n) => {
+        if (n === 1) await writeSession(w.repoDir, [[now, 'server_error']]);
+        return ok({ pipeline: { stage: 'plan', status: 'active', round: 1 } });
+      });
+    const { result } = await attempt(working, { budget: { minutes: 0.06 } });
+    expect(result).toMatchObject({ claim: 'provider-error', details: { stoppedAs: { claim: 'timeout' } } });
+  });
+
+  it('is no excuse where the provider answered again, where only the words say so, or where the pull request is open (abuse case)', async () => {
+    const calls = async (w: Workspace, c: [number, string | null][]) => void (await writeSession(w.repoDir, c));
+    const again = await attempt((w) => stoppedOn('loop', () => calls(w, [[now, 'server_error'], [now + 1, null]])), {}, { settleMs: 0 });
+    expect(again.result.claim).toBe('gave-up');
+    await ws?.cleanup();
+    const words = await attempt((w) => stoppedOn('loop', () => calls(w, [[now, null]])), {}, { settleMs: 0 });
+    expect(words.result.claim).toBe('gave-up');
+    await ws?.cleanup();
+    const open = await attempt((w) =>
+      harness(async () => {
+        await calls(w, [[now, null], [now + 1, 'server_error']]);
+        return ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } });
+      }),
+    );
+    expect(open.result.claim).toBe('done');
+  });
+});
+
+describe('a card Lonca leaves open', () => {
+  it('needed a person, whatever it is about', async () => {
+    for (const kind of ['needs-human', 'loop', 'retries', 'timeout', 'environment', 'e2e-unverified']) {
+      const { result } = await attempt(() => stoppedOn(kind), {}, { settleMs: 300 });
+      expect(result.acts!.map((a) => a.kind), kind).toEqual(['handover', 'question']);
+      // from when it was first seen, not from when Mihenk had waited on it
+      expect(personTime(result.acts)!.neededMs, kind).toBeLessThan(300);
+      await ws?.cleanup();
+      ws = undefined;
+    }
+  });
+
+  it('counts also when the budget ends the attempt before the wait is over, and a stop with no card does not (abuse case)', async () => {
+    const { result } = await attempt(() => stoppedOn('needs-human'), { budget: { minutes: 0.06 } }, { settleMs: 60_000 });
+    expect(result.claim).toBe('timeout');
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
+    await ws?.cleanup();
+    const paused = await attempt(() => harness(async () => ok({ pipeline: { stage: 'plan', status: 'paused', round: 1, pause: { by: 'person' } } })), {}, { settleMs: 0 });
+    expect(paused.result.claim).toBe('gave-up');
+    expect(paused.result.acts!.map((a) => a.kind)).toEqual(['handover']);
+  });
+
+  it("the wait on it is out of Lonca's time and given back to its limit; a stop Lonca's leads took up is Lonca's time (abuse case)", async () => {
+    // Arrange
+    const out: { from: number; to: number }[] = [];
+    const offClock = (from: number, to: number) => void out.push({ from, to });
+    const limitMs = 5_000;
+    const { h } = asking(question());
+    const inner = await h.connectOperator!('', '');
+    let launched = Infinity;
+    // once answered, Lonca works on until its limit counted from its start is over
+    const op: Operator = {
+      ...inner,
+      call: async (name, args = {}) => {
+        const a = await inner.call(name, args);
+        const view = a.data as { pipeline?: { stage: string } } | null;
+        return name === 'task_status' && view?.pipeline?.stage === 'watch' && Date.now() < launched + limitMs ? ok({ pipeline: { stage: 'implement', status: 'active', round: 1 } }) : a;
+      },
+    };
+    // Act
+    const { result } = await attempt(() => ({ ...h, launch: async () => void (launched = Date.now()), connectOperator: async () => op }), { replies: REPLIES, offClock, budget: { minutes: limitMs / 60_000 } }, { settleMs: 2_500 });
+    // Assert
+    expect(result.claim).toBe('done');
+    expect(out).toHaveLength(1);
+    expect(out[0]!.to - out[0]!.from).toBeGreaterThanOrEqual(2_500);
+    expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'answer']);
+    // a stop that went away by itself
+    out.length = 0;
+    await ws?.cleanup();
+    const taken = await attempt(() => harness(async (n) => (n < 3 ? ok({ pipeline: { stage: 'plan', status: 'looped', round: 1, question: { kind: 'loop', data: { text: 'x' } } } }) : ok({ pipeline: { stage: 'watch', status: 'active', round: 1 } }))), { offClock }, { settleMs: 60_000 });
+    expect(taken.result.claim).toBe('done');
+    expect(taken.result.acts!.map((a) => a.kind)).toEqual(['handover']);
+    expect(out).toEqual([]);
   });
 });

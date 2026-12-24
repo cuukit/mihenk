@@ -72,11 +72,14 @@ computation reads them.
 - **How long a person was needed**: from the hand-over to the last thing they
   had to do. That is a message sent, a look at the app (its end), the next
   issue given, or a question answered. A question nobody answered counts up to
-  the moment it was put, since a person was needed at least until then. It is
-  wall time, a person's looking included, so it can be longer than the tool's
-  own time.
+  the moment it was put, since a person was needed at least until then. Every
+  card Lonca leaves open is one, whatever it is about (a loop, retries, a
+  limit, an environment, an E2E check nobody could verify, or a question it
+  still shows beside a pause) and whatever ended the attempt, the budget
+  included. It is wall time, a person's looking
+  included, so it can be longer than the tool's own time.
 - **Hand-overs**, in a merge batch: how many times issues were given, with the
-  issues and the time of each. All of them at t0 is one hand-over, however many
+  issues and the time of each. All of them in one go is one hand-over, however many
   calls it takes; an issue given after the tool had stopped is another.
 
 A side nobody had to come back to reads **zero**. It says for how long someone
@@ -88,19 +91,44 @@ model takes.
 
 Stored as `neededMs` on an attempt and in `personActions` (`neededMs`,
 `handOvers`) of a merge batch. Records made before it was measured (24 December
-2026) read 0 where nothing was asked of anyone, and "not recorded" otherwise:
-an arm with one such attempt shows no mean, since the attempts left would all be
+2026) read 0 where nothing was asked of anyone, and "not recorded" otherwise,
+also where Lonca stopped on a card or, in a merge batch, where a Lonca task did
+not end done, since those records do not say whether it left one: an arm with
+one such attempt shows no mean, since the attempts left would all be
 zeros.
 
 ## Time
 
 The time a report shows is **the tool's own**: from the call to the arm until it
-returned, without preparation and grading and without the time a person spent
-looking, which stops the tool's clock (`toolMs`). Attempts made before it was
+returned, without preparation and grading and without what Mihenk itself held
+it up for, which stops the tool's clock (`toolMs`). Attempts made before it was
 recorded have their wall time only, preparation and grading in it; the label
 then says "wall time", or that the two are mixed. In a merge batch it runs from
-t0 to the last task settled, looks taken out. It is this machine's and is never
-compared across machines.
+t0, the call to the arm, to the last task settled. It is this machine's and is
+never compared across machines.
+
+What stops the clock:
+
+- **A person's looks** in vibe coding (docs/vibe-coding.md).
+- **Mihenk's wait on a Lonca card.** A stop must hold for 60 seconds before it
+  is taken as one, since Lonca's leads may still take it up
+  (docs/adapters/lonca.md), while a Claude Code session that has stopped gets
+  its standing reply at once. Where the stop was a card, answered or left open,
+  the wait is out of Lonca's time, and a single attempt gets it back on its
+  limit too. Where Lonca moved on by itself the time was Lonca's. In a merge
+  batch the wait is one task's while the others go on, so it is taken from that
+  task's own time to settle or to merge, and the batch's limit stays as it is.
+  A batch that a budget ended reads its whole time.
+
+What does not, and differs between the arms:
+
+- **Starting the tool.** Lonca's app starts on Lonca's clock, in a single
+  attempt and in a merge batch alike, as every start of `claude` is on Claude
+  Code's. Before merge rules 4 a batch's t0 was the first hand-off, after the
+  start; the record holds it (`details.launchMs`).
+- **Installing dependencies.** Every arm's clone is installed before its clock
+  starts. Lonca works in a worktree of its own per task and installs each on
+  its clock. That is how Lonca works, and it counts against it.
 
 ## The ceiling note
 

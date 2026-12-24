@@ -20,6 +20,7 @@ import { claudeProfile, withRealpaths, type ClaudeProfile } from '../lonca/paths
 import { freePort } from '../lonca/proc.js';
 import { attemptProjectDirs, transcriptCost, usageOfDir } from '../lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromInit, type ProfileEvidence } from '../profile.js';
+import { sessionEndedByProvider } from '../provider.js';
 import { sandboxed, type SandboxReport } from '../sandbox.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, Fixture, ModelUsage, PersonAct } from '../types.js';
 import { ASK_RULE, asksQuestion, callUsage, endsWithQuestion, providerFailure, StreamParser, stoppedForPerson, type StreamSummary } from './stream.js';
@@ -450,6 +451,11 @@ export class ClaudeCodeAdapter implements Adapter {
     }
 
     const copied = await copySessionTranscripts(profile.dir, sessionId, transcripts);
+    const provider = await sessionEndedByProvider(mainFail ?? turnInterrupted, path.join(transcripts, 'session'));
+    if (provider) {
+      if (!mainFail) mainFailRound = turnInterrupted!.round;
+      mainFail = provider;
+    }
     // a stand-in the tool changed may not have been the gh it ran
     const ghIntact = (await binFingerprint(ghBin)) === ghPrint;
     const forget = await this.forget(input, profile, sessionId);

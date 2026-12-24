@@ -77,7 +77,8 @@ export class UsageCounter {
   }
 }
 
-async function walkJsonl(dir: string, out: string[] = []): Promise<string[]> {
+/** Every transcript below `dir`, in name order; none where it cannot be read. */
+export async function walkJsonl(dir: string, out: string[] = []): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -164,9 +165,8 @@ export async function copyProjectDirs(matches: readonly ProjectMatch[], dest: st
 
 /**
  * The API errors Claude Code recorded in an attempt's transcripts (its
- * stand-in messages, `isApiErrorMessage`), by kind: evidence only. Lonca
- * records no structured cause for a stop, so these never make an attempt
- * `infra` (docs/infra-rule.md).
+ * stand-in messages, `isApiErrorMessage`), by kind: evidence. Whether the task
+ * stopped on one is read from their order (../provider.ts, docs/infra-rule.md).
  */
 export async function apiErrorsOf(dir: string): Promise<Record<string, number>> {
   const out: Record<string, number> = {};

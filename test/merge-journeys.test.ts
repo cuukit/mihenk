@@ -232,7 +232,7 @@ describe('a merge batch without journeys', () => {
     // Act
     const r = await run(EXAMPLES, { [MAX]: done(MAX, 'reference.patch') });
     // Assert
-    expect(r.meta.mergeBatch).toEqual({ mergeRules: 3, name: 'tiny-merge', tasks: [MAX, MSG, PICK], budget: { minutes: 60 } });
+    expect(r.meta.mergeBatch).toEqual({ mergeRules: MERGE_RULES, name: 'tiny-merge', tasks: [MAX, MSG, PICK], budget: { minutes: 60 } });
     expect(Object.keys(r.records[0]!)).not.toContain('journeys');
     const fig = mergeBatchFigures(r.meta, r.records);
     expect(Object.keys(fig.arms[0]!)).toEqual(['arm', 'name', 'reference', 'headline', 'repeats', 'n', 'figures', 'measurementScore', 'endedBy', 'outcomes', 'integrity', 'given', 'excluded', 'person', 'infra']);

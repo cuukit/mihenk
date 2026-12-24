@@ -353,9 +353,9 @@ describe('resume', () => {
 
     it('refuses a run made under another infra rule version', async () => {
       await doctor((m) => (m.provenance!.infraRuleVersion = 1));
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 3\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version 1 → 4\)/);
       await doctor((m) => delete m.provenance!.infraRuleVersion);
-      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 3\)/);
+      await expect(run([giveUp()], { tier: 'pilot', resumeDir: done.dir })).rejects.toThrow(/the infra rule changed \(version not recorded → 4\)/);
     });
 
     it('refuses a changed model setting', async () => {

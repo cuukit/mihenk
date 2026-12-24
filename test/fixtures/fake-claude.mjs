@@ -178,6 +178,15 @@ if (mode === 'script') {
   process.exit(1);
 } else if (mode === 'hang') {
   setInterval(() => {}, 1000);
+} else if (mode === 'provider-hang' || mode === 'provider-back-hang') {
+  // a call fails for good, one is answered again or not, and the turn never ends: only the transcript says why
+  const call = (extra, model) => transcript({ type: 'assistant', timestamp: new Date().toISOString(), ...extra, message: { id: `m${Math.random()}`, model, content: [], usage } });
+  call({}, 'claude-haiku-5-5');
+  await new Promise((r) => setTimeout(r, 5));
+  call({ isApiErrorMessage: true, error: 'server_error' }, '<synthetic>');
+  await new Promise((r) => setTimeout(r, 5));
+  if (mode === 'provider-back-hang') call({}, 'claude-haiku-5-5');
+  setInterval(() => {}, 1000);
 } else if (mode === 'overloaded') {
   // free text only: no structured API-error signal
   result('API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', { is_error: true, subtype: 'error_during_execution' });

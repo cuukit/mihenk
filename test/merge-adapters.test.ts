@@ -1,13 +1,15 @@
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import YAML from 'yaml';
 import { ClaudeCodeBatchAdapter, mergeBatchPrompt, readMergeBatchTemplate } from '../src/adapters/claude-code/batch.js';
 import { FanoutBatchAdapter } from '../src/adapters/fanout.js';
-import { writeCall, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
+import { layout, writeCall, type LoncaHarness } from '../src/adapters/lonca/adapter.js';
 import { LoncaBatchAdapter } from '../src/adapters/lonca/batch.js';
 import type { Operator, ToolAnswer } from '../src/adapters/lonca/mcp.js';
+import { orchestratorDirFor } from '../src/adapters/lonca/proc.js';
 import type { BatchInput, MergeWorld } from '../src/adapters/types.js';
 import { batchBranch } from '../src/merge/run.js';
 import { assignPrs, createWorld, readWorld, WORLD_SENTENCE, worldIssue, type World } from '../src/merge/world.js';
@@ -21,6 +23,7 @@ import { git } from '../src/util/git.js';
 import { prepareWorkspace, type Workspace } from '../src/workspace/prepare.js';
 import { EXAMPLES, ROOT, tempDir } from './helpers/env.js';
 import { FakeAdapter } from './helpers/fake-adapter.js';
+import { writeSession } from './helpers/transcripts.js';
 
 /*
  * The merge batch's arms given the world (docs/merge-batch.md), with no
@@ -168,6 +171,11 @@ describe("the one-session Claude Code arm in a merge batch", () => {
     expect(r.endedBy).toBe('time-budget');
     expect(r.tasks[MAX]).toMatchObject({ claim: 'done', claimedDone: false, settledMs: null });
     expect(r.tasks[MSG]).toMatchObject({ claim: 'timeout', branch: null });
+  });
+
+  it("a budget that runs out on a provider's failure leaves every open issue to the provider, as for Lonca", async () => {
+    const r = await (await claude('provider-hang')).runBatch((await mergeInput({ budget: { minutes: 0.06 } })).input);
+    for (const id of [MAX, MSG]) expect(r.tasks[id]).toMatchObject({ claim: 'provider-error', error: expect.stringMatching(/server_error$/) });
   });
 
   it('refuses a merge batch spread over several clones before any call (abuse case)', async () => {
@@ -396,6 +404,8 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MAX]).toMatchObject({ claim: 'gave-up', claimedDone: false });
     expect(r.tasks[MAX]!.error).toMatch(/^loop: The last try changed nothing/);
     expect(r.endedBy).toBe('settled');
+    // the card stays with the person whatever it is about, so one was needed
+    expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
     expect(Date.now() - t0).toBeLessThan(60_000);
     expect(log.some((x) => x.name === 'answer_card')).toBe(false);
   });
@@ -436,6 +446,98 @@ describe("Lonca's arm in a merge batch", () => {
     expect(r.tasks[MAX]!.claim).not.toBe('asked');
     expect(r.tasks[MAX]!.claim).not.toBe('gave-up');
     expect(r.endedBy).toBe('time-budget');
+  });
+
+  const LOOPED = { pipeline: { stage: 'implement', status: 'looped', round: 2, question: { kind: 'loop', data: { text: 'x' } } } };
+  const WORKING = { pipeline: { stage: 'implement', status: 'active', round: 1 } };
+  const loncaArm = async (h: Partial<LoncaHarness>, settleMs = 0) => new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs, harness: h });
+  /** The stand-in's operator with some of its answers replaced. */
+  async function replaced(base: Partial<LoncaHarness>, answer: (name: string, args: Record<string, unknown>) => ToolAnswer | null): Promise<Partial<LoncaHarness>> {
+    const inner = await base.connectOperator!('', '');
+    return { ...base, connectOperator: async () => ({ ...inner, call: async (name, args = {}) => answer(name, args) ?? inner.call(name, args) }) };
+  }
+
+  describe("a provider's failure", () => {
+    const worktree = (input: BatchInput, name: string) => path.join(path.dirname(input.tasks[0]!.repoDir), 'worktrees', path.basename(input.tasks[0]!.repoDir), name);
+    const lead = (input: BatchInput) => path.join(orchestratorDirFor(layout(input.batchDir).config, os.tmpdir()), 'leads', 'w1');
+
+    it("is why only the task stopped whose own last call failed, not the ones beside it (abuse case)", async () => {
+      const { input } = await mergeInput({ budget: { minutes: 1 } });
+      const now = Date.now();
+      await writeSession(worktree(input, 'mh-1-cap'), [[now - 9, null], [now - 5, 'server_error']]);
+      await writeSession(worktree(input, 'mh-2-message'), [[now - 9, 'server_error'], [now - 2, null]]);
+      const r = await (await loncaArm(lonca([], () => LOOPED))).runBatch(input);
+      expect(r.tasks[MAX]).toMatchObject({ claim: 'provider-error', claimedDone: false, error: expect.stringMatching(/failed at the provider: server_error$/), details: { stoppedAs: { claim: 'gave-up', error: expect.stringMatching(/^loop/) } } });
+      expect(r.tasks[MSG]!.claim).toBe('gave-up');
+    });
+
+    it("is not where a lead, who takes up any task, was answered after it (abuse case)", async () => {
+      const { input } = await mergeInput({ budget: { minutes: 1 } });
+      const now = Date.now();
+      await writeSession(worktree(input, 'mh-1-cap'), [[now - 5, 'server_error']]);
+      await writeSession(lead(input), [[now + 60_000, null]]);
+      const r = await (await loncaArm(lonca([], () => LOOPED))).runBatch(input);
+      expect(r.tasks[MAX]!.claim).toBe('gave-up');
+    });
+
+    it('takes nothing back that was merged before it, and is not what stopped a task that had stopped already (abuse case)', async () => {
+      // Arrange: MH-2 is merged; MH-1 stops on a card, and only later does a call fail
+      const input = await conflictingWorld({ budget: { minutes: 1 } });
+      await writeSession(worktree(input, 'mh-2-message'), [[Date.now() - 5, 'authentication_failed']]);
+      await writeSession(worktree(input, 'mh-1-cap'), [[Date.now() - 5, null], [Date.now() + 60_000, 'authentication_failed']]);
+      const r = await (await loncaArm(lonca([], () => LOOPED))).runBatch(input);
+      expect(r.tasks[MSG]).toMatchObject({ claim: 'done', claimedDone: true });
+      expect(r.tasks[MAX]!.claim).toBe('gave-up');
+    });
+  });
+
+  describe('the wait before a card is taken as one', () => {
+    /** MH-1 has stopped on a loop card, MH-2 works on; every wait for events ends with this one. */
+    const beside = (event: unknown) => replaced(lonca([], (key) => (key === 'MH-1' ? LOOPED : WORKING)), (name) => (name === 'wait_for_events' ? ok({ next: 'c', events: event ? [event] : [] }) : null));
+
+    it("is not started again by another task's events, and is out of the task's time", async () => {
+      const { input } = await mergeInput({ budget: { minutes: 0.08 } });
+      const r = await (await loncaArm(await beside({ task: 'MH-2', kind: 'stage' }), 800)).runBatch(input);
+      const t = r.tasks[MAX]!;
+      expect(t.claim).toBe('gave-up');
+      expect(t.heldMs).toBeGreaterThanOrEqual(800);
+      // settled in Lonca's time at the moment it stopped, which is when a person was needed
+      const seen = r.acts!.find((a) => a.kind === 'question')!.at;
+      expect(Math.abs(t.settledMs! - (seen - r.t0!))).toBeLessThan(200);
+      expect(personTime(r.acts)!.neededMs).toBeLessThan(800);
+      expect(r.tasks[MSG]!.heldMs).toBe(0);
+    });
+
+    it("starts again when the task itself moved, while the card keeps the time it was first seen (abuse case)", async () => {
+      const { input } = await mergeInput({ budget: { minutes: 0.06 } });
+      const r = await (await loncaArm(await beside({ task: 'MH-1', kind: 'consult' }), 800)).runBatch(input);
+      expect(r.tasks[MAX]).toMatchObject({ claim: 'timeout', claimedDone: false });
+      expect(r.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
+      expect(personTime(r.acts)!.neededMs).toBeLessThan(800);
+    });
+  });
+
+  it("an issue Lonca refuses to take, and a client it does not make, are Lonca's failure (abuse case: not infra)", async () => {
+    const refusing = await mergeInput({ budget: { minutes: 1 } });
+    const refused = await replaced(lonca([]), (name, args) => (name === 'hand_off' && args.issueKey === 'MH-2' ? { isError: true, data: null, text: 'No such story.' } : null));
+    const r = await (await loncaArm(refused)).runBatch(refusing.input);
+    expect(r.endedBy).toBe('error');
+    for (const id of [MAX, MSG]) expect(r.tasks[id]).toMatchObject({ claim: 'gave-up', error: expect.stringMatching(/^before every hand-off was made, Lonca failed: hand_off of .* refused: No such story/) });
+    expect(personTime(r.acts)!.handOvers).toEqual([{ atMs: 0, issues: [MAX] }]);
+    const { input } = await mergeInput({ budget: { minutes: 1 } });
+    const noClient = await (await loncaArm({ ...lonca([]), connectRenderer: async () => ({ invoke: async <T,>() => ({}) as T, close: () => undefined }) })).runBatch(input);
+    for (const id of [MAX, MSG]) expect(noClient.tasks[id]).toMatchObject({ claim: 'gave-up', error: expect.stringMatching(/no connected-assistant client was made/) });
+  });
+
+  it("starting the app is Lonca's time, as the start of every claude call is Claude's", async () => {
+    const input = await conflictingWorld({ budget: { minutes: 0.05 } });
+    const before = Date.now();
+    const r = await (await loncaArm({ ...lonca([], () => LOOPED), launch: async () => new Promise((done) => setTimeout(done, 700)) })).runBatch(input);
+    expect(r.t0).toBeLessThan(before + 600);
+    expect(r.details.launchMs).toBeGreaterThanOrEqual(700);
+    expect(r.tasks[MSG]!.settledMs).toBeGreaterThanOrEqual(700);
+    // the person handed the issues over once the app could take them
+    expect(r.acts![0]!.at - r.t0!).toBeGreaterThanOrEqual(700);
   });
 });
 

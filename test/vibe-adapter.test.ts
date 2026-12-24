@@ -307,6 +307,21 @@ describe('the runner and the vibe coding arm', () => {
     expect(r!.toolMs).toBeLessThan(r!.wallMs - 600);
   });
 
+  it("Mihenk's wait on a Lonca card is out of the attempt's time as the looks are, and only as long as it was", async () => {
+    const adapter = new FakeAdapter('lonca', (input) => {
+      const now = Date.now();
+      input.offClock!(now - 900, now);
+      return { claim: 'done', patch: SOLUTIONS('ex-bulk-discount', 'reference.patch'), delayMs: 1_200 };
+    });
+    const { records } = await runBenchmark({
+      repo: await loadTaskRepo(EXAMPLES), tier: 'pilot', arms: ['lonca'], adapters: new Map([['lonca', adapter]]), setting: await loadModelSetting('low'), settingName: 'low', prices: await loadPrices(),
+      runsDir: path.join(t.dir, 'runs-wait'), view: new PlainView(painter('none'), { write: () => true }), signal: new AbortController().signal, repeats: 1, taskIds: ['ex-bulk-discount'],
+    });
+    const [r] = records;
+    expect(r!.wallMs - r!.toolMs!).toBeGreaterThanOrEqual(890);
+    expect(r!.toolMs).toBeGreaterThan(0);
+  });
+
   it('a person who could not be played is infra, with what the tool spent (abuse case)', async () => {
     const { records } = await run({ claim: 'error', infra: 'the simulated person said nothing: x', error: 'x', person: REPORT });
     expect(records[0]).toMatchObject({ outcome: 'infra', reason: expect.stringMatching(/simulated person said nothing/) });
@@ -350,5 +365,25 @@ describe('the runner and the vibe coding arm', () => {
     expect(clock.pausedMs()).toBeGreaterThanOrEqual(395);
     expect(clock.heldBetween(from, from + 100)).toBeLessThanOrEqual(100);
     expect(clock.heldBetween(held + 50, Date.now())).toBe(0);
+  });
+
+  it('a stretch that is over is taken out of the time and given back to the limit, once; none is made up (abuse case)', async () => {
+    let ended = 0;
+    const from = Date.now();
+    const clock = new ToolClock(300, () => void (ended = Date.now() - from));
+    await new Promise((r) => setTimeout(r, 200));
+    const now = Date.now();
+    clock.hold(now, now - 5_000);
+    expect(clock.pausedMs()).toBe(0);
+    clock.hold(from, now);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(ended).toBeGreaterThanOrEqual(now - from + 295);
+    expect(clock.pausedMs()).toBe(now - from);
+    // after its end it starts nothing again
+    clock.stop();
+    ended = 0;
+    clock.hold(from, now);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(ended).toBe(0);
   });
 });

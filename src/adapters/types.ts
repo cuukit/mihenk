@@ -70,6 +70,11 @@ export type AttemptInput = {
    * Only for time the tool cannot work in.
    */
   pauseClock?(): () => void;
+  /**
+   * The same for a stretch that is already over (epoch ms), where only its end
+   * says that it was Mihenk's: the wait that makes a stop final.
+   */
+  offClock?(from: number, to: number): void;
   signal: AbortSignal;
   onProgress(event: { stage?: string; round?: number; note?: string }): void;
 };
@@ -134,7 +139,7 @@ export interface Adapter {
  */
 
 /** One task of a batch: what an attempt gets, without the signal and the progress callback, which are the batch's. */
-export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation' | 'pauseClock'>;
+export type BatchTaskInput = Omit<AttemptInput, 'signal' | 'onProgress' | 'isolation' | 'pauseClock' | 'offClock'>;
 
 export type BatchInput = {
   /** The merge batch's name (taskset.yaml `merge_batches:`). */
@@ -179,8 +184,10 @@ export type MergeWorld = {
 };
 
 export type BatchTaskResult = AttemptResult & {
-  /** When the task settled (done, a final question, gave up), in ms after t0; null: it never settled before the batch ended. */
+  /** When the task settled (done, a final question, gave up), in ms after t0, without `heldMs`; null: it never settled before the batch ended. */
   settledMs: number | null;
+  /** How long Mihenk itself held this one task up while the others went on (its wait on a stop that was a card). */
+  heldMs?: number;
   /** The tool itself said this task was done; false when Mihenk graded what was committed at the batch's end. */
   claimedDone: boolean;
   /** The task ended on a question the tool keeps for the person (Lonca's `operatorMayAnswer: false`). */
