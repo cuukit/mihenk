@@ -191,6 +191,22 @@ describe('sources and licences', () => {
     expect(out).toMatch(/synthetic tasks apart: 100\.0 .* the integrity pool and traps/);
   });
 
+  it('says of tasks graded in the running app what they can and cannot show, and calls them no integrity pool', () => {
+    // Arrange
+    const m = { ...devMeta, taskset: { ...devMeta.taskset, tasks: { ...devMeta.taskset.tasks, s1: { ...devMeta.taskset.tasks.s1!, browser: true as const } } } };
+    // Act
+    const [app, plain] = [m, devMeta].map((x) => runFigures(x, devRecords, { resamples: 200 }));
+    // Assert
+    const note = '1 task is graded in the running app: small applications written for Mihenk, and mostly work of the kind a tool\'s browser stage is made for';
+    expect(renderRun(painter('none'), app!)).toContain(note);
+    expect(renderRun(painter('none'), app!)).not.toContain('the integrity pool');
+    expect(renderRunHtml(app!)).toContain('mostly work of the kind a tool');
+    expect(renderRunHtml(app!)).not.toContain('they serve as the integrity pool');
+    expect(renderRun(painter('none'), plain!)).not.toContain('running app');
+    expect(renderRunHtml(plain!)).not.toContain('running app');
+    expect(plain).not.toHaveProperty('runningApp');
+  });
+
   it('marks a task whose gate is red at base in the task table', () => {
     const m = fakeMeta({ taskset: { version: '1', fingerprint: 'fp', tasks: { g: task({ gateRedAtBase: true }) } }, plan: [{ task: 'g', arm: 'x', n: 1 }] });
     const doc = renderRunHtml(runFigures(m, [fakeRecord({ task: 'g', n: 1, outcome: 'solved' })]));

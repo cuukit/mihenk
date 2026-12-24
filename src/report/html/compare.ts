@@ -4,7 +4,7 @@ import { diffDomain, intervalStrip, axisRow } from './charts.js';
 import { badge, interval, pts, score, short, verdictBadge, when } from './format.js';
 import { html, type Raw } from './html.js';
 import { page } from './page.js';
-import { conditions, LIMITS, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
+import { conditions, limitLines, INFRA_RULE, reasonsOf, supersededFlag } from './run.js';
 import { repeatableLines } from '../terminal.js';
 import { REPEATABLE_WORDS } from '../../figures/repeatable.js';
 import { SCORE_NAMES, SCORE_TITLES, scoreValueText, type MeasurementScore } from '../../figures/scores.js';
@@ -116,7 +116,7 @@ ${
 ${held.length ? html`<p>Held-out tasks, aggregates only: ${held.length} paired, mean change ${pts(heldDiff)} points; ${held.filter((t) => t.difference < 0).length} fell, ${held.filter((t) => t.difference > 0).length} rose.</p>` : ''}
 </section>
 <section id="limits"><h2>Limits</h2>
-<ul class="plain limits">${LIMITS.map((l) => html`<li>${l}</li>`)}<li>The headline baseline (claude-code) is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
+<ul class="plain limits">${limitLines(c.headers.b).map((l) => html`<li>${l}</li>`)}<li>The headline baseline (claude-code) is rerun with every release as a sentinel; if it moved beyond its own interval, a release comparison is void.</li></ul>
 <p>${INFRA_RULE}</p>
 </section>`;
   return page({

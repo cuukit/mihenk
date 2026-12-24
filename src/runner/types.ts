@@ -23,6 +23,8 @@ export type TaskMeta = {
   source?: TaskSource;
   /** A gate command already fails on the untouched base (task.yaml gate_red_at_base). */
   gateRedAtBase?: boolean;
+  /** Its fixture's app is one a browser opens, and its hidden tests may (fixture.yaml `browser`); absent on every other task. */
+  browser?: true;
   /** A held-out trap (task.yaml `heldout: true` on a trap); absent on every other task, and in runs stored before it existed. */
   heldout?: boolean;
   /** Its hidden tests and solutions were sealed (encrypted) when the run started; plain files lie readable on disk. Absent in runs stored before it was recorded: not known. */
