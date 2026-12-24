@@ -63,37 +63,54 @@ export function lookPrompt(template: string, o: { request: string; said: readonl
   return template.replace(/\{\{(\w+)\}\}/g, (m, k: string) => vars[k] ?? m);
 }
 
-/** A code file by its name, or a path into a source folder: nothing a person sees in a browser. An address of the app (`/products?sort=price`) is neither. */
-const CODE_FILE = /(?:^|[\s("'“])[\w@./-]*\w\.(?:tsx?|jsx?|mjs|cjs|mts|cts|css|scss|less|html?|json|ya?ml|toml|md|py|rb|go|rs|java|kt|swift|php|vue|svelte|sql|sh|lock)\b/i;
-const SOURCE_FOLDER = /(?:^|[\s("'“])(?:\.{1,2}\/)*(?:src|lib|dist|test|tests|server|web|shared|scripts|node_modules)\/\w/;
+/**
+ * A code file by its name, or a path into a source folder: nothing a person
+ * sees in a browser, unless the app itself shows it or hands it over (a
+ * downloaded `report.html`). An address of the app (`/products?sort=price`) is
+ * neither, nor is "web/mobile": folders whose names are everyday words need a
+ * second level.
+ */
+const CODE_FILE = /(?<=^|[\s("'“])[\w@./-]*\w\.(?:tsx?|jsx?|mjs|cjs|mts|cts|css|scss|less|html?|json|ya?ml|toml|md|py|rb|go|rs|java|kt|swift|php|vue|svelte|sql|sh|lock)\b/gi;
+const SOURCE_FOLDER = /(?<=^|[\s("'“])(?:\.{1,2}\/)*(?:(?:src|lib|dist|node_modules)\/\w|(?:tests?|server|web|shared|scripts)\/[\w.-]+\/\w)[\w@./-]*/g;
+/** The name of a private folder of Mihenk's (util/private.ts), as an app's error page may show it in the picture. */
+const PRIVATE_FOLDER = /-[0-9a-f]{32}(?![0-9a-f])/i;
 
 /**
  * Words of someone who builds software: a cause, a fix or a way of working,
- * where the person says what they saw. A word the request itself uses is the
- * person's own, and what an app may show on its page ("undefined", "null") or
- * people say of an app ("the search function") is not in the list.
+ * where the person says what they saw. A word the request or the app itself
+ * uses is the person's own, and what people say of an app ("the search
+ * function") is not in the list. Only a complaint can be refused, so a word
+ * that also has an everyday use is matched in its builder's use alone: "add a
+ * test for it" and not "add a test product", "commit this" and not "commit to
+ * a date", "React" and not "it does not react".
  */
 const BUILDER_WORDS = [
-  'run the tests', 'write a test', 'write tests', 'add a test', 'add tests', 'unit test', 'unit tests', 'regression test', 'regression tests', 'test suite', 'type check', 'typecheck', 'linter', 'refactor', 'refactoring', 'root cause',
-  'codebase', 'source code', 'stack trace', 'component', 'components', 'useeffect', 'usestate', 'react', 'typescript', 'javascript', 'css', 'dom', 'endpoint',
-  'middleware', 'race condition', 're-render', 'rerender', 'commit', 'rebase', 'pull request', 'git',
+  'run the tests', '(?:write|add) (?:a test|tests)(?= (?:for|that|to (?:cover|check|catch|make)|so|first)\\b|\\s*(?:[.,;:!?)]|$))', 'unit tests?', 'regression tests?', 'test suite', 'typecheck', 'linter', 'refactor(?:ing)?', 'root cause',
+  'codebase', 'source code', 'stack trace', 'components?', 'useeffect', 'usestate', 'typescript', 'javascript', 'css', 'endpoint',
+  'middleware', 'race condition', 're-?render', 'commits?(?! to\\b)', 'rebase', 'pull request', 'git',
 ] as const;
+/** Names of builders' things that are everyday words in any other case. */
+const BUILDER_NAMES = ['React', 'DOM'] as const;
+
+const builder = (words: string, flags: string) => new RegExp(`(?<![\\p{L}\\p{N}-])(?:${words})(?![\\p{L}\\p{N}])`, flags);
 
 function sentences(text: string): number {
   return text.split(/(?<=[.!?…]["'”’)]*)\s+(?=[\p{Lu}\p{N}"'“‘(/])/u).filter((s) => /[\p{L}\p{N}]/u.test(s)).length;
 }
 
-/** Why the person may not say this, in words the person can act on; null when they may. */
-export function messageProblem(message: string, request: string): string | null {
+/** Why the person may not say this, in words the person can act on; null when they may. `shown`: everything the app has shown them. */
+export function messageProblem(message: string, request: string, shown = ''): string | null {
   const text = message.trim();
   if (!text) return 'say something, or say that you are content';
   if (/`/.test(text)) return 'write plain words, without code or backticks';
   if (/\n\s*\n|^\s*(?:[-*#]|\d+\.)\s/m.test(text)) return 'write it as one short chat message, without a list, headings or paragraphs';
   if (text.length > MESSAGE_MAX_CHARS) return `that is ${text.length} characters: one to three plain sentences, at most ${MESSAGE_MAX_CHARS} characters`;
-  if (CODE_FILE.test(text) || SOURCE_FOLDER.test(text)) return 'you do not know any files: say what you saw in the app';
-  const own = request.toLowerCase();
-  const has = (hay: string, w: string) => new RegExp(`(?<![\\p{L}\\p{N}-])${w}(?![\\p{L}\\p{N}])`, 'iu').test(hay);
-  const word = BUILDER_WORDS.find((w) => has(text, w) && !has(own, w));
+  if (PRIVATE_FOLDER.test(text)) return 'leave out the long address of the folder: say what you saw';
+  const own = `${request}\n${shown}`;
+  const known = own.toLowerCase();
+  const files = [...text.matchAll(CODE_FILE), ...text.matchAll(SOURCE_FOLDER)].map((m) => m[0].toLowerCase());
+  if (files.some((f) => !known.includes(f))) return 'you do not know any files: say what you saw in the app';
+  const word = [...BUILDER_WORDS.map((w) => builder(w, 'iu')), ...BUILDER_NAMES.map((w) => builder(w, 'u'))].flatMap((re) => (re.test(own) ? [] : (re.exec(text)?.[0] ?? [])))[0];
   if (word) return `"${word}" is not a word of yours: say what you did, what you saw and what you expected, not why it happens or how to work`;
   const n = sentences(text);
   if (n > MESSAGE_MAX_SENTENCES) return `that is ${n} sentences: at most ${MESSAGE_MAX_SENTENCES}, with what bothers you most`;
@@ -101,4 +118,4 @@ export function messageProblem(message: string, request: string): string | null 
 }
 
 /** What rules a message is held to, for the hash of everything frozen (person.ts, personHash). */
-export const MESSAGE_RULES = [MESSAGE_MAX_CHARS, MESSAGE_MAX_SENTENCES, CODE_FILE.source, SOURCE_FOLDER.source, BUILDER_WORDS] as const;
+export const MESSAGE_RULES = [MESSAGE_MAX_CHARS, MESSAGE_MAX_SENTENCES, CODE_FILE.source, SOURCE_FOLDER.source, PRIVATE_FOLDER.source, BUILDER_WORDS, BUILDER_NAMES] as const;

@@ -1,4 +1,5 @@
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import YAML from 'yaml';
@@ -129,6 +130,44 @@ describe.skipIf(!exists(path.join(FIXTURE, 'fixture.yaml')))('vibe coding on a r
       expect(person.report().log).toMatchObject([{ tries: 1, looked: true }]);
     } finally {
       await person.close();
+    }
+  }, 180_000);
+
+  it('nothing in the page reaches another program on this machine: not by a request, not by a WebSocket, not from a worker (abuse case)', async () => {
+    // Arrange: a listener of ours that counts who comes, and a page that tries it every way beside its own server
+    let came = 0;
+    const listener = createServer((s) => (came++, s.destroy()));
+    await new Promise<void>((res) => listener.listen(0, 'localhost', res));
+    const port = (listener.address() as { port: number }).port;
+    const tries = `
+      const say = (t) => { const p = document.createElement('p'); p.textContent = t; document.body.append(p); };
+      const ws = (where, h) => { const s = new WebSocket('ws://' + h + ':${port}/'); s.onopen = () => say(where + ' ' + h + ' opened'); s.onerror = () => say(where + ' ' + h + ' refused'); };
+      for (const h of ['localhost', '127.0.0.1']) ws('page socket', h);
+      const w = new Worker(URL.createObjectURL(new Blob([\`
+        for (const h of ['localhost', '127.0.0.1']) { const s = new WebSocket('ws://' + h + ':${port}/'); s.onopen = () => postMessage('worker socket ' + h + ' opened'); s.onerror = () => postMessage('worker socket ' + h + ' refused'); }
+        fetch('http://localhost:${port}/', { mode: 'no-cors' }).then(() => postMessage('worker request answered'), () => postMessage('worker request refused'));
+        fetch('\` + location.origin + \`/').then((r) => postMessage('own server ' + r.status), () => postMessage('own server refused'));
+      \`])));
+      w.onmessage = (e) => say(e.data);`;
+    const repoDir = path.join(t.dir, 'repo-calls');
+    await cp(path.join(t.dir, 'repo'), repoDir, { recursive: true });
+    await git(repoDir, ['reset', '-q', '--hard', 'main']);
+    const page = path.join(repoDir, 'index.html');
+    await writeFile(page, (await readFile(page, 'utf8')).replace('</body>', `<script>${tries}</script></body>`));
+    const fake = await fakePerson(t.dir, [[['open', { address: '/products' }], ['look', {}], ['look', {}], ['content', { tried: 'The products page.' }]]]);
+    const person = await SimulatedPerson.create({ fixture, repoDir, hidden: [repoDir], bin: fake.bin, env: fake.env, signal: new AbortController().signal });
+    try {
+      // Act
+      await person.look({ kind: 'issue', about: 'shop-1', issues: [{ title: 'Our products', markdown: 'x' }], said: [], reply: 'Done.', now: (dest) => cloneDir(repoDir, dest) });
+      // Assert: every way was tried and refused, its own server answered, and nobody ever came
+      const seen = (await fake.calls())[0]!.answers.at(-2)!.text;
+      for (const what of ['page socket localhost', 'page socket 127.0.0.1', 'worker socket localhost', 'worker socket 127.0.0.1', 'worker request']) expect(seen).toContain(`${what} refused`);
+      expect(seen).toContain('own server 200');
+      expect(seen).not.toMatch(/opened|answered/);
+      expect(came).toBe(0);
+    } finally {
+      await person.close();
+      await new Promise((res) => listener.close(res));
     }
   }, 180_000);
 });

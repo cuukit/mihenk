@@ -89,9 +89,15 @@ made so that it cannot do otherwise (`src/person/`):
 | --- | --- |
 | No code, no diff, no tests | the call runs in an empty folder with every built-in tool of Claude Code off (`--tools ""`); no settings, plugins, skills, memory or connectors; the attempt, its remote, the copies of the app and everything the arms' sandbox hides are denied by the read sandbox where there is one |
 | Only the browser | twelve tools of Mihenk's own (open, look, click, type, choose, press, back, forward, reload, scroll, content, tell), served on this machine for one look. If the call's own first event lists any other tool or server, the look is stopped before it begins |
-| Only the app | the browser opens two addresses: the app as it is now and as it was before. Every other address is refused. A source file, a data response or a file on disk opened by its address is withheld: a page is shown, text that is not a page is not |
+| Only the app | the browser opens two addresses: the app as it is now and as it was before. Every other address and port is refused by the browser itself, for every connection a page or a worker of it makes, WebSockets included. A source file, a data response or a file on disk opened by its address is withheld: a page is shown, text that is not a page is not |
 | Not the transcript | the prompt holds the request, the person's own messages and the agent's last message, nothing else |
-| Not the work tree | the app runs from a copy, so nothing the person clicks reaches the agent's files. A look runs in its own processes, and all of them are ended before the agent goes on |
+| Not the work tree | both apps run from copies made for one look and removed after it, so nothing the person clicks is found by the agent or by the next look. A look runs in its own processes, and all of them are ended before the agent goes on |
+
+One boundary is weaker away from macOS. An app started from a copy could still
+write to the agent's clone by its full path, or through a link the agent left
+in its work. On macOS the app's own sandbox denies any write there. Without
+that sandbox only the copy stands between them, and nothing stops or reports
+such a write. `person.sandbox` records which it was.
 
 ## What the person may say
 
@@ -99,12 +105,21 @@ A message is checked before it is sent (`messageProblem`). It is refused, with
 the reason, when it is longer than 600 characters or three sentences, holds a
 backtick, a list or paragraphs, names a code file or a source folder, or uses a
 word of the people who build software ("refactor", "component", "run the
-tests") that the request itself does not use. The person then says it again in
-other words, inside the same look. Refused messages are kept in the record.
+tests"). The person then says it again in other words, inside the same look.
+
+What the request or the app itself has shown them is theirs to say: the name
+of the "report.html" they downloaded, a word in a heading. Words with an
+everyday use are matched in the builder's use alone, so "it does not react",
+"add a test product" and "I cannot commit to a date" pass.
 
 They cannot be content without having opened the app as it is now, nor when it
 never came up; and they cannot complain about an app they did not open, unless
 they are answering a question.
+
+**Only complaints are refused, so a refusal never takes work out of the
+figures.** When a look ends with nothing but refused messages, the talk about
+that issue ends there, not content, and the work is graded as it is. The look
+is counted and every refused message is kept in the record with the reason.
 
 The check is mechanical, so it is not complete: a hint in everyday words
 ("maybe it forgets the filter") can pass. Every message is kept word for word
@@ -169,7 +184,10 @@ for `claude-code`, and the person is in it.
 
 Giving the second and later issues is not counted as a message: each is that
 issue's own hand-over, and the other arms were given the same issues too. This
-keeps the arm's person effort lower than a stricter count would.
+keeps the arm's messages lower than a stricter count would, so the reports show
+the **hand-overs** beside them, as measured: one of N issues, or N one after
+another, and when each was made. The time a person was needed runs on through
+all of them.
 
 What they write about the whole app may be about any issue, so when they do,
 every issue settles only then.
@@ -178,9 +196,11 @@ every issue settles only then.
 
 - **The score** and every other figure: by the same grading as every arm.
 - **Person effort**, one definition for every arm (docs/fairness.md, "Person
-  effort"): messages after the hand-over, and times they had to look at the
-  app. An answer to a question without opening the app is a message and not a
-  look. It is never turned into money or time: nobody measured a person.
+  effort"): messages after the hand-over, times they had to look at the app,
+  and how long they were needed (docs/figures.md, "Person effort"). An answer
+  to a question without opening the app is a message and not a look. It is
+  never turned into money or into minutes of a person's work: nobody measured
+  a person.
 - **Time.** The time a look takes is Mihenk's, not the tool's and not a
   person's. The tool's clock and its budget stand still meanwhile
   (`person.ms` holds it apart).
@@ -189,7 +209,9 @@ every issue settles only then.
 - **A person who could not be played** (their browser died, the provider
   failed, the call ended without a word) is tried once more. A second failure
   is Mihenk's own, like an adapter that throws (docs/infra-rule.md, "Order",
-  4): the attempt is `infra`, never the tool's.
+  4): the attempt is `infra`, never the tool's, and a merge batch it happens in
+  is `infra` whole. Once they have tried to say something that was refused it
+  is not this: the talk ends as above and the work is graded.
 - **An app that does not open, hangs or crashes is not that.** It is what the
   person sees and writes about, and they can open the app again. A hang in the
   tool's code is the tool's doing here as in the grader's commands; counted as

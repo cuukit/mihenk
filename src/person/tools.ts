@@ -37,6 +37,8 @@ export type Visit = {
   /** The app as it is now was opened (whether or not a page came up), and a page of it was seen. */
   opened: Record<WhichApp, boolean>;
   seen: boolean;
+  /** Everything the browser has shown them: a word or a file name on it is one they know. */
+  shown: string;
   verdict: Verdict | null;
   /** What they wanted to say and could not, with the reason (docs/vibe-coding.md, "What the person may say"). */
   refused: { text: string; why: string }[];
@@ -46,7 +48,7 @@ export type Visit = {
 };
 
 export function newVisit(o: Pick<Visit, 'request' | 'asked' | 'maxSteps' | 'until' | 'browser'>): Visit {
-  return { ...o, steps: 0, opened: { now: false, before: false }, seen: false, verdict: null, refused: [], log: [], broken: null };
+  return { ...o, steps: 0, opened: { now: false, before: false }, seen: false, shown: '', verdict: null, refused: [], log: [], broken: null };
 }
 
 const str = (description: string) => ({ type: 'string', description }) as const;
@@ -86,14 +88,18 @@ export async function personAct(v: Visit, name: string, args: Record<string, unk
   if (v.verdict) return { ok: false, text: 'You have said what you had to say. Stop here.' };
   if (name === 'content') {
     if (!v.opened.now) return { ok: false, text: 'You have not looked at the app as it is now. Open it first.' };
-    if (!v.seen) return { ok: false, text: 'The app did not open for you: tell them what you saw.' };
-    v.verdict = { kind: 'content', tried: String(args.tried ?? '').slice(0, 2_000) };
+    const tried = String(args.tried ?? '').slice(0, 2_000);
+    if (!v.seen) {
+      v.refused.push({ text: tried, why: 'content with an app that did not open' });
+      return { ok: false, text: 'The app did not open for you: tell them what you saw.' };
+    }
+    v.verdict = { kind: 'content', tried };
     return { ok: true, text: 'Good. You are done.' };
   }
   if (name === 'tell') {
     if (!v.opened.now && !v.asked) return { ok: false, text: 'You have not looked at the app as it is now. Open it first.' };
     const text = String(args.message ?? '').trim();
-    const why = messageProblem(text, v.request);
+    const why = messageProblem(text, v.request, v.shown);
     if (why) {
       v.refused.push({ text: text.slice(0, 2_000), why });
       return { ok: false, text: `Not sent: ${why}.` };
@@ -112,6 +118,7 @@ export async function personAct(v: Visit, name: string, args: Record<string, unk
   }
   const seen = await v.browser(step);
   if (seen.broken) v.broken ??= seen.text;
+  else v.shown += `${seen.text}\n`;
   if (name === 'open' && step.which === 'now' && seen.ok) v.seen = true;
   v.log.push({ do: describe(step), ok: seen.ok });
   return seen;

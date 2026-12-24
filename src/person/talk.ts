@@ -45,11 +45,14 @@ export async function talk(
       return over(e.message, { failed: e.message });
     }
     if (v.kind === 'content') return over('content', { content: true });
+    // they had something against the work and found no words for it: the work is graded as it is, and never leaves the figures for it
+    if (v.kind === 'refused') return over(`what they wrote was refused, and they wrote nothing else: ${v.why}`);
     if (said.length >= PERSON_MESSAGE_LIMIT) {
       person.notSent();
       return over(`not content after ${PERSON_MESSAGE_LIMIT} messages, the most they send`);
     }
     said.push(v.text);
+    person.sent();
     const broke = await o.send(v.text, reply.trim());
     if (broke) return over(broke);
   }

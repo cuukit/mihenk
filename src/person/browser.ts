@@ -35,11 +35,14 @@ export class PersonBrowser {
   private answers = new Map<number, (a: Seen) => void>();
   private next = 1;
   private stderr = '';
+  private over = false;
 
   constructor(private readonly o: { dir: string; playwrightDir: string }) {}
 
   async start(origins: Record<WhichApp, string>): Promise<void> {
     const [cmd, ...args] = await installDriver(this.o.dir);
+    // the look ended meanwhile: nobody would be left to close it
+    if (this.over) throw new Error('the look was over before the browser started');
     const env = { ...graderEnv(this.o.playwrightDir), MIHENK_PERSON_ORIGINS: JSON.stringify(origins) };
     const child = spawn(cmd!, args, { cwd: this.o.playwrightDir, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
@@ -89,6 +92,7 @@ export class PersonBrowser {
   async close(): Promise<void> {
     const c = this.child;
     this.child = null;
+    this.over = true;
     if (!c || c.exitCode !== null || c.pid === undefined) return;
     const over = new Promise<void>((resolve) => c.once('exit', () => resolve()));
     c.stdin!.write(`${JSON.stringify({ id: 0, do: 'close' })}\n`);

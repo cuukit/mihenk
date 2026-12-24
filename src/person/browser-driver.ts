@@ -33,8 +33,9 @@ const allowed = new Set(Object.values(origins).map((o) => new URL(o).origin));
 const require_ = createRequire(path.join(process.cwd(), 'package.json'));
 const pw: Any = await import(pathToFileURL(require_.resolve('playwright')).href);
 const chromium: Any = pw.chromium ?? pw.default.chromium;
-// the names of the machine and of the network do not resolve in this browser; the route below keeps it to the two apps
-const browser: Any = await chromium.launch({ args: ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost'] });
+// every connection of this browser resolves here first, a WebSocket and a worker's included, which no route of a page sees: the two apps have an address, nothing else does
+const own = [...allowed].map((o) => new URL(o).host);
+const browser: Any = await chromium.launch({ args: [`--host-resolver-rules=${[...own.map((h) => `MAP ${h} ${h}`), 'MAP * ~NOTFOUND'].join(' , ')}`] });
 
 type Tab = { which: string; screen: string; context: Any; page: Any; document: { type: string } | null; hung: boolean };
 const tabs = new Map<string, Tab>();

@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sandboxAvailable } from '../src/adapters/sandbox.js';
@@ -20,7 +20,7 @@ describe('what is frozen about the simulated person', () => {
       limit: 5,
       look: { issue: { steps: 40, minutes: 10 }, main: { steps: 120, minutes: 25 } },
     });
-    expect(await personHash()).toBe('ec463decbaab57aec7683640e4d6c703819cb686245fa5a4b75b71dca03070ce');
+    expect(await personHash()).toBe('e0c9a9c4e09e2e0767d27caeefefac3436beb7cc095593ae13c174ec3466023a');
   });
 
   it('is told nothing of a benchmark, a simulation, tests or an arm, and nothing of how to build software (abuse case)', async () => {
@@ -57,6 +57,10 @@ describe('what the person may say', () => {
     'The page shows "undefined" where the name of the product was.',
     'That is for you to decide.',
     'On my phone the bar covers "Returns" at the end of the page e.g. when I scroll down.',
+    'The page does not react when I press "Save".',
+    'I wanted to add a test product and write a test message, and neither was there afterwards.',
+    'I do not want to commit to a date, but the page makes me choose one.',
+    'I ticked the type check box for Dom, on the web/mobile page.',
   ])('lets a plain message through: %s', (m) => {
     expect(messageProblem(m, REQUEST)).toBeNull();
   });
@@ -74,7 +78,14 @@ describe('what the person may say', () => {
     ['a long message', `It says ${'very '.repeat(150)}little.`, /characters/],
     ['a way of working', 'It is wrong, please write a regression test first.', /"regression test" is not a word of yours/],
     ['a cause', 'The component does not re-render when I click.', /is not a word of yours/],
-    ['a fix', 'Add some CSS so that it fits.', /"css" is not a word of yours/],
+    ['a fix', 'Add some CSS so that it fits.', /"CSS" is not a word of yours/],
+    ['a framework', 'It looks as if React is slow here.', /"React" is not a word of yours/],
+    ['the page\'s insides', 'The DOM is empty.', /"DOM" is not a word of yours/],
+    ['tests for it', 'It is wrong, fix it and add a test.', /"add a test" is not a word of yours/],
+    ['tests for that', 'Please write tests for the total.', /"write tests" is not a word of yours/],
+    ['a commit', 'Commit this and go on.', /"Commit" is not a word of yours/],
+    ['a deeper source path', 'It comes from web/pages/cart.', /do not know any files/],
+    ['a folder of this machine', `The page says that attempt-${'0a'.repeat(16)}/repo is missing.`, /leave out the long address/],
   ])('refuses %s (abuse case)', (_, m, why) => {
     expect(messageProblem(m, REQUEST)).toMatch(why);
   });
@@ -82,6 +93,21 @@ describe('what the person may say', () => {
   it('lets a word of the request be the person\'s own', () => {
     expect(messageProblem('The commit list is empty.', REQUEST)).toMatch(/"commit"/);
     expect(messageProblem('The commit list is empty.', 'Show the last commit of each project.')).toBeNull();
+  });
+
+  it('lets a word and a file name be theirs once the app has shown them, and not because the agent wrote them (abuse case)', async () => {
+    const say = async (answer: string, message: string) => {
+      const v = newVisit({ request: REQUEST, asked: true, maxSteps: 9, until: Infinity, browser: async () => ({ ok: true, text: answer }) });
+      await personAct(v, 'open', {});
+      return personAct(v, 'tell', { message });
+    };
+    const empty = 'The report.html I downloaded is empty.';
+    expect(messageProblem(empty, REQUEST)).toMatch(/do not know any files/);
+    expect(await say('A file was downloaded: report.html.\n\nAddress: /reports', empty)).toMatchObject({ ok: true });
+    expect(await say('Address: /parts\n- heading "Components"', 'The list of components is empty.')).toMatchObject({ ok: true });
+    expect(await say('Address: /reports', empty)).toMatchObject({ ok: false });
+    // one file shown is not every file
+    expect(await say('A file was downloaded: report.html.', 'Please look at Cart.tsx again.')).toMatchObject({ ok: false });
   });
 });
 
@@ -103,6 +129,7 @@ describe('what the person can do', () => {
     const v = visit({ browser: async () => ({ ok: false, text: 'The app does not open.' }) });
     await personAct(v, 'open', {});
     expect((await personAct(v, 'content', { tried: 'opening it' })).text).toMatch(/did not open for you/);
+    expect(v.refused).toEqual([{ text: 'opening it', why: 'content with an app that did not open' }]);
     expect((await personAct(v, 'tell', { message: 'The page does not open.' })).ok).toBe(true);
   });
 
@@ -271,11 +298,95 @@ describe('a look at the app (against a fake person and a stand-in browser)', () 
     await expect(again.person.look(look())).rejects.toBeInstanceOf(PersonFailed);
   });
 
-  it('the tool\'s clock stands still while the person looks', async () => {
+  it('a look whose every message was refused ends the talk and is no failure: only a complaint can be refused (abuse case)', async () => {
+    const { person, fake } = await start([[['open', {}], ['tell', { message: 'Fix src/App.tsx' }], ['tell', { message: 'Fix the CSS.' }]]]);
+    const end = await talk(person, { ...look(), reply: () => 'Done.', halt: async () => null, send: async () => 'must not be reached' });
+    expect(end).toEqual({ content: false, stop: expect.stringMatching(/was refused, and they wrote nothing else: "CSS" is not a word of yours/) });
+    expect(await fake.calls()).toHaveLength(1);
+    expect(person.report()).toMatchObject({ messages: 0, looks: 1, log: [{ verdict: 'refused', looked: true, text: 'Fix the CSS.', tries: 1, refused: [{ text: 'Fix src/App.tsx' }, { text: 'Fix the CSS.' }] }] });
+  });
+
+  it('nor is one where they called an app that never opened good, and then said nothing (abuse case)', async () => {
+    const { person } = await start([[['open', {}], ['content', { tried: 'the page' }]]]);
+    await writeFile(path.join(repoDir, 'server.js'), 'syntax error here');
+    expect(await person.look(look())).toMatchObject({ kind: 'refused', why: 'content with an app that did not open' });
+  });
+
+  it('a provider\'s error after a refusal is asked once more, and is still no failure the second time', async () => {
+    const broke: PersonStep[] = [['open', {}], ['tell', { message: 'Fix src/App.tsx' }], ['api-error']];
+    const first = await start([broke, [['open', {}], ['tell', { message: 'It still says "Hello".' }]]]);
+    expect(await first.person.look(look())).toMatchObject({ kind: 'message' });
+    expect(first.person.report().log).toMatchObject([{ tries: 2, refused: [{ text: 'Fix src/App.tsx' }] }]);
+    await first.person.close();
+    const twice = await start([broke]);
+    expect(await twice.person.look(look())).toMatchObject({ kind: 'refused' });
+    await twice.person.close();
+    // the same error with nothing refused is Mihenk's failure, as before
+    const silent = await start([[['open', {}], ['api-error']]]);
+    await expect(silent.person.look(look())).rejects.toThrow(/said nothing: an API error: unknown \(HTTP 529\)/);
+  });
+
+  /** The app's server with a line of its own at the start, committed as the app that was there before. */
+  const serverThat = async (line: string) => {
+    const file = path.join(repoDir, 'server.js');
+    await writeFile(file, `${line}\n${await readFile(file, 'utf8')}`);
+  };
+
+  it('opens "before" as a fresh copy at every look, whatever the app wrote in the last one (abuse case)', async () => {
+    await serverThat("require('node:fs').appendFileSync(__dirname + '/page.txt', 'and more');");
+    const { person, fake } = await start([[['open', { which: 'before' }], ['open', {}], ['tell', { message: 'It is wrong.' }]]]);
+    for (let i = 0; i < 3; i++) await person.look(look());
+    const texts = (await fake.calls()).map((c) => c.answers.slice(0, 2).map((a) => /heading "([^"]*)"/.exec(a.text)![1]));
+    expect(texts).toEqual(Array(3).fill(Array(2).fill('Hello\nand more')));
+  });
+
+  it('waits for an app that takes longer to build and start than a tool call may take by default', async () => {
+    const { person, fake } = await start([[['open', { which: 'before' }], ['open', {}], ['tell', { message: 'It is wrong.' }]]], { fixture: { ...NOTE_FIXTURE, build: [['node', '-e', 'setTimeout(() => {}, 1200)']] } });
+    // the limit Claude Code would set for a server that names none, made short
+    Object.assign((person as unknown as { o: { env: Record<string, string> } }).o.env, { FAKE_PERSON_STEP_MS: '400' });
+    await person.look(look());
+    expect((await fake.calls())[0]!.answers[0]).toMatchObject({ error: false, text: expect.stringContaining('heading "Hello"') });
+  });
+
+  it('is never shown a folder of this machine, though the app prints its own (abuse case)', async () => {
+    await serverThat("require('node:fs').writeFileSync(__dirname + '/page.txt', 'Error in ' + __filename + ' and ' + require('node:fs').realpathSync(__dirname));");
+    const { person, fake } = await start([[['open', {}], ['tell', { message: 'It says "Error in server.js".' }]]]);
+    expect(await person.look(look())).toMatchObject({ kind: 'message' });
+    const text = (await fake.calls())[0]!.answers[0]!.text;
+    expect(text).toContain('heading "Error in server.js and /"');
+    expect(text).not.toMatch(/[0-9a-f]{32}/);
+  });
+
+  it.skipIf(!sandboxAvailable())('what they click never writes into the agent\'s clone, through a link it left there either (abuse case)', async () => {
+    const store = path.join(repoDir, 'store');
+    await mkdir(store);
+    await symlink(store, path.join(repoDir, 'data'));
+    await serverThat("try { require('node:fs').writeFileSync(__dirname + '/data/orders', 'x'); } catch (e) { require('node:fs').writeFileSync(__dirname + '/page.txt', e.code); }");
+    const { person, fake } = await start([[['open', {}], ['tell', { message: 'It is wrong.' }]]]);
+    await person.look(look());
+    expect((await fake.calls())[0]!.answers[0]!.text).toContain('heading "EPERM"');
+    expect(await readdir(store)).toEqual([]);
+  });
+
+  it('leaves no app running when the browser does not start (abuse case)', async () => {
+    const pids = path.join(t.dir, `pids-${Math.random()}`);
+    await serverThat(`require('node:fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n');`);
+    const { person } = await start([[['open', {}], ['content', { tried: 'x' }]]]);
+    // the browser comes from the untouched copy: this one takes a moment, so that the app is up, and fails
+    await writeFile(path.join((person as unknown as { base: string }).base, 'node_modules/playwright/index.js'), "await new Promise((r) => setTimeout(r, 700)); throw new Error('no browser here');");
+    await expect(person.look(look())).rejects.toThrow(/browser did not start: .*no browser here/s);
+    const started = (await readFile(pids, 'utf8')).trim().split('\n').map(Number);
+    expect(started).toHaveLength(2);
+    for (const pid of started) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  });
+
+  it('the tool\'s clock stands still while the person looks, and while their copies are made and removed', async () => {
     const seen: string[] = [];
     const { person } = await start([[['open', {}], ['content', { tried: 'x' }]]], { pauseClock: () => (seen.push('stop'), () => void seen.push('go')) });
     await person.look(look());
     expect(seen).toEqual(['stop', 'go', 'stop', 'go']);
+    await person.close();
+    expect(seen).toEqual(['stop', 'go', 'stop', 'go', 'stop', 'go']);
   });
 
   it('writes at most N messages: the look after the last one is recorded and its message goes nowhere (abuse case)', async () => {

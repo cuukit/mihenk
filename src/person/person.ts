@@ -10,7 +10,7 @@ import { freePort, portIsFree } from '../adapters/lonca/proc.js';
 import { attemptProjectDirs } from '../adapters/lonca/transcripts.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS } from '../adapters/profile.js';
 import { sandboxed, type Isolation, type SandboxReport } from '../adapters/sandbox.js';
-import type { ModelUsage } from '../adapters/types.js';
+import type { ModelUsage, PersonAct } from '../adapters/types.js';
 import { addUsage } from '../models/prices.js';
 import type { Effort } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
@@ -20,7 +20,7 @@ import { privateDir } from '../util/private.js';
 import { startApp, type StartedApp } from './app.js';
 import { PersonBrowser } from './browser.js';
 import { lookPrompt, LOOK_LIMITS, MESSAGE_RULES, PERSON_MESSAGE_LIMIT, PERSON_MODEL, PERSON_RULES, readPersonPrompts, REPLY_MAX_CHARS, requestText, SPEAK_MINUTES, type LookKind } from './rules.js';
-import { newVisit, PERSON_SERVER, PERSON_TOOL_NAMES, PERSON_TOOLS, serveTools, type Verdict, type WhichApp } from './tools.js';
+import { newVisit, PERSON_SERVER, PERSON_TOOL_NAMES, PERSON_TOOLS, serveTools, type Verdict, type Visit, type WhichApp } from './tools.js';
 
 /*
  * The simulated person of the vibe coding arm (docs/vibe-coding.md): one model
@@ -37,8 +37,9 @@ export type LookLog = {
   about: string;
   /** They opened the app as it is now; an answer to a question can come without. */
   looked: boolean;
-  verdict: Verdict['kind'];
-  /** What they sent, or what they tried when they were content. */
+  /** `refused`: everything they wrote was refused, and they wrote nothing else. */
+  verdict: Answer['kind'];
+  /** What they sent, what they tried when they were content, or the last thing that was refused. */
   text: string;
   /** False: the message was written after the last one they may send, and never reached the agent. */
   sent?: boolean;
@@ -48,6 +49,9 @@ export type LookLog = {
   /** Calls it took: a call that failed is made once more. */
   tries: number;
 };
+
+/** What a look comes to: one of the two things they can say, or that nothing they wrote could be sent. */
+export type Answer = Verdict | { kind: 'refused'; text: string; why: string };
 
 /** What the person cost and did, kept apart from the tool in every record. */
 export type PersonReport = {
@@ -142,6 +146,8 @@ export class SimulatedPerson {
   private usage: ModelUsage[] = [];
   private ms = 0;
   private readonly log: LookLog[] = [];
+  /** Their looks and messages with the time each was over. */
+  readonly acts: PersonAct[] = [];
   private readonly ends: PersonReport['ends'] = [];
   private calls = 0;
   private sandbox: SandboxReport = { kind: 'none', reason: 'no call was made' };
@@ -149,6 +155,8 @@ export class SimulatedPerson {
   private constructor(
     private readonly o: PersonOptions,
     private readonly dir: string,
+    /** The repository as it was, never run: every "before" is a copy of it, and the browser comes from it. */
+    private readonly base: string,
     private readonly hash: string,
     private readonly prompts: { person: string; look: string },
   ) {}
@@ -159,8 +167,9 @@ export class SimulatedPerson {
     try {
       // the attempt's folder is the agent's to read: what the person is told and says stays out of it until the work is over
       const dir = await privateDir('home');
-      await cloneDir(o.repoDir, path.join(dir, 'before'));
-      return new SimulatedPerson(o, dir, await personHash(), await readPersonPrompts());
+      const base = path.join(dir, 'base');
+      await cloneDir(o.repoDir, base);
+      return new SimulatedPerson(o, dir, base, await personHash(), await readPersonPrompts());
     } finally {
       resume?.();
     }
@@ -170,25 +179,38 @@ export class SimulatedPerson {
     return this.log.filter((l) => l.verdict === 'message' && l.sent !== false).length;
   }
 
-  /** The person looks and says one of two things. A look that fails is made once more; a second failure throws `PersonFailed`. */
-  async look(l: Look): Promise<Verdict> {
+  /**
+   * The person looks and says one of two things. A look that fails is made
+   * once more; a second failure throws `PersonFailed`, unless they had
+   * something to say that was refused: only a complaint can be refused, so
+   * calling that a failure would take bad work out of the figures.
+   */
+  async look(l: Look): Promise<Answer> {
     const started = Date.now();
     const resume = this.o.pauseClock?.();
     const n = this.log.length + 1;
+    const visits: Visit[] = [];
+    let tries = 0;
+    const over = (v: Answer): Answer => {
+      this.log.push({
+        n, kind: l.kind, about: l.about, looked: visits.some((x) => x.opened.now), verdict: v.kind, text: v.kind === 'content' ? v.tried : v.text,
+        steps: visits.at(-1)!.log.map((s) => (s.ok ? s.do : `${s.do} (did not work)`)), refused: visits.flatMap((x) => x.refused), ms: Date.now() - started, tries,
+      });
+      if (this.log.at(-1)!.looked) this.acts.push({ kind: 'look', at: Date.now() });
+      return v;
+    };
     try {
-      for (let tries = 1; ; tries++) {
+      for (;;) {
+        tries++;
         try {
-          const visit = await this.visit(l, n, tries);
-          const v = visit.verdict!;
-          this.log.push({
-            n, kind: l.kind, about: l.about, looked: visit.opened.now, verdict: v.kind, text: v.kind === 'content' ? v.tried : v.text,
-            steps: visit.log.map((s) => (s.ok ? s.do : `${s.do} (did not work)`)), refused: visit.refused, ms: Date.now() - started, tries,
-          });
-          return v;
+          await this.visit(l, n, tries, (v) => visits.push(v));
+          const said = visits.at(-1)!.verdict;
+          if (said) return over(said);
         } catch (e) {
           if (tries < 2 && !this.o.signal.aborted) continue;
-          throw e instanceof PersonFailed ? e : new PersonFailed(`the simulated person could not look at the app: ${(e as Error).message}`);
+          if (this.o.signal.aborted || !visits.some((v) => v.refused.length)) throw e instanceof PersonFailed ? e : new PersonFailed(`the simulated person could not look at the app: ${(e as Error).message}`);
         }
+        return over({ kind: 'refused', ...visits.flatMap((v) => v.refused).at(-1)! });
       }
     } finally {
       this.ms += Date.now() - started;
@@ -198,7 +220,12 @@ export class SimulatedPerson {
 
   /** A fresh copy of the repository as it was before the agent's first turn, dependencies included. */
   async copyBase(dest: string): Promise<void> {
-    await cloneDir(path.join(this.dir, 'before'), dest);
+    await cloneDir(this.base, dest);
+  }
+
+  /** The last look's message goes to the agent. */
+  sent(): void {
+    this.acts.push({ kind: 'message', at: Date.now() });
   }
 
   /** The last look's message came after the last one the person may send. */
@@ -212,54 +239,68 @@ export class SimulatedPerson {
     this.ends.push({ about, content, stop });
   }
 
-  private async visit(l: Look, n: number, tries: number) {
+  /** One call of the person. It ends with what they said, or with what was refused; anything else is an error. */
+  private async visit(l: Look, n: number, tries: number, begun: (v: Visit) => void): Promise<void> {
     const { signal, fixture } = this.o;
     const id = `${n}${tries > 1 ? `-${tries}` : ''}`;
     const here = path.join(this.dir, `look-${id}`);
-    const nowDir = path.join(here, 'now');
+    const dirs: Record<WhichApp, string> = { now: path.join(here, 'now'), before: path.join(here, 'before') };
     const room = path.join(here, 'room');
     const notes = path.join(here, 'notes');
     await Promise.all([mkdir(room, { recursive: true }), mkdir(notes, { recursive: true })]);
     const limits = LOOK_LIMITS[l.kind];
     const nowPort = this.o.port !== undefined && (await portIsFree(this.o.port)) ? this.o.port : await freePort();
-    const beforePort = await freePort(new Set([nowPort]));
-    const apps: Partial<Record<WhichApp, StartedApp>> = {};
-    const browser = new PersonBrowser({ dir: path.join(here, 'browser'), playwrightDir: path.join(this.dir, 'before') });
+    const ports: Record<WhichApp, number> = { now: nowPort, before: await freePort(new Set([nowPort])) };
+    const browser = new PersonBrowser({ dir: path.join(here, 'browser'), playwrightDir: this.base });
     const request = requestText(l.issues);
-    const start = (which: WhichApp) => startApp({ fixture, dir: which === 'now' ? nowDir : path.join(this.dir, 'before'), port: which === 'now' ? nowPort : beforePort, ...(this.o.isolation ? { isolation: this.o.isolation } : {}), signal });
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    const apps: Partial<Record<WhichApp, Promise<StartedApp>>> = {};
+    const start = (which: WhichApp): Promise<StartedApp> =>
+      (apps[which] ??= (which === 'now' ? l.now(dirs.now) : this.copyBase(dirs.before)).then(() =>
+        startApp({ fixture, dir: dirs[which], port: ports[which], ...(this.o.isolation ? { isolation: this.o.isolation } : {}), keepOut: [...this.o.hidden, this.base, dirs[which === 'now' ? 'before' : 'now']].map((p) => ({ label: 'the work', path: p })), signal: ac.signal }),
+      ));
+    // an app's own error page names the folder it runs in: no address in the app, and none a person may write to the agent
+    const folders = withRealpaths(Object.values(dirs)).sort((a, b) => b.length - a.length);
+    const plain = (text: string) => folders.reduce((t, d) => t.replaceAll(`${d}/`, '').replaceAll(d, '/'), text);
     const visit = newVisit({
       request,
       asked: asksQuestion(l.reply),
       maxSteps: limits.steps,
       until: Infinity,
       browser: async (step) => {
-        if (step.do === 'open' && step.which === 'before') apps.before ??= await start('before');
-        return browser.step(step);
+        if (step.do === 'open' && step.which === 'before') await start('before');
+        const seen = await browser.step(step);
+        return { ...seen, text: plain(seen.text) };
       },
     });
+    begun(visit);
     let server: Awaited<ReturnType<typeof serveTools>> | null = null;
     try {
-      await l.now(nowDir);
-      const [app] = await Promise.all([start('now'), browser.start({ now: `http://localhost:${nowPort}`, before: `http://localhost:${beforePort}` })]);
-      apps.now = app;
+      await Promise.all([start('now'), browser.start({ now: `http://localhost:${ports.now}`, before: `http://localhost:${ports.before}` })]);
       server = await serveTools(visit);
       visit.until = Date.now() + limits.minutes * 60_000;
-      await this.call({ id, room, notes, url: server.url, prompt: lookPrompt(this.prompts.look, { request, said: l.said, reply: l.reply }), minutes: limits.minutes + SPEAK_MINUTES, maxTurns: limits.steps + 15, answered: () => visit.verdict !== null });
+      await this.call({ id, room, notes, url: server.url, prompt: lookPrompt(this.prompts.look, { request, said: l.said, reply: l.reply }), minutes: limits.minutes + SPEAK_MINUTES, maxTurns: limits.steps + 15, visit });
       if (visit.broken) throw new PersonFailed(`the person's browser failed: ${visit.broken}`);
-      return visit;
     } finally {
+      // whatever ended the look, and whether or not an app had come up by then
+      signal.removeEventListener('abort', onAbort);
+      ac.abort();
       await server?.close();
       await browser.close();
-      await Promise.all(Object.values(apps).map((a) => a?.stop()));
-      await rm(nowDir, { recursive: true, force: true });
+      await Promise.all(Object.values(apps).map((a) => a.then((x) => x.stop(), () => undefined)));
+      await Promise.all(Object.values(dirs).map((d) => rm(d, { recursive: true, force: true })));
     }
   }
 
-  private async call(o: { id: string; room: string; notes: string; url: string; prompt: string; minutes: number; maxTurns: number; answered(): boolean }): Promise<void> {
+  private async call(o: { id: string; room: string; notes: string; url: string; prompt: string; minutes: number; maxTurns: number; visit: Visit }): Promise<void> {
     const profile = claudeProfile();
     const mcpConfig = path.join(o.notes, 'browser.json');
     const systemPrompt = path.join(o.notes, 'you.md');
-    await writeFile(mcpConfig, JSON.stringify({ mcpServers: { [PERSON_SERVER]: { type: 'http', url: o.url } } }), { mode: 0o600 });
+    // Claude Code gives a server of this kind 60 seconds per call, less than building and starting an app may take: a step may last as long as the look
+    await writeFile(mcpConfig, JSON.stringify({ mcpServers: { [PERSON_SERVER]: { type: 'http', url: o.url, timeout: o.minutes * 60_000 } } }), { mode: 0o600 });
     await writeFile(systemPrompt, this.prompts.person);
     const env = cleanEnv(o.room, {
       claudeAuth: true,
@@ -310,9 +351,10 @@ export class SimulatedPerson {
     await this.forget(o.room);
     if (foreign.length) throw new PersonFailed(`the simulated person's call was given more than the browser: ${foreign.join(', ')}`);
     // what they said stands, however the call ended after it
-    if (o.answered()) return;
+    if (o.visit.verdict) return;
     if (r.aborted) throw new PersonFailed('the simulated person was interrupted');
     const provider = providerFailure(s);
+    if (o.visit.refused.length && !r.spawnError && !provider) return;
     const why = r.spawnError ?? (r.timedOut ? `they were not done after ${o.minutes} minutes` : provider ? `an API error: ${provider}` : (s.result?.isError ? s.result.text || s.result.subtype : '') || r.stderr.trim().split('\n').slice(-3).join(' ') || 'the call ended without a word to the agent');
     throw new PersonFailed(`the simulated person said nothing: ${why}`);
   }
@@ -350,7 +392,13 @@ export class SimulatedPerson {
     await cp(this.dir, dest, { recursive: true, filter: (p) => p === this.dir || (path.dirname(p) === this.dir && p.endsWith('.stream.jsonl')) });
   }
 
+  /** The copies are Mihenk's to remove: not on the tool's time. */
   async close(): Promise<void> {
-    await rm(this.dir, { recursive: true, force: true });
+    const resume = this.o.pauseClock?.();
+    try {
+      await rm(this.dir, { recursive: true, force: true });
+    } finally {
+      resume?.();
+    }
   }
 }

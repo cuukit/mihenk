@@ -84,6 +84,8 @@ export type AttemptResult = {
   replies?: AttemptReply[];
   /** The simulated person of an arm that has one, their usage apart: never in `usage`, never the tool's cost. */
   person?: PersonReport;
+  /** What a person had to do and when: how long one was needed is computed from it (runner/person-time.ts). */
+  acts?: PersonAct[];
   /** The stop was Mihenk's own harness's, not the tool's: the attempt is `infra`. */
   infra?: string;
   toolVersion: string;       // e.g. `claude --version`
@@ -91,6 +93,14 @@ export type AttemptResult = {
   error?: string;
 };
 export type AttemptReply = { question: string; answer: string };
+/**
+ * One thing a person had to do for the tool, written down by the adapter as
+ * it happens; `at` is when it was over, in epoch ms. `handover`: issues given
+ * in one go (one act however many calls it takes); a new one only for issues
+ * given after the tool had stopped. `question`: one left for the person that
+ * nobody answered, when it was put.
+ */
+export type PersonAct = { kind: 'handover' | 'message' | 'answer' | 'look' | 'question'; at: number; issues?: string[] };
 export interface Adapter {
   id: string;
   arm: string;
@@ -196,6 +206,8 @@ export type BatchResult = {
   sharedReplies?: AttemptReply[];
   /** The simulated person of an arm that has one, for the whole batch; their messages about one issue are also that task's `replies`. */
   person?: PersonReport;
+  /** As for an attempt, over the whole batch: every hand-over with the issues given in it. */
+  acts?: PersonAct[];
   details: Record<string, unknown>;
 };
 
