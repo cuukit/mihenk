@@ -21,12 +21,12 @@ place of the standing reply (below, "The person at the card").
 
 Until then a card Lonca keeps for the person was answered by nobody, while
 vibe coding had a person in the session who answered every question. The first
-delivery run under protocol 4 showed what that does: Lonca stopped two issues
-of eight on such cards, three more waited for one of them, and the batch stood
-idle to the end of its time with three merged. That measured whether a person
-was there, not the harness. The rule was changed after that result was seen
-and helps Lonca's side, so a report that shows a result under protocol 5 beside
-vibe coding's also shows the one it replaced.
+delivery run under protocol 4 showed what that does: one unanswered card held
+up every issue that waited for it, and the batch stood idle to the end of its
+time. That measured whether a person was there, not the harness. The rule was
+changed after that result was seen and helps Lonca's side, so a report that
+shows a result under protocol 5 beside vibe coding's also shows the one it
+replaced.
 
 What vibe coding is given and told did not move, nor did any other arm, any
 fixture without a browser, or any trap. The number moves because what Lonca is
@@ -144,7 +144,10 @@ in vibe coding, played by the same model at the same effort. Code:
 
 - **What they see**: their request, what they answered before on this issue,
   and the card: its words, its buttons, and whether it has a box to write in.
-  Not the app, the code, Lonca's evidence or another issue. They have no tool
+  Where a stage agent asks in its terminal, the prompt it shows there is the
+  question, and its numbered choices are the buttons, as in the window. Not the
+  app, the code, Lonca's evidence or another issue; a path into Mihenk's own
+  folders is taken out. They have no tool
   and work in an empty folder. Nobody asks them to look at the app: in Lonca
   that is not the person's part.
 - **What they answer**: what their request says. Where it does not say, that it
@@ -155,22 +158,29 @@ in vibe coding, played by the same model at the same effort. Code:
   three plain sentences, no code, no file, no builder's words the card did not
   use). An answer that cannot be sent is asked for once more; so is a call that
   fails. After that the standing reply goes in its place, and the record says
-  so (`replyLog`, `standIn`).
+  so (`replyLog`, `standIn`): where the card lists its answers, the one it marks
+  as recommended, else its first; else the reply's words.
 - **Which cards**: every question that maps to `asked`, those Lonca keeps for
   the person among them. Not a variable's value, which the issue does not hold,
-  and not a pause by a lead, which has no question. A stop at Lonca's own
-  limits (`loop`, `retries`, `timeout`) stays Lonca giving up.
+  and not a paused task, which takes no answer. A stop at Lonca's own
+  limits (`loop`, `retries`, `timeout`, `criterion-streak`) stays Lonca giving
+  up, though the person could let it go on.
 - **How often**: five times an issue, as in vibe coding. The next question is
   the stop, `asked`.
 - **Where the answer goes**: through the window's own bridge, the call its box
   or its button makes, so Lonca takes it as the person's. The buttons are the
-  card's fixed choices, or one for each thing a lead offers on criteria (accept
-  without E2E, skip, drop), for all criteria offered.
+  card's fixed choices; "continue to Test" where the work was already done;
+  setting aside what a check holds for the person; and one for each thing a lead
+  offers on criteria (accept without E2E, skip, drop), for all criteria offered.
+- **A question that goes away while they write** (Lonca went on, or asks
+  something else) is no stop: nothing more is sent, and the task is followed on.
 - **What it counts as**: a message of the person's and time they were needed
   (docs/figures.md, "Person effort"), as in vibe coding. What playing them costs
-  is Mihenk's expense, on a line of its own, in no figure of Lonca's. In a
-  batch the other issues go on while one waits, so Lonca's clock goes on too;
-  the wait is taken from that one issue's time.
+  is Mihenk's expense, on a line of its own, in no figure of Lonca's. For
+  a single issue Lonca's clock stands still while they write, its hard stop too.
+  In a batch the other issues go on while one waits, so Lonca's clock goes on;
+  they are followed meanwhile, and the wait is taken from that one issue's time.
+  One person answers one card at a time.
 
 ## What each arm receives
 
@@ -278,7 +288,9 @@ that has every fact; the prompt files are hashed on their own
   only answer what they are asked. That is the comparison (docs/vibe-coding.md).
 - **`claude-code` on a fixture with a browser** still gets the standing reply,
   not the person: beside vibe coding it is the labelled reference with nobody
-  in the session.
+  in the session. In a run without vibe coding it is the baseline, and there
+  only Lonca's questions are answered by a person. The report says so with the
+  pair ("Only … had its questions answered by a played person").
 - **Who answers.** Without a browser on the fixture, Lonca reads a reply sent through `answer_card` as an
   outside assistant's answer, never the person's; Claude Code reads it as
   the next user message. The words are the same.

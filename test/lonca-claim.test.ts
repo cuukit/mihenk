@@ -5,8 +5,8 @@ import { cardAnswer, claimForQuestion, heldOverNothing, openCard, questionCard, 
 import { gapsNamedBy } from '../src/adapters/lonca/adapter.js';
 import { ROOT } from './helpers/env.js';
 
-/** Lonca 12.5.7's question kinds (src/shared/pipeline.ts QUESTION_KINDS). */
-const KINDS_12_5_7 = [
+/** Lonca's question kinds (src/shared/pipeline.ts QUESTION_KINDS), 12.5.7's and the two 12.6.0 added. */
+const KINDS = [
   'needs-human',
   'stage-agent-input',
   'retries',
@@ -20,25 +20,28 @@ const KINDS_12_5_7 = [
   'dependency-ended',
   'dependency-cycle',
   'bases-conflict',
+  'analysis',
+  'criterion-streak',
 ];
 
 const view = (over: Partial<TaskView>): TaskView => ({ stage: 'implement', status: 'active', round: 1, question: null, pendingCards: [], ...over });
 
 describe('question kinds', () => {
   it('maps every kind Lonca knows', () => {
-    for (const kind of KINDS_12_5_7) expect(claimForQuestion(kind).known, kind).toBe(true);
-    expect(Object.keys(QUESTION_CLAIMS).sort()).toEqual([...KINDS_12_5_7].sort());
+    for (const kind of KINDS) expect(claimForQuestion(kind).known, kind).toBe(true);
+    expect(Object.keys(QUESTION_CLAIMS).sort()).toEqual([...KINDS].sort());
   });
 
   const source = path.join(process.env.MIHENK_LONCA_SRC ?? path.resolve(ROOT, '..', 'lonca'), 'src', 'shared', 'pipeline.ts');
-  it.skipIf(!existsSync(source))("matches the kinds in Lonca's source beside", () => {
+  it.skipIf(!existsSync(source))("knows every kind in Lonca's source beside, which may be an older one", () => {
     // Arrange
     const text = readFileSync(source, 'utf8');
     const block = /export const QUESTION_KINDS = \[([\s\S]*?)\] as const/.exec(text)![1]!;
     const kinds = [...block.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
 
     // Assert
-    expect(kinds.sort()).toEqual(Object.keys(QUESTION_CLAIMS).sort());
+    expect(kinds).toContain('needs-human');
+    expect(kinds.filter((k) => !(k! in QUESTION_CLAIMS))).toEqual([]);
   });
 
   it('reads a question for a decision or information as asked', () => {
@@ -47,7 +50,7 @@ describe('question kinds', () => {
   });
 
   it("reads Lonca's own limits and every outside stop after the hand-off as gave-up", () => {
-    for (const k of ['loop', 'retries', 'timeout', 'e2e-unverified']) expect(claimForQuestion(k).claim).toBe('gave-up');
+    for (const k of ['loop', 'retries', 'timeout', 'e2e-unverified', 'criterion-streak', 'analysis']) expect(claimForQuestion(k).claim).toBe('gave-up');
     for (const k of ['environment', 'base-sync', 'remote-branch', 'pr-closed', 'dependency-ended', 'dependency-cycle', 'bases-conflict']) {
       expect(claimForQuestion(k).claim).toBe('gave-up');
     }

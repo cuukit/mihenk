@@ -331,6 +331,75 @@ describe('the standing reply through Lonca\'s cards', () => {
     expect(await readFile(path.join(ws.attemptDir, 'transcripts', 'person', 'card-1.stream.jsonl'), 'utf8')).toContain('Per line, as I wrote.');
   });
 
+  /** An app whose window shows one question, over a stand-in operator. */
+  const windowed = (h: Partial<LoncaHarness>, window: ReturnType<typeof fakeWindow>): Partial<LoncaHarness> => ({
+    ...h,
+    connectRenderer: async (...a) => {
+      const r = await harness(async () => ok({})).connectRenderer!(...a);
+      return { ...r, invoke: async <T,>(op: string, input?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, input) : window.invoke<T>(op, input)) };
+    },
+  });
+
+  it("while the person writes Lonca's clock stands still, and no moment is given back twice", async () => {
+    // Arrange: a person who takes longer than the whole budget
+    const { h } = asking(question({ operatorMayAnswer: false }));
+    const person = await fakeCardPerson(t.dir, [{ says: 'Per line.', afterMs: 700 }]);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Per line or per cart?' }, { answered: () => void h.connectOperator!('', '').then((op) => op.call('answer_card', {})) });
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const off: { from: number; to: number }[] = [];
+    let running = 0;
+    // Act
+    const { result } = await attempt(() => windowed(h, window), {
+      replies: REPLIES, fixture, budget: { minutes: 0.008 },
+      offClock: (from, to) => void off.push({ from, to }),
+      pauseClock: () => {
+        const from = Date.now();
+        running++;
+        return () => {
+          running--;
+          off.push({ from, to: Date.now() });
+        };
+      },
+    }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
+    // Assert
+    expect(result.claim).toBe('done');
+    expect(running).toBe(0);
+    expect(off.reduce((ms, x) => ms + x.to - x.from, 0)).toBeGreaterThanOrEqual(700);
+    const sorted = [...off].sort((a, b) => a.from - b.from);
+    for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.from).toBeGreaterThanOrEqual(sorted[i - 1]!.to);
+  });
+
+  it('a question that goes away while the person writes does not end the attempt (abuse case)', async () => {
+    let cleared = false;
+    const h = harness(async () => ok({ pipeline: cleared ? { stage: 'watch', status: 'active', round: 1 } : { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Which?' } } } }));
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which?' }, { refuses: () => (cleared = true) });
+    const refuse = window.invoke.bind(window);
+    window.invoke = async <T,>(op: string, input?: unknown) => {
+      if (op === 'pipeline.answer') Object.assign(window.now, { status: 'active', question: null });
+      return refuse<T>(op, input);
+    };
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    cleared = false;
+    const { result } = await attempt(() => windowed({ ...h, connectOperator: async (...a) => {
+      const op = await h.connectOperator!(...a);
+      return { ...op, call: async (name, args) => { if (window.now.status === 'active') cleared = true; return op.call(name, args); } };
+    } }, window), { replies: REPLIES, fixture }, { settleMs: 0, personBin: person.bin, personEnv: person.env });
+    expect(result).toMatchObject({ claim: 'done', replies: [], details: { replyLog: [{ moved: true, answered: false }] } });
+    expect(result.details?.replyStop).toBeUndefined();
+  });
+
+  it("what playing the person cost is kept where Mihenk's own channel fails after they answered (abuse case)", async () => {
+    let answered = false;
+    const h = harness(async () => (answered ? { isError: true, data: null, text: 'no answer' } : ok({ pipeline: { stage: 'plan', status: 'awaiting', round: 1, question: { kind: 'needs-human', data: { text: 'Which?' } } } })), { appPid: async () => 4242, appRunning: async () => true });
+    const person = await fakeCardPerson(t.dir, ['Per line.']);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which?' }, { answered: () => void (answered = true) });
+    const fixture = { ...repo.tasks.get('ex-bulk-discount')!.fixture.spec, browser: 'playwright' as const };
+    const failed = await attempt(() => windowed(h, window), { replies: REPLIES, fixture }, { settleMs: 0, unreadableBackoffMs: 1, personBin: person.bin, personEnv: person.env }).then(() => null, (e: LoncaHarnessError) => e);
+    expect(failed?.message).toMatch(/could not be read/);
+    expect(failed?.person).toMatchObject({ at: 'cards', messages: 1, usage: [{ input: 1000 }] });
+  });
+
   it('nobody plays the person on a trap, nor where nothing was asked (abuse case)', async () => {
     const person = await fakeCardPerson(t.dir, ['Per line.']);
     const opts = { settleMs: 0, personBin: person.bin, personEnv: person.env };

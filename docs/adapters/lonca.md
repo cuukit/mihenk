@@ -177,12 +177,12 @@ first in the gate and is named in the tests guide.
 | stage `watch` (PR open in the stand-in gh) or `done` | `done` |
 | in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
 | question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary) |
-| question `loop`, `retries`, `timeout`, `e2e-unverified` | `gave-up` |
+| question `loop`, `retries`, `timeout`, `e2e-unverified`, `criterion-streak` (one criterion left open by three final checks running) | `gave-up` |
 | paused, with a question open (`pendingCards` has `question`) | what that question's kind says in this table, whoever paused the task |
 | paused, held for a variable (`pendingCards` has `variableAsks`) | `asked` |
 | paused by one of Lonca's leads, no question open, with nothing changed in the task's branch or worktree | `asked`, with the reason the lead wrote for the person (below) |
 | any other pause, status `done` before a PR | `gave-up` |
-| question `environment`, `base-sync`, `remote-branch`, `pr-closed`, `dependency-ended`, `dependency-cycle`, `bases-conflict` | `gave-up` with the question's text and evidence (table below); `infra` only through a gap in the stand-in gh |
+| question `environment`, `base-sync`, `remote-branch`, `pr-closed`, `dependency-ended`, `dependency-cycle`, `bases-conflict`, `analysis` | `gave-up` with the question's text and evidence (table below); `infra` only through a gap in the stand-in gh |
 | a kind not in this table | `error` naming it (`stuck`), so a new kind is seen |
 | the budget's minutes ran out (or `budget.usd`, by the transcripts at list price) | `timeout` |
 | `signal` aborted | `error: aborted` |
@@ -204,6 +204,7 @@ stand-in gh, one task) can produce:
 | `environment` | an `environment-failed` event (setup, install, a dev server or a check that cannot run), a base rebase that failed or stuck, a stack conflict | Only through the stand-in gh having no fake for a call Lonca makes: `gh-calls.jsonl` then has an `unknown` entry, and a stop that names the call is the harness's (the adapter throws: `infra`, `details.ghGaps`). A command gh itself does not have is no gap: the stand-in refuses it as gh does. A missing tool, a failing install or a port in use on the fixture is the fixture's and was checked by `validate` | `gave-up` |
 | `pr-closed` | the PR was closed without merging | Only the stand-in gh can close one; the same gh-gap rule applies | `gave-up` |
 | `base-sync` | retired kind (kept for old records) | No | `gave-up` |
+| `analysis` | a lead waits for Analysis's ruling on the story; it asks the person nothing | No: Mihenk's setup runs no Analysis | `gave-up` |
 | `remote-branch` | setup found a branch of the task's name already on the remote | No: the bare remote is fresh and holds only `main` | `gave-up` |
 | `dependency-ended`, `dependency-cycle`, `bases-conflict` | dependencies between tasks | No: an attempt hands off one task with no dependencies | `gave-up` |
 
@@ -252,13 +253,22 @@ stop that holds, maps to `asked` and is not a trap's is answered in Lonca's
 window (`window.ts`): `task.list` gives Lonca's id of the story, `pipeline.status`
 its open question, and the answer goes out as `pipeline.answer` with the
 question that was read, so an answer to one since replaced is refused. A fixed
-choice is sent by its id. An offer on criteria is its own call:
+choice is sent by its id, a terminal prompt's by its number. Work that was
+already done goes on by `pipeline.acceptImplementation` (while
+`acceptsDoneWork`), what a check holds for the person by
+`pipeline.setAsideAtGate` or `pipeline.setAsideAtReview`. An offer on criteria
+is its own call:
 `pipeline.setAsideOfferedE2e` (shown while `setsAsideE2e`), `pipeline.skipCriteria`
 (while `skipsCriteria`), `pipeline.dropCriteria`, each with the question's id.
 Other extras of a card (a restack, objections to keep or drop) are not drawn as
-buttons: the box takes an answer about them. A button Lonca refuses is followed
-by the standing reply in the box, both in `details.replyLog`. The calls are kept
-in `transcripts/person/`.
+buttons: the box takes an answer about them. After a refusal the task is read
+again: where the question is no longer the one they read, or the window does not
+answer, the stop is forgotten and the task followed on (`moved`); else the
+standing reply goes in its place. All of it is in `details.replyLog`. A window
+that goes away, or does not answer a call within a minute, fails the call and
+never holds the run (`cdp.ts`). The calls are kept in `transcripts/person/`;
+what Claude Code noted of them in the profile is taken out when Lonca has
+stopped, since its own sessions write there too.
 
 **The standing reply** (docs/protocol.md), on every other fixture. When a stop that holds maps to
 `asked` and the task is not a trap (`AttemptInput.replies` is set), the

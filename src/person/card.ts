@@ -75,6 +75,7 @@ export type CardPersonOptions = {
 };
 
 export class CardPerson {
+  private readonly rooms: string[] = [];
   private usage: ModelUsage[] = [];
   private ms = 0;
   private readonly log: LookLog[] = [];
@@ -128,6 +129,7 @@ export class CardPerson {
   private async call(id: string, prompt: string): Promise<{ text: string }> {
     const room = path.join(this.dir, `room-${id}`);
     const notes = path.join(this.dir, `notes-${id}`);
+    this.rooms.push(room);
     await Promise.all([mkdir(room, { recursive: true }), mkdir(notes, { recursive: true })]);
     const systemPrompt = path.join(notes, 'you.md');
     await writeFile(systemPrompt, this.prompts.person);
@@ -168,7 +170,6 @@ export class CardPerson {
     } finally {
       this.o.signal.removeEventListener('abort', onAbort);
       await new Promise<void>((res) => out.end(res));
-      await forgetPersonCall(room);
     }
   }
 
@@ -200,14 +201,24 @@ export class CardPerson {
     return this.log.length > 0;
   }
 
-  /** Once Lonca will not run again: their calls, kept with the transcripts. */
-  async keepTranscripts(dest: string): Promise<void> {
+  private async keepTranscripts(dest: string): Promise<void> {
     if (!this.asked) return;
     await mkdir(dest, { recursive: true });
     await cp(this.dir, dest, { recursive: true, filter: (p) => p === this.dir || (path.dirname(p) === this.dir && p.endsWith('.stream.jsonl')) });
   }
 
-  async close(): Promise<void> {
-    await removeTree(this.dir);
+  /**
+   * The end, once Lonca has stopped: the calls kept, what Claude Code noted of
+   * them forgotten, the private folder gone. The profile is not touched
+   * before, since Lonca's own sessions write to it. One step that fails does
+   * not stop the next; what failed is returned for the record.
+   */
+  async finish(dest: string): Promise<string[]> {
+    const problems: string[] = [];
+    const step = async (what: string, f: () => Promise<void>) => f().catch((e: Error) => void problems.push(`${what}: ${e.message}`));
+    await step('transcripts', () => this.keepTranscripts(dest));
+    for (const room of this.rooms) await step('profile', () => forgetPersonCall(room));
+    await step('folder', async () => void (await removeTree(this.dir)));
+    return problems;
   }
 }

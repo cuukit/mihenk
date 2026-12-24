@@ -395,6 +395,44 @@ describe("Lonca's arm in a merge batch", () => {
     expect((await person.calls())[0]!.prompt).not.toContain(WORLD_SENTENCE);
   });
 
+  /** MH-1 waits on a question for the person, MH-2 is merged already; `says` is what the person does. */
+  async function beside(says: Parameters<typeof fakeCardPerson>[1], minutes: number) {
+    const input = await conflictingWorld({ budget: { minutes } });
+    for (const x of input.tasks) x.fixture = { ...x.fixture, browser: 'playwright' };
+    let answered = false;
+    const person = await fakeCardPerson(t.dir, says);
+    const window = fakeWindow('MH-1', { kind: 'needs-human', text: 'Which side wins?' }, { answered: () => void (answered = true) });
+    const h = lonca([], (key) => (key === 'MH-1' ? (answered ? stuckOn('loop', 'round after round') : stuckOn('needs-human', 'Which side wins?')) : watching));
+    const connectRenderer: LoncaHarness['connectRenderer'] = async (...a) => {
+      const r = await h.connectRenderer!(...a);
+      return { ...r, invoke: async <T,>(op: string, i?: unknown) => (op.startsWith('operator.') ? r.invoke<T>(op, i) : window.invoke<T>(op, i)) };
+    };
+    const adapter = new LoncaBatchAdapter({ app: '/nonexistent/Lonca.app', prices: await loadPrices(), settleMs: 0, harness: { ...h, connectRenderer }, personBin: person.bin, personEnv: person.env });
+    return { r: await adapter.runBatch(input), window };
+  }
+
+  it('while the person writes about one issue the others are followed, and the wait is that one issue\'s alone (abuse case)', async () => {
+    const { r } = await beside([{ says: 'Mine wins.', afterMs: 1200 }], 1);
+    expect(r.endedBy).toBe('settled');
+    expect(r.tasks[MAX]).toMatchObject({ claim: 'gave-up', replies: [{ answer: 'Mine wins.' }] });
+    expect(r.tasks[MSG]).toMatchObject({ claim: 'done', replies: [] });
+    // MH-2 settled before the person was done, and MH-1's own time leaves the writing out
+    expect(r.endedMs - r.tasks[MSG]!.settledMs!).toBeGreaterThan(1000);
+    expect(r.endedMs - r.tasks[MAX]!.settledMs!).toBeGreaterThan(1000);
+    expect(r.tasks[MAX]!.details!.heldMs).toBeGreaterThanOrEqual(1200);
+  });
+
+  it('an end of the batch while the person writes ends their call, and the question stays open (abuse case)', async () => {
+    const t0 = Date.now();
+    const { r, window } = await beside([{ says: 'Mine wins.', afterMs: 60_000 }], 0.025);
+    expect(Date.now() - t0).toBeLessThan(30_000);
+    expect(r.endedBy).toBe('time-budget');
+    expect(window.writes()).toEqual([]);
+    expect(r.tasks[MAX]!.replies).toEqual([]);
+    expect(r.acts!.filter((a) => a.kind === 'answer')).toEqual([]);
+    expect(r.acts!.filter((a) => a.kind === 'question').length).toBeGreaterThanOrEqual(1);
+  });
+
   it('gives an answerable question in watch the standing reply, counted, and follows the task on', async () => {
     // Arrange: MH-1 asks once in watch; after the answer it is back at work with its pull request open
     const log: { name: string; args: Record<string, unknown> }[] = [];

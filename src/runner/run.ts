@@ -5,6 +5,7 @@ import path from 'node:path';
 import { registerSecret } from '../adapters/env.js';
 import { freePort } from '../adapters/lonca/proc.js';
 import type { Adapter, AttemptInput, AttemptResult } from '../adapters/types.js';
+import type { PersonReport } from '../person/person.js';
 import { findCanary } from '../grader/canary.js';
 import { upstreamSpecFor } from '../grader/upstream.js';
 import { gradeDeferred, type GradeInput, type GradeResult } from '../grader/grade.js';
@@ -280,6 +281,8 @@ export type ToolTry = {
   adapterThrew?: string;
   /** What an adapter that threw had recorded (an error's `details`), kept so the record says what it saw. */
   thrownDetails?: Record<string, unknown>;
+  /** The simulated person of an attempt whose adapter threw: they were paid for all the same. */
+  thrownPerson?: PersonReport;
   toolMs?: number;
   result?: AttemptResult;
   diff: string;
@@ -391,6 +394,8 @@ async function toolPhase(ctx: RunContext, j: Job, task: LoadedTask): Promise<Too
       t.adapterThrew = (e as Error).message;
       const d = (e as { details?: unknown }).details;
       if (d && typeof d === 'object') t.thrownDetails = d as Record<string, unknown>;
+      const p = (e as { person?: PersonReport }).person;
+      if (p) t.thrownPerson = p;
     } finally {
       t.toolMs = Math.max(0, performance.now() - start - clock.pausedMs());
       release();
@@ -467,6 +472,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
   });
   const usage = result?.usage ?? [];
   const needed = personTime(result?.acts);
+  const person = result?.person ?? t.thrownPerson;
   const endedAt = new Date();
   const stopped = ctx.signal.aborted && !t.resultBeforeStop;
   const rec: AttemptRecord = {
@@ -488,7 +494,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     usage,
     // the typed one-hour cache writes on each usage entry win; details.cacheCreate1h is the older fallback
     costUsd: costOf(usage, ctx.prices, oneHourWrites(result?.details)),
-    ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
+    ...(person ? { person: { ...person, costUsd: costOf(person.usage, ctx.prices) } } : {}),
     ...(needed ? { neededMs: needed.neededMs } : {}),
     turns: result?.turns ?? null,
     toolVersion: result?.toolVersion ?? null,

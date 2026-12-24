@@ -40,7 +40,7 @@ import { installShim } from './install.js';
 import { loncaManager } from './preflight.js';
 import { freePort, freePortRange, orchestratorDirFor, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
-import { answerAtCard } from './window.js';
+import { answerAtCard, type Answered } from './window.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir, type ProjectMatch } from './transcripts.js';
 import { nothingChanged, storyIn } from './work.js';
 
@@ -69,6 +69,8 @@ type Unit = {
   replies: AttemptReply[];
   replyLog: Record<string, unknown>[];
   replyStop?: string;
+  /** The stop the person could not end (its key, stop.ts): it holds. */
+  leftAt?: string;
 };
 
 /**
@@ -226,7 +228,32 @@ export class LoncaBatchAdapter implements BatchAdapter {
     let op: Operator | null = null;
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.single.appBinary();
-    const person = await this.single.cardPerson(fixture, { hidden: [input.batchDir, input.root, repoDir, ...units.flatMap((u) => [u.t.attemptDir, u.t.remoteDir])], signal: input.signal, ...(input.isolation ? { isolation: input.isolation } : {}) });
+    const cardStop = new AbortController();
+    const cardSignal = AbortSignal.any([input.signal, cardStop.signal]);
+    const person = await this.single.cardPerson(fixture, { hidden: [input.batchDir, input.root, repoDir, ...units.flatMap((u) => [u.t.attemptDir, u.t.remoteDir])], signal: cardSignal, ...(input.isolation ? { isolation: input.isolation } : {}) });
+    // One person answers one card at a time, and Mihenk goes on following the others meanwhile.
+    type Answering = { u: Unit; stop: StopSeen; over: { r: Answered; at: number } | null; writing: Promise<void> };
+    let answering: Answering | null = null;
+    /** What came of the card the person had in hand, once it has come. */
+    const takeAnswer = () => {
+      if (!answering?.over) return;
+      const { u, stop, over: { r, at } } = answering;
+      answering = null;
+      u.replyLog.push(r.log);
+      if (r.replied) {
+        acts.push({ kind: 'answer', at });
+        u.heldMs += at - stop.since;
+        // merged in the moment between: the wait is taken out of its time all the same
+        if (u.settledMs !== null) u.settledMs -= at - stop.since;
+      }
+      if (r.replied || r.moved) {
+        if (!u.settled) u.stopSeen = null;
+        return;
+      }
+      u.replyStop = r.why;
+      u.leftAt = stop.key;
+      if (r.personOnly) u.personOnly = true;
+    };
     const since = () => Date.now() - started;
     const settle = (u: Unit, how: Partial<Unit>) => {
       const now = Date.now();
@@ -293,6 +320,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
         if (!ev.isError && evData?.next) cursor = evData.next;
         const fresh = evData?.events ?? [];
         for (const e of fresh) await followLog('event', e);
+        takeAnswer();
         let unreadableNow = false;
         for (const u of open) {
           // a task is done when the world merged its pull request, whatever Lonca has seen of it yet
@@ -326,25 +354,37 @@ export class LoncaBatchAdapter implements BatchAdapter {
             u.stopSeen = null;
             continue;
           }
+          // its card is in the person's hands: no stop is final before what they answered is known
+          if (answering?.u === u) continue;
           // The leads may still take the stop up; only a stop that holds is final.
           u.stopSeen = seeStop(u.stopSeen, view, verdict, movedIn(fresh, u.key));
           if (Date.now() - u.stopSeen.since < settleMs) continue;
           if (verdict.claim === 'asked' && u.t.replies) {
-            const issue = { ...u.t.issue, markdown: u.t.issue.markdown.replace(WORLD_SENTENCE, '').trim() };
-            const r = person
-              ? await answerAtCard({ window: renderer, person, signal: input.signal, followLog }, { story: u.key, issue, replies: u.replies, question: verdict.question ?? '', questionKind: verdict.questionKind })
-              : await replyOnCard(op, u.key, u.t.replies, u.replies, verdict.question ?? '', verdict.questionKind, followLog);
-            u.replyLog.push(r.log);
-            if (r.replied) {
-              const now = Date.now();
-              acts.push({ kind: 'answer', at: now });
-              u.heldMs += now - u.stopSeen.since;
-              u.stopSeen = null;
-              continue;
+            if (person) {
+              if (u.leftAt !== u.stopSeen.key) {
+                if (answering) continue;
+                const issue = { ...u.t.issue, markdown: u.t.issue.markdown.replace(WORLD_SENTENCE, '').trim() };
+                const a: Answering = { u, stop: u.stopSeen, over: null, writing: Promise.resolve() };
+                a.writing = answerAtCard({ window: renderer, person, signal: cardSignal, followLog }, { story: u.key, issue, replies: u.replies, question: verdict.question ?? '', questionKind: verdict.questionKind })
+                  .catch((e: Error): Answered => ({ replied: false, why: `Mihenk could not put the question to the person: ${e.message}`, log: { question: verdict.question ?? '', answered: false, why: e.message } }))
+                  .then((r) => void (a.over = { r, at: Date.now() }));
+                answering = a;
+                continue;
+              }
+            } else {
+              const r = await replyOnCard(op, u.key, u.t.replies, u.replies, verdict.question ?? '', verdict.questionKind, followLog);
+              u.replyLog.push(r.log);
+              if (r.replied) {
+                const now = Date.now();
+                acts.push({ kind: 'answer', at: now });
+                u.heldMs += now - u.stopSeen.since;
+                u.stopSeen = null;
+                continue;
+              }
+              u.replyStop = r.why;
+              // a question Lonca keeps for the person settles this task only: the others go on
+              if (r.personOnly) u.personOnly = true;
             }
-            u.replyStop = r.why;
-            // a question Lonca keeps for the person settles this task only: the others go on
-            if (r.personOnly) u.personOnly = true;
           }
           settle(u, { claim: verdict.claim, questionKind: verdict.questionKind, ...(verdict.question ? { question: verdict.question } : {}), ...(verdict.error ? { error: verdict.error } : {}) });
           if (verdict.harnessIfGhGap) {
@@ -400,6 +440,10 @@ export class LoncaBatchAdapter implements BatchAdapter {
         details.failureBeforeHandOff = err.stack ?? err.message;
       }
     } finally {
+      // the end came while they wrote: an answer not given by now is given to nobody
+      cardStop.abort();
+      await (answering as Answering | null)?.writing;
+      takeAnswer();
       for (const u of units) acts.push(...leftOpen(u.stopSeen));
       await op?.close().catch(() => undefined);
       renderer?.close();
@@ -413,8 +457,8 @@ export class LoncaBatchAdapter implements BatchAdapter {
       details.stop = stop;
     }
     const endedMs = since();
-    await person?.keepTranscripts(path.join(path.resolve(input.batchDir), 'transcripts', CARD_TRANSCRIPTS));
-    await person?.close();
+    const left = (await person?.finish(path.join(path.resolve(input.batchDir), 'transcripts', CARD_TRANSCRIPTS))) ?? [];
+    if (left.length) details.personProblems = left;
 
     // 3. After the app stopped: what Lonca kept, each task's branch and transcripts, the profile cleaned.
     const keep = async (from: string, to: string) => {
@@ -505,6 +549,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
       if (!(harness instanceof LoncaHarnessError)) harness = new LoncaHarnessError(harness.message);
       await writeFile(path.join(L.inspect, 'harness-error.txt'), `${harness.stack ?? harness.message}\n`).catch(() => undefined);
       (harness as LoncaHarnessError).details = details;
+      if (person?.asked) (harness as LoncaHarnessError).person = person.report();
       throw harness;
     }
     if (endedBy === 'settled' && units.some((u) => !u.settled)) endedBy = 'tool-stopped';

@@ -97,7 +97,8 @@ export type AttemptResult = {
   details?: Record<string, unknown>;   // tool-specific figures (rounds, stage costs…)
   error?: string;
 };
-export type AttemptReply = { question: string; answer: string };
+/** `standIn`: the simulated person gave no answer that could be sent, and the standing reply went in its place. */
+export type AttemptReply = { question: string; answer: string; standIn?: true };
 /**
  * One thing a person had to do for the tool, written down by the adapter as
  * it happens; `at` is when it was over, in epoch ms. `handover`: issues given

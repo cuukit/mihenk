@@ -487,7 +487,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   let result: BatchResult | null = null;
   let hardStopped = false;
-  let threw: { message: string; details?: Record<string, unknown> } | null = null;
+  let threw: { message: string; details?: Record<string, unknown>; person?: PersonReport } | null = null;
   let calledAt = Date.now();
   let clock: ToolClock | null = null;
   // the runner's own account of the world, in the run's folder no arm is given
@@ -510,7 +510,8 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       result = await adapter.runBatch({ ...input, pauseClock: () => held.pause() });
     } catch (e) {
       const d = (e as { details?: unknown }).details;
-      threw = { message: (e as Error).message, ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}) };
+      const p = (e as { person?: PersonReport }).person;
+      threw = { message: (e as Error).message, ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}), ...(p ? { person: p } : {}) };
     } finally {
       held.stop();
       ctx.signal.removeEventListener('abort', onRunAbort);
@@ -740,6 +741,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
 
   const sharedUsd = result ? costOf(result.sharedUsage, ctx.prices, oneHourWrites(result.details)) : 0;
   const endedMs = result?.endedMs ?? Date.now() - calledAt;
+  const player = result?.person ?? threw?.person;
   const sum = summariseMerge({ perTask, state, endedMs, sharedUsd, sharedReplies: result?.sharedReplies?.length ?? 0, looks: result?.person?.looks ?? 0, ...(result?.acts ? { acts: result.acts } : {}), mainGreen });
   // a leak is the tool's own, and no failure beside it takes it out of the figures
   const leaked = perTask.some((t) => t.outcome === 'leak');
@@ -770,7 +772,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
     unassignedPrs: assignment.unassigned,
     mainSha,
     toolVersion: result?.toolVersion ?? null,
-    ...(result?.person ? { person: { ...result.person, costUsd: costOf(result.person.usage, ctx.prices) } } : {}),
+    ...(player ? { person: { ...player, costUsd: costOf(player.usage, ctx.prices) } } : {}),
     ...(result ? { details: { ...result.details, ...(result.sharedReplies?.length ? { sharedReplies: result.sharedReplies } : {}) } } : threw?.details ? { details: threw.details } : {}),
   };
   await writeJsonAtomic(path.join(dir, 'merge-batch.json'), rec);

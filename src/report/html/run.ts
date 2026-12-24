@@ -32,7 +32,7 @@ const LIMITS = [
 export const INFRA_RULE =
   'An attempt is infra only when the failure is not the tool’s doing and that is known from something the tool cannot write (docs/infra-rule.md, version 3): a failure before the tool was given the task (the adapter’s own preflight included), a provider failure the adapter saw in a structured signal of the tool (never in error text), or the grader failing on the untouched base; it is retried once and left out of every rate, and the same written rule applies to every arm. A run with an infra attempt left is incomplete and gives no verdict until mihenk run --resume <id> --retry-infra replaces it (at most 3 retries per attempt). A leak counts as a failure.';
 
-/** Said only where an arm had a played person: a run without one keeps its page as it was. */
+/** Said only where an arm had a played person in its session: a run without one keeps its page as it was. */
 export const PLAYED_PERSON_RULE =
   'Where a model plays the person in the session, one who could not be played twice in a row is a failure of Mihenk’s own and infra as well. An app that does not open, hangs or crashes is what the person sees, never infra (docs/vibe-coding.md).';
 
@@ -286,9 +286,10 @@ ${
 function baselinesText(fig: RunFigures, ids: string[]): Raw {
   const head = headlineBaseline(ids);
   const vibe = head === VIBE_ARM;
+  const answered = fig.arms.filter((f) => f.person?.answers !== undefined).map((f) => f.name);
   const what = vibe
     ? 'one Claude Code session with a person in it, played by a model, who looks at the running app after every turn and says what is wrong with it until they are content (docs/vibe-coding.md). The arm under test is handed over once and nobody looks, so this baseline gets help the arm does not: read person effort beside every score'
-    : 'stock Claude Code: the issue alone, with the same repository facts and the same standing reply as every arm';
+    : `stock Claude Code: the issue alone, with the same repository facts as every arm, and the fixed standing reply to its questions${answered.length ? `, where ${answered.join(' and ')} had them answered by a played person (docs/protocol.md, "The person at the card")` : ' as every arm'}`;
   return html`The headline pair is against ${fig.names[head] ?? 'the headline baseline, which this run does not hold'}${ids.includes(head) ? `, ${what}` : ''}.${
     vibe && ids.includes(HANDOVER_ARM) ? html` ${fig.names[HANDOVER_ARM]} is a reference: ${HANDOVER_NOTE}; its pair never makes a public figure.` : ''
   }${ids.includes(REFERENCE_BASELINE) ? html` <span class="id">${REFERENCE_BASELINE}</span> is the ${REFERENCE_LABEL}; its pair is shown for reference and never makes a public figure.` : ''}`;
@@ -584,7 +585,7 @@ ${limits(
   fig,
   fig.arms.map((f) => ({ arm: f.name, reasons: f.infra.reasons })),
   fig.arms.map((f) => ({ arm: f.name, attempts: f.leaks.attempts, ...(f.leaks.undetermined ? { undetermined: f.leaks.undetermined } : {}) })),
-  fig.arms.some((f) => f.person !== null),
+  fig.arms.some((f) => f.person !== null && f.person.answers === undefined),
 )}
 ${detectionNote()}`;
   return page({

@@ -1,7 +1,7 @@
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { answerAtCard, buttonsOf } from '../src/adapters/lonca/window.js';
+import { answerAtCard, buttonsOf, cardWords } from '../src/adapters/lonca/window.js';
 import type { AttemptReply } from '../src/adapters/types.js';
 import { cardHash, CardPerson, cardPrompt, readCardAnswer, readCardPrompts, type Card } from '../src/person/card.js';
 import { personHash } from '../src/person/person.js';
@@ -105,9 +105,23 @@ describe('a call of the person at a card', () => {
     expect(report).toMatchObject({ at: 'cards', rules: CARD_RULES, messages: 1, looks: 0, ends: [], usage: [{ input: 1000, output: 10 }] });
     expect(report.log).toMatchObject([{ kind: 'card', about: 'x', looked: false, verdict: 'message', text: 'Leave it as it is.', tries: 1 }]);
     const dest = path.join(t.dir, `kept-${Math.random()}`);
-    await p.keepTranscripts(dest);
+    expect(await p.finish(dest)).toEqual([]);
     expect(await readdir(dest)).toEqual(['card-1.stream.jsonl']);
-    await p.close();
+  });
+
+  it('leaves the profile alone while Lonca may write to it, and nothing behind at the end, also where the calls cannot be kept (abuse case)', async () => {
+    const { fake, p } = await person([{ fails: 'overloaded' }]);
+    expect(await ask(p)).toBeNull();
+    const rooms = (await fake.calls()).map((c) => c.cwd);
+    expect(rooms).toHaveLength(2);
+    // what Claude Code notes of a folder it ran in, beside an entry of Lonca's own
+    const json = path.join(process.env.MIHENK_CLAUDE_CONFIG_DIR!, '.claude.json');
+    await writeFile(json, JSON.stringify({ projects: Object.fromEntries([...rooms, '/lonca/worktree'].map((r) => [r, { hasTrustDialogAccepted: true }])) }));
+    const blocked = path.join(t.dir, 'a-file');
+    await writeFile(blocked, '');
+    expect(await p.finish(path.join(blocked, 'person'))).toEqual([expect.stringMatching(/^transcripts: /)]);
+    expect(Object.keys((JSON.parse(await readFile(json, 'utf8')) as { projects: object }).projects)).toEqual(['/lonca/worktree']);
+    await expect(readdir(rooms[0]!)).rejects.toThrow(/ENOENT/);
   });
 
   it('a refused answer is asked for once more, with why; a second one is nobody\'s answer (abuse case)', async () => {
@@ -130,11 +144,21 @@ describe('a call of the person at a card', () => {
 });
 
 describe("the person's answer in Lonca's window", () => {
-  const go = async (question: StandingQuestion | null, steps: CardStep[], over: Partial<Parameters<typeof answerAtCard>[1]> = {}, o: Parameters<typeof fakeWindow>[2] = {}, signal = new AbortController().signal) => {
+  type Window = ReturnType<typeof fakeWindow>;
+  /** `meanwhile`: what happens in Lonca while the person writes. */
+  const go = async (question: StandingQuestion | null, steps: CardStep[], over: Partial<Parameters<typeof answerAtCard>[1]> = {}, o: Parameters<typeof fakeWindow>[2] = {}, signal = new AbortController().signal, meanwhile?: (w: Window) => void) => {
     const w = fakeWindow('MH-1', question, o);
     const { p, fake } = await person(steps, signal);
+    if (meanwhile) {
+      const answer = p.answer.bind(p);
+      p.answer = async (q) => {
+        const a = await answer(q);
+        meanwhile(w);
+        return a;
+      };
+    }
     const replies: AttemptReply[] = [];
-    const r = await answerAtCard({ window: w, person: p, signal, followLog: async () => undefined }, { story: 'MH-1', issue: ISSUE, replies, question: ASKED, questionKind: 'needs-human', ...over });
+    const r = await answerAtCard({ window: w, person: p, signal, followLog: async () => undefined }, { story: 'MH-1', issue: ISSUE, replies, question: ASKED, questionKind: question?.kind ?? 'needs-human', ...over });
     return { r, w, replies: over.replies ?? replies, p, fake };
   };
   const plain: StandingQuestion = { kind: 'needs-human', text: ASKED };
@@ -169,6 +193,66 @@ describe("the person's answer in Lonca's window", () => {
     // fixed choices and no box: the one marked as recommended, else the first, as the protocol has it
     const choices = [{ id: 'line', label: 'Per line' }, { id: 'cart', label: 'Per cart', recommended: true }];
     expect((await go({ ...plain, choices }, ['neither'])).w.writes()).toMatchObject([{ input: { answer: 'cart' } }]);
+  });
+
+  it('takes work that is already done on to testing by its own button, as the standing reply does where the person gives none', async () => {
+    const view = { acceptsDoneWork: true };
+    const { w, fake } = await go({ ...plain, doneWork: true }, ['1'], {}, { view });
+    expect((await fake.calls())[0]!.prompt).toContain('1. The work is done — continue to Test\n\nThere is also a box');
+    expect(w.writes()).toEqual([{ op: 'pipeline.acceptImplementation', input: { taskId: 'id-1' } }]);
+    expect((await go({ ...plain, doneWork: true }, [{ fails: 'overloaded' }], {}, { view })).w.writes().map((c) => c.op)).toEqual(['pipeline.acceptImplementation']);
+    expect(buttonsOf('id-1', { acceptsDoneWork: true, question: { ...plain, risks: ['r'] } }).map((b) => b.label)).toEqual(['Continue with the risks standing']);
+  });
+
+  it('sets aside what a check holds for the person, all of it, and an offer is never what the standing reply picks (abuse case)', async () => {
+    const gate = await go(plain, ['1'], {}, { view: { heldAtGate: [{ id: 'F-1' }, { id: 'F-2' }] } });
+    expect(gate.w.writes()).toEqual([{ op: 'pipeline.setAsideAtGate', input: { taskId: 'id-1', questionId: 'q-1', ids: ['F-1', 'F-2'] } }]);
+    const review = await go(plain, [{ fails: 'overloaded' }], {}, { view: { heldAtReview: [{ id: 'R-1' }] } });
+    expect((await review.fake.calls())[0]!.prompt).toContain('1. Let these go');
+    expect(review.w.writes()).toMatchObject([{ op: 'pipeline.answer', input: { answer: STANDING_REPLY } }]);
+  });
+
+  it("shows a terminal's prompt, which is the question there, and answers it by its number; a folder of Mihenk's is not shown (abuse case)", async () => {
+    const terminal: StandingQuestion = { kind: 'stage-agent-input', text: 'The implementer is asking for input in its terminal.', evidence: 'Run this?\nrm /private/T/mihenk-run-aa/x/repo/a.txt\n1. Yes\n2. No, and tell it\n   what to do' };
+    const { w, fake } = await go(terminal, ['2']);
+    const { prompt } = (await fake.calls())[0]!;
+    expect(prompt).toContain('Run this?\nrm (a folder)\n');
+    expect(prompt).toContain('1. Yes\n2. No, and tell it what to do');
+    expect(prompt).not.toMatch(/mihenk/i);
+    expect(w.writes()).toMatchObject([{ op: 'pipeline.answer', input: { answer: '2' } }]);
+    expect((await go(terminal, [{ fails: 'overloaded' }])).w.writes()).toMatchObject([{ input: { answer: '1' } }]);
+    expect(cardWords({ kind: 'needs-human', text: 'Which?', summary: 'In short.', evidence: 'what a test printed' })).toBe('In short.\n\nWhich?');
+  });
+
+  it('a question that went away or was replaced while the person wrote is no stop: nothing more is sent, and the task is looked at again (abuse case)', async () => {
+    const changes: [string, (w: Window) => void][] = [
+      ['cleared', (w) => Object.assign(w.now, { status: 'active', question: null, questionId: null })],
+      ['replaced', (w) => Object.assign(w.now, { questionId: 'q-2', question: { ...plain, text: 'Another one?' } })],
+      ['taken up by a lead', (w) => Object.assign(w.now, { status: 'consulting' })],
+      ['the window gone', (w) => Object.assign(w.now, { gone: true })],
+    ];
+    for (const [what, change] of changes) {
+      for (const steps of [['Leave it out.'], [{ fails: 'overloaded' }]] as CardStep[][]) {
+        const { r, w, replies, p } = await go(plain, steps, {}, {}, undefined, change);
+        expect(r, what).toMatchObject({ replied: false, moved: true });
+        expect(w.writes().length, what).toBeLessThanOrEqual(1);
+        expect([replies, p.report().messages], what).toEqual([[], 0]);
+      }
+    }
+    // gone before they were asked: nobody is
+    const early = await go(null, ['x'], {}, { view: { status: 'active' } });
+    expect([early.r.moved, await early.fake.calls()]).toEqual([true, []]);
+    const other = await go({ ...plain, kind: 'loop' }, ['x'], { questionKind: 'needs-human' });
+    expect([other.r.moved, await other.fake.calls()]).toEqual([true, []]);
+  });
+
+  it('asks nobody about a paused task, which takes no answer, and does not tell the person a stand-in was theirs (abuse case)', async () => {
+    const paused = await go(plain, ['x'], {}, { view: { status: 'paused' } });
+    expect(paused.r).toMatchObject({ replied: false, personOnly: true });
+    expect(await paused.fake.calls()).toEqual([]);
+    const { fake } = await go(plain, ['Leave it out.'], { replies: [{ question: 'q', answer: STANDING_REPLY, standIn: true }, { question: 'q', answer: 'Per line.' }] });
+    expect((await fake.calls())[0]!.prompt).toContain('in order:\n\n1. Per line.');
+    expect((await fake.calls())[0]!.prompt).not.toContain(STANDING_REPLY);
   });
 
   it('leaves the question open past the limit, for a variable, a pause, a question that is gone, a run that stopped and an answer Lonca refuses (abuse case)', async () => {

@@ -18,6 +18,7 @@ import { sandboxed, type Isolation, type SandboxReport } from '../sandbox.js';
 import { ISOLATION_ENV, ISOLATION_FLAGS, profileFromTranscripts } from '../profile.js';
 import { endedByProvider, modelCallsIn } from '../provider.js';
 import type { Adapter, AttemptInput, AttemptReply, AttemptResult, Claim, ModelUsage, PersonAct } from '../types.js';
+import type { PersonReport } from '../../person/person.js';
 import { toolEnv } from '../env.js';
 import { binFingerprint } from '../gh-stub.js';
 import { connectRenderer, waitForDevtools } from './cdp.js';
@@ -32,7 +33,7 @@ import { installerProblem, loncaManager } from './preflight.js';
 import { appPid, appRunning, freePort, freePortRange, orchestratorDirFor, stopLonca, type StopReport } from './proc.js';
 import { leftOpen, movedIn, seeStop, type StopSeen } from './stop.js';
 import { apiErrorsOf, attemptProjectDirs, copyProjectDirs, transcriptCost, usageOfDir } from './transcripts.js';
-import { answerAtCard } from './window.js';
+import { answerAtCard, type Answered } from './window.js';
 import { nothingChanged } from './work.js';
 
 export const DEFAULT_APP = '/Applications/Cuukit Lonca.app';
@@ -121,6 +122,8 @@ export class LoncaHarnessError extends Error {
   override name = 'LoncaHarnessError';
   /** What the attempt recorded before the harness failed; the runner keeps it in the attempt's record. */
   details?: Record<string, unknown>;
+  /** The person who had answered a card by then: what playing them cost was spent all the same. */
+  person?: PersonReport;
 }
 
 /** Consecutive task_status answers Mihenk cannot read before the task counts as stopped. */
@@ -501,10 +504,27 @@ export class LoncaAdapter implements Adapter {
     /** When the stop it ended in was first seen: a call that failed while Mihenk waited on it is not why it stopped. */
     let stoppedAt: number | undefined;
     /** The wait on a stop that was a card is Mihenk's, not Lonca's: out of its time, and given back to its limit. */
+    let offUntil = 0;
     const offHold = (s: StopSeen) => {
       const now = Date.now();
-      input.offClock?.(s.since, now);
-      deadline += now - s.since;
+      const from = Math.max(s.since, offUntil);
+      if (now <= from) return;
+      input.offClock?.(from, now);
+      deadline += now - from;
+      offUntil = now;
+    };
+    /** The one task waits while the person writes: its clock stands still for it, the hard stop's too, and none of it is given back a second time. */
+    const whileTheyWrite = async <T>(s: StopSeen, f: () => Promise<T>): Promise<T> => {
+      offHold(s);
+      const from = Date.now();
+      const resume = input.pauseClock?.();
+      try {
+        return await f();
+      } finally {
+        resume?.();
+        offUntil = Date.now();
+        deadline += offUntil - from;
+      }
     };
     let renderer: Awaited<ReturnType<LoncaHarness['connectRenderer']>> | null = null;
     const appBinary = await this.appBinary();
@@ -612,10 +632,14 @@ export class LoncaAdapter implements Adapter {
             // A question on an ordinary task is answered by the person at the card where one is played, else by the standing reply where Lonca lets an assistant answer (docs/protocol.md, rule 3).
             if (verdict.claim === 'asked' && input.replies) {
               const asked = { question: verdict.question ?? '', questionKind: verdict.questionKind };
-              const r = person
-                ? await answerAtCard({ window: renderer, person, signal: input.signal, followLog }, { ...asked, story: STORY_KEY, issue: input.issue, replies })
+              const r: Answered = person
+                ? await whileTheyWrite(stopSeen, () => answerAtCard({ window: renderer!, person, signal: input.signal, followLog }, { ...asked, story: STORY_KEY, issue: input.issue, replies }))
                 : await this.reply(op, input.replies, replies, asked.question, asked.questionKind, followLog);
               replyLog.push(r.log);
+              if (r.moved) {
+                stopSeen = null;
+                continue;
+              }
               if (r.replied) {
                 acts.push({ kind: 'answer', at: Date.now() });
                 offHold(stopSeen);
@@ -686,8 +710,8 @@ export class LoncaAdapter implements Adapter {
       details.stop = stop;
     }
 
-    await person?.keepTranscripts(path.join(path.resolve(input.attemptDir), 'transcripts', CARD_TRANSCRIPTS));
-    await person?.close();
+    const left = (await person?.finish(path.join(path.resolve(input.attemptDir), 'transcripts', CARD_TRANSCRIPTS))) ?? [];
+    if (left.length) details.personProblems = left;
     details.replies = replies.length;
     if (replyLog.length) details.replyLog = replyLog;
     const finished = await this.finish(input, L, profile, roots, orchestratorDir, details);
@@ -699,6 +723,7 @@ export class LoncaAdapter implements Adapter {
     if (harness) {
       await writeFile(path.join(L.inspect, 'harness-error.txt'), `${harness.stack ?? harness.message}\n`).catch(() => undefined);
       (harness as LoncaHarnessError).details = details;
+      if (person?.asked) (harness as LoncaHarnessError).person = person.report();
       throw harness;
     }
 
