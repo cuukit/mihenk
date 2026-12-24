@@ -4,7 +4,7 @@
  * good work alone (docs/vibe-coding.md, "Checking the person")? One look each
  * at finished work whose state is known: the solutions the app tasks carry.
  * No tool under test runs. It calls the person's model, so it costs money: a
- * look is about $0.17.
+ * look is roughly $0.15 to $0.35.
  *
  *   MIHENK_TASKS=<task repo> node scripts/check-person.mjs <new folder> [--only 1,2] [--at-once 3] [--max-usd 5]
  *
