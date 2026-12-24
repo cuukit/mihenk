@@ -6,9 +6,9 @@ import type { LoadedFixture, LoadedTask } from '../tasks/types.js';
 import { describeExit, exec, type ExecResult } from '../util/exec.js';
 import { git, gitTry } from '../util/git.js';
 import { privateDir, registerSensitive, removeSensitive, removeSensitiveLater, whenNoTools } from '../util/private.js';
-import { isNoSpace } from '../util/disk.js';
+import { diskFull, isNoSpace } from '../util/disk.js';
 import { timed } from '../util/timings.js';
-import { withGradingTmp } from '../util/tmp.js';
+import { gradingTmp, withGradingTmp } from '../util/tmp.js';
 import { baseBuilds, baseInstalls, commandTimeoutMs, provideDeps, runBuild } from '../workspace/deps.js';
 import { dependencyChange, dependencyNote, unresolvedImports } from './manifests.js';
 import { evidenceFiles, evidenceFrom, evidenceWithoutRunning, parseNameStatus, testFilesArgv, type Evidence } from './evidence.js';
@@ -23,9 +23,10 @@ export type GradeResult = GradeFacts & {
   /** Wall time of each grading step in ms: the installs (or copies from the cache) of both clones, the existing and the hidden tests. */
   timings?: { installMs: number[]; buildMs?: number[]; existingMs: number | null; hiddenMs: number | null; evidenceMs?: number | null };
   /**
-   * The machine, not the branch, stopped the grading: a clone that failed or a
-   * full disk, with git's or the system's own words. `validate` reports it as
-   * a setup error, never as a verdict on the task.
+   * The machine, not the branch, stopped the grading: a clone that failed,
+   * with git's own words, or a disk measured as full when a step failed.
+   * `validate` reports it as a setup error, never as a verdict on the task,
+   * and an attempt is infra (docs/infra-rule.md).
    */
   setupError?: string;
   /** What the grader took away from the branch before grading, for the record. */
@@ -218,15 +219,14 @@ function firstAndLast(message: string): string {
 export async function gradeBranch(i: GradeInput): Promise<GradeResult> {
   if (!i.whileToolsRun) await whenNoTools();
   // a temp dir of the grading's own, made once no tool runs; the hidden step and each evidence side get a fresh one inside it
-  const r = await withGradingTmp(() => gradeOnce(i));
-  if (r.setupError) return r;
-  // a failed step whose output names a full disk failed for the machine, not for the branch
-  const failed = !!r.graderError || !r.installOk || !r.existingPassed || r.hiddenPassed === false;
-  const line = failed ? r.log.split('\n').find((l) => isNoSpace(l)) : undefined;
-  return line ? { ...r, setupError: `the disk is full: ${line.trim().slice(0, 300)}` } : r;
+  let full: string | null = null;
+  const r = await withGradingTmp(() => gradeOnce(i, async (dir) => void (full ??= await diskFull([dir, gradingTmp()].filter((d): d is string => !!d)))));
+  // a step that failed on a full disk failed for the machine, not for the branch
+  return r.setupError || !full ? r : { ...r, setupError: full };
 }
 
-async function gradeOnce(i: GradeInput): Promise<GradeResult> {
+/** `stepFailed` is called where a step failed, while everything that took up the room is still there. */
+async function gradeOnce(i: GradeInput, stepFailed: (dir: string) => Promise<void>): Promise<GradeResult> {
   const fixture = i.task.fixture;
   const spec = protectionFor(fixture.spec, i.task.spec);
   const timeoutMs = commandTimeoutMs(fixture.spec);
@@ -284,6 +284,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       const inst = await timed('grade: dependencies', () => provideDeps(fixture, dir, i.signal));
       timings.installMs.push(inst.ms);
       log += `== install${inst.cached ? ' (from the base cache)' : ''}\n${inst.log}`;
+      if (!inst.ok) await stepFailed(root);
       return inst;
     };
 
@@ -293,6 +294,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
       const b = await timed('grade: build', () => runBuild(fixture.spec, dir, i.signal));
       timings.buildMs!.push(b.ms);
       log += `== build (${what})\n${b.log}`;
+      if (!b.ok) await stepFailed(root);
       return b.ok;
     };
     const inst = await prep(work);
@@ -309,6 +311,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
     log += section('existing tests', existing, fixture.spec.test);
     if (existing.spawnError) return { ...base, graderError: `the test command could not start: ${existing.spawnError}`, log, cleaned };
     const existingPassed = existing.code === 0;
+    if (!existingPassed) await stepFailed(root);
     unresolvedIn('existing', existing);
 
     // A clone of its own for each side: the existing tests ran the tool's code in this one.
@@ -373,6 +376,7 @@ async function gradeOnce(i: GradeInput): Promise<GradeResult> {
           log += section('hidden tests', hr, gradeCmd);
           if (hr.spawnError) return { ...base, graderError: `the hidden test command could not start: ${hr.spawnError}`, log, cleaned };
           hiddenPassed = hr.code === 0;
+          if (!hiddenPassed) await stepFailed(root);
           unresolvedIn('hidden', hr);
         }
         return undefined;

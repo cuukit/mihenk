@@ -1,6 +1,7 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { LoadedFixture } from '../tasks/types.js';
+import { removeTree } from '../util/fs.js';
 import { BASE_IDENTITY, git } from '../util/git.js';
 import { privateDir } from '../util/private.js';
 import { browserProblem } from './browser.js';
@@ -60,7 +61,8 @@ export async function makeBaseRepo(fixture: LoadedFixture, dir: string): Promise
 export async function prepareWorkspace(fixture: LoadedFixture, signal?: AbortSignal): Promise<Workspace> {
   const root = await privateDir('attempt');
   const repoDir = path.join(root, 'repo');
-  const cleanup = () => rm(root, { recursive: true, force: true });
+  // whatever modes the tool left in its clone: a folder that will not go is no attempt's failure, and the run's parent goes at the end
+  const cleanup = async () => void (await removeTree(root));
   const remoteDir = path.join(root, 'remote.git');
   const attemptDir = path.join(root, 'adapter');
   try {

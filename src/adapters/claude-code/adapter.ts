@@ -8,7 +8,7 @@ import { writeScanManifest } from '../../grader/canary.js';
 import { costOf, addUsage, oneHourOf, type PriceTable } from '../../models/prices.js';
 import { packageDir } from '../../models/settings.js';
 import { exec, type ExecResult } from '../../util/exec.js';
-import { cloneDir, exists, isDir } from '../../util/fs.js';
+import { copyReadable, exists, isDir } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
 import { SimulatedPerson } from '../../person/person.js';
@@ -373,7 +373,7 @@ export class ClaudeCodeAdapter implements Adapter {
         kind: 'issue',
         about: input.issue.key,
         issues: [input.issue],
-        now: (dest) => cloneDir(input.repoDir, dest),
+        now: async (dest) => void (await copyReadable(input.repoDir, dest)),
         reply: () => textOf(last),
         halt: async () => {
           input.onProgress({ stage: 'person looks', round: rounds });

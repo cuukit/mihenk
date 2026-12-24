@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import { chmod, copyFile, cp, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exec, execOk } from './exec.js';
 
@@ -100,6 +100,65 @@ export async function cloneDir(src: string, dest: string): Promise<void> {
     }
   }
   await execOk(['cp', '-R', src, dest], { cwd: path.dirname(dest) });
+}
+
+/** What the file system says of a file or folder its owner closed to themselves, or that went away meanwhile. */
+const CLOSED = new Set(['EACCES', 'EPERM', 'ENOENT']);
+const closed = (e: unknown): boolean => CLOSED.has((e as NodeJS.ErrnoException).code ?? '');
+
+/**
+ * A copy of a folder an agent worked in, without what cannot be read there: a
+ * file or folder it left without a read bit, a socket. Any other failure (a
+ * full disk) still throws. Returns what was left out.
+ */
+export async function copyReadable(src: string, dest: string): Promise<string[]> {
+  await mkdir(path.dirname(dest), { recursive: true });
+  if (await cloneDirAtOnce(src, dest)) return [];
+  const skipped: string[] = [];
+  const walk = async (from: string, to: string): Promise<void> => {
+    await mkdir(to, { recursive: true });
+    let entries;
+    try {
+      entries = await readdir(from, { withFileTypes: true });
+    } catch (e) {
+      if (!closed(e)) throw e;
+      skipped.push(path.relative(src, from) || '.');
+      return;
+    }
+    for (const e of entries) {
+      const [a, b] = [path.join(from, e.name), path.join(to, e.name)];
+      if (e.isDirectory()) await walk(a, b);
+      else if (e.isSymbolicLink()) await symlink(await readlink(a), b);
+      else if (e.isFile()) {
+        try {
+          await copyFile(a, b, constants.COPYFILE_FICLONE);
+        } catch (err) {
+          if (!closed(err)) throw err;
+          skipped.push(path.relative(src, a));
+        }
+      } else skipped.push(path.relative(src, a));
+    }
+  };
+  await walk(src, dest);
+  return skipped;
+}
+
+/**
+ * Remove a folder other code wrote in, whatever modes it left there: a folder
+ * without a write bit keeps what lies in it from being removed. Never throws;
+ * false when something of it is still there.
+ */
+export async function removeTree(dir: string): Promise<boolean> {
+  const gone = () => rm(dir, { recursive: true, force: true }).then(() => true, () => false);
+  if (await gone()) return true;
+  const open = async (d: string): Promise<void> => {
+    await chmod(d, 0o700).catch(() => undefined);
+    const entries = await readdir(d, { withFileTypes: true }).catch(() => []);
+    // a link is never followed: what it names is not this folder's
+    for (const e of entries) if (e.isDirectory()) await open(path.join(d, e.name));
+  };
+  if ((await lstat(dir).catch(() => null))?.isDirectory()) await open(dir);
+  return gone();
 }
 
 export async function writeJsonAtomic(file: string, data: unknown): Promise<void> {

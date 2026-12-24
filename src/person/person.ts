@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { asksQuestion, providerFailure, StreamParser } from '../adapters/claude-code/stream.js';
 import { cleanEnv } from '../adapters/env.js';
@@ -15,7 +15,7 @@ import { addUsage } from '../models/prices.js';
 import type { Effort } from '../models/settings.js';
 import type { Fixture } from '../tasks/types.js';
 import { exec } from '../util/exec.js';
-import { cloneDir } from '../util/fs.js';
+import { cloneDir, removeTree } from '../util/fs.js';
 import { privateDir } from '../util/private.js';
 import { startApp, type StartedApp } from './app.js';
 import { PersonBrowser } from './browser.js';
@@ -291,7 +291,8 @@ export class SimulatedPerson {
       await server?.close();
       await browser.close();
       await Promise.all(Object.values(apps).map((a) => a.then((x) => x.stop(), () => undefined)));
-      await Promise.all(Object.values(dirs).map((d) => rm(d, { recursive: true, force: true })));
+      // the agent's own modes came with the copy: a folder that will not go never ends the look
+      await Promise.all(Object.values(dirs).map(removeTree));
     }
   }
 
@@ -396,7 +397,7 @@ export class SimulatedPerson {
   async close(): Promise<void> {
     const resume = this.o.pauseClock?.();
     try {
-      await rm(this.dir, { recursive: true, force: true });
+      await removeTree(this.dir);
     } finally {
       resume?.();
     }

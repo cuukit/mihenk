@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { chmod, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sandboxAvailable } from '../src/adapters/sandbox.js';
@@ -6,7 +7,7 @@ import { foreignTools, personArgs, PersonFailed, personHash, SimulatedPerson, ty
 import { LOOK_LIMITS, lookPrompt, messageProblem, PERSON_MESSAGE_LIMIT, PERSON_MODEL, PERSON_RULES, readPersonPrompts, REPLY_MAX_CHARS, replyForPerson } from '../src/person/rules.js';
 import { talk } from '../src/person/talk.js';
 import { newVisit, PERSON_TOOL_NAMES, PERSON_TOOLS, personAct, serveTools } from '../src/person/tools.js';
-import { cloneDir } from '../src/util/fs.js';
+import { cloneDir, copyReadable } from '../src/util/fs.js';
 import { tempDir } from './helpers/env.js';
 import { fakePerson, makeNoteApp, NOTE_FIXTURE, NOTE_ISSUE, type PersonStep } from './helpers/note-app.js';
 
@@ -266,6 +267,28 @@ describe('a look at the app (against a fake person and a stand-in browser)', () 
     expect(texts[0]).toBe('There is no page of the app at this address.');
     for (const x of texts.slice(1, 5)) expect(x).toMatch(/only open the app here/);
     expect(texts.join('\n')).not.toMatch(/createServer|localhost/);
+  });
+
+  it('sees the work whatever modes the agent left in it: a folder nobody may write in, one nobody may read, a pipe (abuse case)', async () => {
+    // Arrange: a page that is there, beside what a test run leaves behind
+    const { person, fake } = await start([[['open', {}], ['content', { tried: 'x' }]], [['open', {}], ['content', { tried: 'x' }]]]);
+    await writeFile(path.join(repoDir, 'page.txt'), 'Hi there\n');
+    for (const d of ['shut', 'kept/deep']) {
+      await mkdir(path.join(repoDir, d), { recursive: true });
+      await writeFile(path.join(repoDir, d, 'x.txt'), 'x');
+    }
+    execFileSync('mkfifo', [path.join(repoDir, 'pipe')]);
+    await chmod(path.join(repoDir, 'shut'), 0o000);
+    for (const d of ['kept/deep', 'kept']) await chmod(path.join(repoDir, d), 0o555);
+    try {
+      // Act: twice, since the second look needs the first one's copy gone
+      for (let i = 0; i < 2; i++) expect(await person.look(look({ now: async (dest) => void (await copyReadable(repoDir, dest)) }))).toMatchObject({ kind: 'content' });
+      // Assert
+      for (const c of await fake.calls()) expect(c.answers[0]!.text).toContain('heading "Hi there"');
+      await person.close();
+    } finally {
+      for (const d of ['shut', 'kept', 'kept/deep']) await chmod(path.join(repoDir, d), 0o755);
+    }
   });
 
   it('an app that does not start is what the person sees, not an error of Mihenk\'s', async () => {

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { chmod, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { removeTree } from './fs.js';
 
 /*
  * Where attempts and graders work: one parent per Mihenk process, under the
@@ -155,7 +156,7 @@ export async function removeRunParent(): Promise<void> {
   parent = null;
   sensitive.delete(dir);
   await chmod(dir, 0o700).catch(() => undefined);
-  await rm(dir, { recursive: true, force: true });
+  await removeTree(dir);
 }
 
 /** For tests: forget the current parent so the next call makes a new one. */

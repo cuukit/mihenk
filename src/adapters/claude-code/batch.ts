@@ -10,7 +10,7 @@ import { SimulatedPerson } from '../../person/person.js';
 import { talk } from '../../person/talk.js';
 import type { LookKind } from '../../person/rules.js';
 import { exec, type ExecResult } from '../../util/exec.js';
-import { cloneDir } from '../../util/fs.js';
+import { copyReadable } from '../../util/fs.js';
 import { gitTry } from '../../util/git.js';
 import { toolStarted } from '../../util/private.js';
 import { cleanEnv } from '../env.js';
@@ -469,7 +469,7 @@ export class ClaudeCodeBatchAdapter implements BatchAdapter {
       const matches = input.tasks.map((t) => ({ task: t.issue.key, heads: [input.world.branchOf(t.issue.key)], title: t.issue.title }));
       const pr = deliveredPr((await input.world.prs(matches)).get(task.issue.key) ?? []);
       const there = async (branch: string) => (await gitTry(input.world.remoteDir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`])).code === 0;
-      if (!pr || pr.state === 'CLOSED' || (pr.state === 'OPEN' && !(await there(pr.head)))) return cloneDir(task.repoDir, dest);
+      if (!pr || pr.state === 'CLOSED' || (pr.state === 'OPEN' && !(await there(pr.head)))) return void (await copyReadable(task.repoDir, dest));
       if (pr.state === 'OPEN') ref = pr.head;
     }
     // over an untouched copy: what was delivered, with nothing the session left lying in its own clone

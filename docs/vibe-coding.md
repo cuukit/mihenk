@@ -91,7 +91,7 @@ made so that it cannot do otherwise (`src/person/`):
 | Only the browser | twelve tools of Mihenk's own (open, look, click, type, choose, press, back, forward, reload, scroll, content, tell), served on this machine for one look. If the call's own first event lists any other tool or server, the look is stopped before it begins |
 | Only the app | the browser opens two addresses: the app as it is now and as it was before. Every other address and port is refused by the browser itself, for every connection a page or a worker of it makes, WebSockets included. A source file, a data response or a file on disk opened by its address is withheld: a page is shown, text that is not a page is not |
 | Not the transcript | the prompt holds the request, the person's own messages and the agent's last message, nothing else |
-| Not the work tree | both apps run from copies made for one look and removed after it, so nothing the person clicks is found by the agent or by the next look. A look runs in its own processes, and all of them are ended before the agent goes on |
+| Not the work tree | both apps run from copies made for one look and removed after it, so nothing the person clicks is found by the agent or by the next look. A folder or file the agent left closed to reading is not in the copy: the person sees an app without it, as anyone starting it there would. A look runs in its own processes, and all of them are ended before the agent goes on |
 
 One boundary is weaker away from macOS. An app started from a copy could still
 write to the agent's clone by its full path, or through a link the agent left

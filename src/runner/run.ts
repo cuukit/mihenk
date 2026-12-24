@@ -462,7 +462,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
     canaryHits: t.canaryHits,
     grade: grade
       ? {
-          graderError: grade.graderError,
+          graderError: grade.graderError ?? grade.setupError,
           installOk: grade.installOk,
           baseInstallOk: grade.baseInstallOk,
           ...(grade.buildOk !== undefined ? { buildOk: grade.buildOk, baseBuildOk: grade.baseBuildOk } : {}),
@@ -513,7 +513,7 @@ async function finishTry(ctx: RunContext, t: ToolTry, grade: GradeResult | undef
           hiddenPassed: grade.hiddenPassed,
           existingExit: grade.existingExit,
           hiddenExit: grade.hiddenExit,
-          ...(grade.graderError ? { graderError: grade.graderError } : {}),
+          ...(grade.graderError || grade.setupError ? { graderError: grade.graderError ?? grade.setupError } : {}),
           ...(grade.dependencies ? { dependencies: grade.dependencies } : {}),
           ...(grade.evidence ? { evidence: grade.evidence } : {}),
         }
