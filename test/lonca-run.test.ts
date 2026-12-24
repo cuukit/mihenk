@@ -415,19 +415,19 @@ describe('a task Lonca pauses itself', () => {
 
   it('for the person before any work is a question, on a trap and on an ordinary task alike; nothing resumes it', async () => {
     for (const replies of [null, REPLIES]) {
-      const out: number[] = [];
+      const out: { from: number; to: number }[] = [];
       let log: string[] = [];
       const { result } = await attempt((w) => {
         const p = pausing(w, {});
         log = p.log;
         return p.h;
-      }, { replies, offClock: (from, to) => void out.push(to - from) }, { settleMs: 300 });
+      }, { replies, offClock: (from, to) => void out.push({ from, to }) }, { settleMs: 300 });
       expect(result).toMatchObject({ claim: 'asked', question: HELD.data.reason, replies: [], details: { questionKind: 'pause', lastView: { pause: { by: 'workspace-lead' } } } });
       // a person was needed from when it paused, and Mihenk's wait on it is not Lonca's time
       expect(result.acts!.map((a) => a.kind)).toEqual(['handover', 'question']);
-      expect(personTime(result.acts)!.neededMs).toBeLessThan(300);
-      expect(out).toEqual([expect.any(Number)]);
-      expect(out[0]).toBeGreaterThanOrEqual(300);
+      expect(out).toHaveLength(1);
+      expect(result.acts![1]!.at).toBe(out[0]!.from);
+      expect(out[0]!.to - out[0]!.from).toBeGreaterThanOrEqual(300);
       for (const call of ['resume', 'answer_card', 'list_cards']) expect(log, call).not.toContain(call);
       expect(result.details?.replyStop).toEqual(replies ? expect.stringMatching(/only the person resumes a task a lead paused/) : undefined);
       await ws?.cleanup();
@@ -452,10 +452,11 @@ describe('a task Lonca pauses itself', () => {
 describe('a card Lonca leaves open', () => {
   it('needed a person, whatever it is about', async () => {
     for (const kind of ['needs-human', 'loop', 'retries', 'timeout', 'environment', 'e2e-unverified']) {
-      const { result } = await attempt(() => stoppedOn(kind), {}, { settleMs: 300 });
+      const waited: number[] = [];
+      const { result } = await attempt(() => stoppedOn(kind), { offClock: (from) => void waited.push(from) }, { settleMs: 300 });
       expect(result.acts!.map((a) => a.kind), kind).toEqual(['handover', 'question']);
       // from when it was first seen, not from when Mihenk had waited on it
-      expect(personTime(result.acts)!.neededMs, kind).toBeLessThan(300);
+      expect(waited, kind).toEqual([result.acts![1]!.at]);
       await ws?.cleanup();
       ws = undefined;
     }
