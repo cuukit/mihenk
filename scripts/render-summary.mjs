@@ -86,18 +86,19 @@ export function problems(data) {
 /**
  * How far apart the two sides of a measure's row are: the better side, the one with less
  * unless `more` is better, and how many times apart. `times` is null when one side is
- * zero; no gap at all when both read the same.
+ * zero; no gap at all when both read the same, or are so close that it would read "1×".
  */
 export function gapOf(values, more = false) {
   const [[a, x], [b, y]] = Object.entries(values);
   if (x.v === y.v || JSON.stringify(x.text) === JSON.stringify(y.text)) return null;
   const [low, high] = x.v < y.v ? [[a, x.v], [b, y.v]] : [[b, y.v], [a, x.v]];
+  if (high[1] / low[1] < 1.05) return null;
   return { id: (more ? high : low)[0], times: low[1] === 0 ? null : high[1] / low[1] };
 }
 
-/** The data with each measure's gap worked out here, so that no report file states one. */
+/** The data with each measure's gap worked out here, so that no report file states one. A row marked `open` has none: what it is worked out from does not carry a difference. */
 function withGaps(data) {
-  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: gapOf(r.values, m.more === true) })) })) }));
+  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: r.open === true ? null : gapOf(r.values, m.more === true) })) })) }));
   return sections ? { ...data, sections } : data;
 }
 

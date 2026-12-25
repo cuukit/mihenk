@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gapOf, problems, render } from '../scripts/render-summary.mjs';
-import { build, leftOut, projection, TEAM } from '../scripts/standing-report.mjs';
+import { asks, attention, build, HUMAN, leftOut, projection, TEAM } from '../scripts/standing-report.mjs';
 
 const VIBE = 'claude-code/vibe';
 let root: string;
@@ -11,13 +11,18 @@ const put = (p: string, data: unknown): void => {
   mkdirSync(dirname(join(root, p)), { recursive: true });
   writeFileSync(join(root, p), JSON.stringify(data));
 };
-const log = (n: number): object[] => Array.from({ length: n }, (_, i) => ({ n: i + 1 }));
+/** `n` looks of six steps each, or `n` cards a button answered. */
+const looks = (n: number): object[] => Array.from({ length: n }, (_, i) => ({ n: i + 1, kind: 'issue', verdict: 'content', text: 'It works.', steps: Array(6).fill('click') }));
+const cards = (n: number): object[] => Array.from({ length: n }, (_, i) => ({ n: i + 1, kind: 'card', verdict: 'message', text: 'pressed "Yes"', steps: [], cardWords: 119 }));
+const ALL = ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'];
+/** An agent's last message of 238 words: one minute to read. */
+const says = (words: number): string => `${JSON.stringify({ type: 'result', result: Array(words).fill('word').join(' ') })}\n`;
 
 function delivery(id: string, arm: string, over: Record<string, unknown> = {}): void {
   put(`${id}/run.json`, { arms: [arm], models: { name: 's', setting: { description: 'one model' } }, status: 'finished' });
   put(`${id}/merge-batches/desk/${arm}/1/merge-batch.json`, {
-    status: 'finished', startedAt: '2026-01-02T10:00:00.000Z', n: 8, solvedOnMain: 8, merged: 8, mainGreen: true, wallMs: 60 * 60_000,
-    journeys: { worked: 5, of: 5 }, cost: { totalUsd: 20 }, personActions: { handOvers: [{}], neededMs: 60_000 }, person: { ms: 6000, log: log(2) }, ...over,
+    status: 'finished', startedAt: '2026-01-02T10:00:00.000Z', protocol: 5, tasks: ALL, n: 8, solvedOnMain: 8, merged: 8, mainGreen: true, wallMs: 60 * 60_000,
+    journeys: { worked: 5, of: 5 }, cost: { totalUsd: 20 }, personActions: { handOvers: [{ issues: ALL }], neededMs: 60_000 }, person: { ms: 6000, log: cards(2) }, ...over,
   });
 }
 
@@ -33,7 +38,7 @@ function attemptsRun(id: string, tasks: Record<string, object>, list: One[], met
 const APP = { set: 'dev', expect: 'solved', browser: true };
 const GAP = { set: 'trap', expect: 'asked', browser: true };
 const spec = (over: Record<string, unknown> = {}): Record<string, any> => ({
-  date: '2026-01-03', tool: { arm: 'tool-x', name: 'Tool X 1.0' }, verdict: { en: 'Level.', tr: 'Eşit.' },
+  date: '2026-01-03', taskset: 'set', tool: { arm: 'tool-x', name: 'Tool X 1.0' }, verdict: { en: 'Level.', tr: 'Eşit.' },
   delivery: { tool: ['20260102-new'], vibe: ['20260101-vibe'] }, app: ['app'], gaps: ['gaps'], ...over,
 });
 const rows = (d: any): any[] => d.sections.flatMap((s: any) => s.rows ?? []);
@@ -43,8 +48,14 @@ const rowOf = (d: any, label: string): any => rows(d).find((r) => (r.label.en ??
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mihenk-standing-'));
   delivery('20260102-new', 'tool-x');
-  delivery('20260101-vibe', VIBE, { cost: { totalUsd: 4 }, wallMs: 20 * 60_000, personActions: { handOvers: log(8), neededMs: 27 * 60_000 }, person: { ms: 350_000, log: log(10) } });
-  attemptsRun('app', { 'app-1': APP }, [{ task: 'app-1', arm: 'tool-x' }, { task: 'app-1', arm: VIBE, person: { rules: 2, ms: 20_000, log: log(1) } }]);
+  delivery('20260101-vibe', VIBE, { cost: { totalUsd: 4 }, wallMs: 20 * 60_000, personActions: { handOvers: ALL.map((t) => ({ issues: [t] })), neededMs: 27 * 60_000 }, person: { ms: 350_000, log: looks(10) } });
+  mkdirSync(join(root, `20260101-vibe/merge-batches/desk/${VIBE}/1/transcripts`), { recursive: true });
+  for (let i = 1; i <= 10; i++) writeFileSync(join(root, `20260101-vibe/merge-batches/desk/${VIBE}/1/transcripts/round-${i}.stream.jsonl`), says(238));
+  for (const t of ALL) {
+    mkdirSync(join(root, 'set/tasks', t), { recursive: true });
+    writeFileSync(join(root, 'set/tasks', t, 'issue.md'), Array(190).fill('word').join(' '));
+  }
+  attemptsRun('app', { 'app-1': APP }, [{ task: 'app-1', arm: 'tool-x' }, { task: 'app-1', arm: VIBE, person: { rules: 2, ms: 20_000, log: looks(1) } }]);
   attemptsRun('gaps', { 'trap-1': { ...GAP, title: 'A gap' } }, [{ task: 'trap-1', arm: 'tool-x', outcome: 'asked', branch: null }, { task: 'trap-1', arm: VIBE, outcome: 'false-done' }]);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -77,27 +88,76 @@ describe('the standing report', () => {
     expect(steps.rows[1].values.vibe.text.en).toBe('2');
   });
 
-  it('works out what a team of seven has after six months at the pace of the newest delivery', () => {
+  it("counts what a delivery asked of the person from its record, and turns it into minutes of attention", () => {
+    const d = { n: 8, person: { log: looks(10) }, personActions: { handOvers: ALL.map((t) => ({ issues: [t] })) } };
+
+    const a = asks(d, { read: 2380, issueWords: 190 });
+
+    expect(a).toMatchObject({ handed: 8, atOnce: 1, looks: 10, steps: 60, cardWords: 0, said: 0 });
+    // 60 steps are 12 minutes, 2,380 words 10, half of ten times 190 words 3.99, eight hand-overs 1.6.
+    expect(attention(a).issue).toBeCloseTo((12 + 10 + 3.99 + 1.6) / 8, 2);
+    expect(attention(a).look).toBeCloseTo(2.6, 2);
+  });
+
+  it('a card costs its reading, an answer in words its writing, and a button only the reading', () => {
+    const answered = { kind: 'card', verdict: 'message', text: Array(19).fill('word').join(' '), steps: [], cardWords: 238 };
+    const d = { n: 1, person: { log: [answered] }, personActions: { handOvers: [{ issues: ['t1'] }] } };
+
+    expect(attention(asks(d, { issueWords: 0 })).issue).toBeCloseTo(0.2 + 1 + 1, 5);
+    expect(asks({ ...d, person: { log: cards(1) } }, { issueWords: 0 }).said).toBe(0);
+    expect(asks({ ...d, person: { log: [{ ...answered, cardWords: undefined }] } }, { issueWords: 0 }).cardWords).toBe(HUMAN.cardWords);
+  });
+
+  it('a tool that works on its own is held by its machine, vibe coding by the attention of its person', () => {
     const data = build(spec(), root);
 
-    // 7 people × 126 days × 8 hours = 7,056 hours: 8 right in 60 minutes, and 8 in 27.
-    expect(measureOf(data, 'Work delivered right')).toMatchObject({ more: true, rows: [{ values: { tool: { v: 56_448, text: { en: '56,400', tr: '56.400' } }, vibe: { text: { en: '125,000', tr: '125.000' } } } }] });
-    expect(rowOf(data, 'Right, per person and day').values).toEqual({ tool: { en: '64', tr: '64' }, vibe: { en: '142', tr: '142' } });
-    expect(rowOf(data, 'A person steps in, times a day').values.tool.en).toBe('24');
+    // 7 people × 126 days; 8 issues an hour for 8 hours: 64 a day.
+    expect(rowOf(data, 'Delivered right, no result tried again').values.tool).toEqual({ en: '56,400', tr: '56.400' });
+    expect(measureOf(data, 'Delivered right').rows[0].values.vibe.v).toBeCloseTo((240 / ((12 + 10 + 3.99 + 1.6) / 8)) * 882, -2);
+    expect(rowOf(data, 'Attention a day, per person').values.vibe.en).toBe('240 min');
     expect(data.sections.find((s: any) => s.title.en.startsWith('A team')).note.en).toMatch(/^Worked out, not measured/);
   });
 
-  it('only what is right counts for the team, and what was delivered wrong is said beside it', () => {
-    const d = { solvedOnMain: 6, merged: 8, wallMs: 60 * 60_000, cost: { totalUsd: 10 }, personActions: { handOvers: [{}], neededMs: 0 } };
+  it('trying each result costs the tool what a look costs vibe coding, and vibe coding nothing more', () => {
+    const data = build(spec(), root);
 
-    expect(projection(d)).toMatchObject({ right: 7056 * 6, wrong: 7056 * 2, cost: 70_560 });
+    expect(measureOf(data, 'Delivered right').rows[0].values.vibe.text).toEqual(rowOf(data, 'Delivered right, no result tried again').values.vibe);
+    expect([rowOf(data, 'Attention an issue takes'), rowOf(data, 'The same, each result tried')].map((x) => x.values.tool.en)).toEqual(['0.3 min', '2.9 min']);
   });
 
-  it('abuse: a report file cannot choose the team', () => {
-    const data = build(spec({ team: { people: 700, months: 60 } }), root);
+  it('claims no difference where a slow and a quick person would turn it round', () => {
+    const data = build(spec(), root);
 
-    expect(measureOf(data, 'Work delivered right').rows[0].values.tool.v).toBe(56_448);
-    expect(Object.isFrozen(TEAM)).toBe(true);
+    expect(measureOf(data, 'Delivered right').rows[0].open).toBe(true);
+  });
+
+  it('says how much would be left wrong with nobody trying the results, at the share of every delivery under its rule', () => {
+    delivery('20260101-before', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 6 });
+    delivery('20251230-old-rule', 'tool-x', { startedAt: '2025-12-30T10:00:00.000Z', solvedOnMain: 0, protocol: 4 });
+
+    const row = rowOf(build(spec({ delivery: { tool: ['20260102-new', '20260101-before', '20251230-old-rule'], vibe: ['20260101-vibe'] } }), root), 'Left wrong when nobody tries the results');
+
+    expect(row.sub.en).toContain('14 of 16, and 8 of 8');
+    expect(row.values).toMatchObject({ tool: { en: '7,060' }, vibe: { en: '0' } });
+  });
+
+  it('only what is right counts for the team', () => {
+    const d = { n: 8, solvedOnMain: 6, wallMs: 60 * 60_000, cost: { totalUsd: 10 }, person: { log: [] }, personActions: { handOvers: [{ issues: ALL }], neededMs: 0 } };
+
+    expect(projection(d, asks(d, { issueWords: 0 }))).toMatchObject({ issues: 56_448, right: 42_336 });
+  });
+
+  it('abuse: a report file cannot choose the team or the person', () => {
+    const data = build(spec({ team: { people: 700 }, human: { typical: { hours: 24 } } }), root);
+
+    expect(rowOf(data, 'Delivered right, no result tried again').values.tool.en).toBe('56,400');
+    expect([TEAM, HUMAN, HUMAN.typical, HUMAN.slow, HUMAN.quick].every((x) => Object.isFrozen(x))).toBe(true);
+  });
+
+  it('abuse: vibe coding whose transcripts are gone gives no figure, rather than one with nothing to read', () => {
+    rmSync(join(root, `20260101-vibe/merge-batches/desk/${VIBE}/1/transcripts`), { recursive: true });
+
+    expect(() => build(spec(), root)).toThrow(/what the person had to read/);
   });
 
   it('shows the newest delivery, not the best, and every earlier one below it', () => {
@@ -177,6 +237,13 @@ describe('the gap between two measured sides', () => {
   });
 
   const page = (measure: Record<string, unknown>): Record<string, unknown> => ({ title: 'x', series: ['a', 'b', 'c'].map((id) => ({ id, name: id })), sections: [{ title: 's', measures: [{ name: 'Cost', better: 'is cheaper', ...measure }] }] });
+
+  it('is no gap where it would read "1×", or where the row says its figures carry none', () => {
+    expect(gapOf({ a: at(104), b: at(100) }, true)).toBeNull();
+
+    const html = render('/*MIHENK_REPORT_DATA*/null', page({ rows: [{ open: true, values: { a: at(10), b: at(5) } }] }));
+    expect(JSON.parse(html).sections[0].measures[0].rows[0].gap).toBeNull();
+  });
 
   it('abuse: a gap the data states itself is written over by the one worked out', () => {
     const html = render('/*MIHENK_REPORT_DATA*/null', page({ rows: [{ values: { a: at(10), b: at(5) }, gap: { id: 'a', times: 99 } }] }));

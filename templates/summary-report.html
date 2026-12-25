@@ -140,8 +140,8 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   /* A report may carry several languages: any text in the data may be written as
      { en: '…', tr: '…' }. The first language of `langs` is the one a reader starts in. */
   const WORDS = {
-    en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured', level: 'level', zero: 'none', shorter: 'Shorter is better; each pair has its own scale.', longer: 'Longer is better.', only: 'only' },
-    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa olan daha iyi; her çiftin ölçeği kendine ait.', longer: 'Uzun olan daha iyi.', only: 'yalnızca' }
+    en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured', level: 'level', zero: 'none', shorter: 'Shorter is better; each pair has its own scale.', longer: 'Longer is better.', only: 'only', open: 'no clear difference' },
+    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa olan daha iyi; her çiftin ölçeği kendine ait.', longer: 'Uzun olan daha iyi.', only: 'yalnızca', open: 'kesin fark yok' }
   };
   const LANGS = Array.isArray(DATA.langs) && DATA.langs.length ? DATA.langs : [DATA.lang || 'en'];
   let lang = LANGS[0];
@@ -211,7 +211,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         ids.forEach((id) => {
           h += '<div class="side' + (g && g.id === id ? ' best' : '') + '"><i style="--w:' + (r.values[id].v / max) + ';' + (r.values[id].v > 0 ? 'min-width:2px;' : '') + 'background:' + slot[id] + '"></i><span><span class="vh">' + esc(byId[id].name) + ': </span>' + esc(r.values[id].text) + '</span></div>';
         });
-        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.more ? L.only : m.zero || L.zero) + '</b>' : '<b>' + esc(times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc((byId[g.id].short || byId[g.id].name) + (g.times == null ? '' : ' ' + m.better)) + '</small></div>' : '<div class="gap level">' + esc(L.level) + '</div>') + '</div>';
+        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.more ? L.only : m.zero || L.zero) + '</b>' : '<b>' + esc(times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc((byId[g.id].short || byId[g.id].name) + (g.times == null ? '' : ' ' + m.better)) + '</small></div>' : '<div class="gap level">' + esc(r.open ? L.open : L.level) + '</div>') + '</div>';
       });
       h += '</div></div>';
     });

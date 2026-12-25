@@ -58,7 +58,7 @@ function deliveries(root, ids, arm) {
         if (!existsSync(p)) continue;
         const d = read(p);
         if (d.status !== 'finished') throw new Error(`run ${id}: this delivery was stopped and is not a result`);
-        out.push({ id, batch, setting: meta.models?.setting?.description ?? meta.models?.name ?? '', d });
+        out.push({ id, batch, dir: join(dir, n), setting: meta.models?.setting?.description ?? meta.models?.name ?? '', d });
         found++;
       }
     }
@@ -139,31 +139,74 @@ const count = (as, f) => as.filter(f).length;
 export const TEAM = Object.freeze({ people: 7, months: 6, daysAMonth: 21, hoursADay: 8 });
 
 /**
- * What that team would have at the end if every working hour went at the pace of one
- * delivery, each person on a machine of their own and work always waiting. A projection:
- * writing the issues, reading the result and everything else a team does are not in it.
+ * What a person can give, fixed like the team. What is known is taken from studies and
+ * what is not is said to be assumed (docs/summary-report.md, "The team and its
+ * attention"). `slow` and `quick` are the ends the figure is tried at, not guesses at anyone.
  */
-export function projection(d) {
-  const took = tookDelivery(d);
-  const days = TEAM.people * TEAM.months * TEAM.daysAMonth;
-  const deliveries = (days * TEAM.hoursADay * 60) / took.done;
+export const HUMAN = Object.freeze({
+  readWpm: 238, writeWpm: 19, cardWords: 250,
+  typical: Object.freeze({ hours: 4, stepSeconds: 12, reads: 1, recalls: 0.5 }),
+  slow: Object.freeze({ hours: 2, stepSeconds: 25, reads: 2, recalls: 1 }),
+  quick: Object.freeze({ hours: 5.6, stepSeconds: 5, reads: 0.5, recalls: 0 }),
+});
+
+const words = (s) => (s ?? '').split(/\s+/).filter(Boolean).length;
+
+/** The words of the agent's last message of every round: what a person reads before they look. */
+function wordsToRead(dir) {
+  const from = join(dir, 'transcripts');
+  const rounds = existsSync(from) ? readdirSync(from).filter((f) => /^round-\d+\.stream\.jsonl$/.test(f)) : [];
+  if (!rounds.length) throw new Error(`${dir}: no transcript says what the person had to read`);
+  return rounds.reduce((sum, f) => {
+    const last = readFileSync(join(from, f), 'utf8').split('\n').filter((l) => l.startsWith('{')).map((l) => { try { return JSON.parse(l); } catch { return {}; } }).filter((x) => x.type === 'result').at(-1);
+    return sum + words(last?.result);
+  }, 0);
+}
+
+/** What one delivery asked of the person, counted from its record: nothing here is an opinion. */
+export function asks(d, { read = 0, issueWords }) {
+  const log = d.person?.log ?? [];
+  const cards = log.filter((x) => x.kind === 'card');
+  const looks = log.filter((x) => x.kind !== 'card');
   return {
-    right: deliveries * d.solvedOnMain,
-    wrong: deliveries * Math.max(0, d.merged - d.solvedOnMain),
-    rightADay: (deliveries * d.solvedOnMain) / days,
-    stepsADay: (deliveries * took.steps) / days,
-    cost: deliveries * took.cost,
+    n: d.n, issueWords, read,
+    handed: d.personActions.handOvers.reduce((a, h) => a + h.issues.length, 0),
+    atOnce: Math.max(...d.personActions.handOvers.map((h) => h.issues.length)),
+    looks: looks.length,
+    steps: looks.reduce((a, x) => a + (x.steps?.length ?? 0), 0),
+    cardWords: cards.reduce((a, x) => a + (x.cardWords ?? HUMAN.cardWords), 0),
+    said: log.filter((x) => x.verdict === 'message' && !/^pressed "/.test(x.text)).reduce((a, x) => a + words(x.text), 0),
   };
+}
+
+/** Minutes of a person's attention: for one issue as it was delivered, and for trying one result. */
+export function attention(a, h = HUMAN.typical) {
+  const looking = (a.steps * h.stepSeconds) / 60 + (a.read * h.reads + a.looks * a.issueWords * h.recalls) / HUMAN.readWpm;
+  const giving = (a.handed * h.stepSeconds) / 60 + (a.cardWords * h.reads) / HUMAN.readWpm + a.said / HUMAN.writeWpm;
+  return { issue: (looking + giving) / a.n, look: a.looks ? looking / a.looks : 0 };
+}
+
+/**
+ * What the team delivers right when each person gives the attention they have, and no
+ * more. A tool that works on its own is held by its machine too: one delivery at a time.
+ * Vibe coding may open as many sessions as its person can follow. `trying` is what one
+ * look costs, for the results nobody looked at; `writing` adds the issues' own text.
+ */
+export function projection(d, a, { h = HUMAN.typical, trying = 0, writing = false, alone = true } = {}) {
+  const days = TEAM.people * TEAM.months * TEAM.daysAMonth;
+  const each = attention(a, h).issue + (trying * Math.max(0, a.n - a.looks)) / a.n + (writing ? a.issueWords / HUMAN.writeWpm : 0);
+  const machine = alone ? (TEAM.hoursADay * 60 * d.n) / tookDelivery(d).done : Infinity;
+  const aDay = Math.min((h.hours * 60) / each, machine);
+  return { each, aDay, attentionADay: aDay * each, issues: aDay * days, right: (aDay * days * d.solvedOnMain) / d.n };
 }
 
 /** Three figures that count: a projection is not known any closer. */
 const round3 = (x) => (x === 0 ? 0 : Number(x.toPrecision(3)));
 const whole = (x) => { const s = String(Math.round(round3(x))).replace(/\B(?=(\d{3})+$)/g, ','); return T(s, s.replace(/,/g, '.')); };
-const dollars = (x) => { const s = whole(x); return T(`$${s.en}`, `${s.tr} $`); };
 
 /** The data of templates/summary-report.html, from the report file and the records it names. */
 export function build(spec, root) {
-  for (const k of ['date', 'tool', 'delivery', 'app', 'gaps', 'verdict']) if (!spec[k]) throw new Error(`the report file has no "${k}"`);
+  for (const k of ['date', 'tool', 'taskset', 'delivery', 'app', 'gaps', 'verdict']) if (!spec[k]) throw new Error(`the report file has no "${k}"`);
   const arm = spec.tool.arm;
   const mine = deliveries(root, spec.delivery.tool, arm);
   const theirs = deliveries(root, spec.delivery.vibe, VIBE);
@@ -185,7 +228,22 @@ export function build(spec, root) {
   const more = (label, a, b, n, sub) => row(label, of(a, n), of(b, n), { sub, best: a === b ? undefined : [a > b ? 'tool' : 'vibe'] });
   /** A table row where less is better; a tie marks neither. */
   const less = (label, a, b, show, sub) => row(label, show(a), show(b), { sub, best: say(show(a), 'en') === say(show(b), 'en') ? undefined : [a < b ? 'tool' : 'vibe'] });
-  const team = [projection(l), projection(v)];
+  const issueWords = mean(l.tasks.map((t) => words(readFileSync(join(resolve(root, spec.taskset), 'tasks', t, 'issue.md'), 'utf8'))));
+  const asking = [asks(l, { issueWords }), asks(v, { issueWords, read: wordsToRead(theirs[0].dir) })];
+  const team = (o = {}) => {
+    const trying = o.tried ? attention(asking[1], o.h).look : 0;
+    return [projection(l, asking[0], { ...o, trying }), projection(v, asking[1], { ...o, trying, alone: false })];
+  };
+  const [plain, tried, written] = [team(), team({ tried: true }), team({ tried: true, writing: true })];
+  // The same with a slow and with a quick person: where the two sides' ranges meet, there is no difference to report.
+  const ends = (o) => [team({ ...o, h: HUMAN.slow }), team({ ...o, h: HUMAN.quick })];
+  const [slow, quick] = ends({ tried: true });
+  const meet = ([a, b]) => a[0].right <= b[1].right && a[1].right <= b[0].right;
+  // Under the rule the newest delivery ran under: an older rule's result says nothing of this one's.
+  const pooled = [mine, theirs].map((all) => { const same = all.filter((x) => x.d.protocol === all[0].d.protocol); return { right: same.reduce((a, x) => a + x.d.solvedOnMain, 0), n: same.reduce((a, x) => a + x.d.n, 0) }; });
+  const unseen = pooled.map((p, i) => plain[i].issues * (1 - p.right / p.n));
+  const upTo = (i) => T(`${whole(slow[i].right).en} to ${whole(quick[i].right).en}`, `${whole(slow[i].right).tr} – ${whole(quick[i].right).tr}`);
+  const teamRight = (name, what, two, range) => ({ name, what, more: true, better: T('delivers more', 'daha çok'), rows: [{ label: '', open: meet(range), values: { tool: { v: two[0].right, text: whole(two[0].right) }, vibe: { v: two[1].right, text: whole(two[1].right) } } }] });
   const share = (a, n) => Math.round((1000 * a) / n) / 10;
   const before = (all) => all.slice(1).map((x) => x.d.solvedOnMain);
   const deliveryNote = (all) => {
@@ -235,15 +293,21 @@ export function build(spec, root) {
       ] },
       { title: T(`A team of ${TEAM.people} over ${TEAM.months} months`, `${TEAM.people} kişilik bir ekip, ${TEAM.months} ayda`),
         note: T(
-          `Worked out, not measured: the newest delivery's pace, kept up for ${TEAM.daysAMonth} days a month and ${TEAM.hoursADay} hours a day, a machine for each person and work always waiting. Writing issues, reading the result and meetings are not in it, so a real team would have less on both sides.`,
-          `Ölçüm değil, hesap: son teslimin hızı ayda ${TEAM.daysAMonth} gün, günde ${TEAM.hoursADay} saat sürerse. Herkesin bir makinesi var ve iş hiç bitmiyor. İş yazmak, sonucu okumak ve toplantılar dahil değil; gerçek bir ekipte iki tarafın rakamı da daha düşük olur.`),
-        measures: [{ name: T('Work delivered right', 'Doğru teslim edilen iş'), what: T('Issues whose hidden tests pass.', 'Gizli testlerden geçen işler.'), more: true, better: T('delivers more', 'daha çok'),
-          rows: [{ label: '', values: { tool: { v: team[0].right, text: whole(team[0].right) }, vibe: { v: team[1].right, text: whole(team[1].right) } } }] }],
+          `Worked out, not measured. Each person gives ${HUMAN.typical.hours} hours of attention a day; a step on the screen takes ${HUMAN.typical.stepSeconds} seconds, reading goes at ${HUMAN.readWpm} words a minute and writing at ${HUMAN.writeWpm}. ${TEAM.daysAMonth} days a month, a machine each, work always waiting. Tiredness, leave and meetings are not in it.`,
+          `Ölçüm değil, hesap. Bir kişi günde ${HUMAN.typical.hours} saat dikkatini verebilir; ekranda bir adım ${HUMAN.typical.stepSeconds} saniye sürer, dakikada ${HUMAN.readWpm} kelime okunur, ${HUMAN.writeWpm} kelime yazılır. Ayda ${TEAM.daysAMonth} gün, herkese bir makine, iş hiç bitmiyor. Yorgunluk, izin ve toplantı dahil değil.`),
+        measures: [
+          teamRight(T('Delivered right', 'Doğru teslim edilen iş'), T('A person tries every result once.', 'Her sonucu bir kişi bir kez dener.'), tried, [slow, quick]),
+          teamRight(T('The same, writing the issues too', 'Aynısı, işlerin metnini de yazarak'), T("The person also writes each issue's text.", 'Kişi her işin metnini de yazar.'), written, ends({ tried: true, writing: true })),
+        ],
         rows: [
-          row(T('Right, per person and day', 'Doğru iş, kişi başına günde'), whole(team[0].rightADay), whole(team[1].rightADay)),
-          less(T('Delivered but wrong', 'Teslim edilen ama yanlış iş'), team[0].wrong, team[1].wrong, whole),
-          less(T('A person steps in, times a day', 'Bir kişi günde kaç kez devreye girer'), team[0].stepsADay, team[1].stepsADay, whole),
-          less(T('Cost', 'Maliyet'), team[0].cost, team[1].cost, dollars),
+          row(T('Delivered right, no result tried again', 'Doğru iş, sonuçlar ayrıca denenmeden'), whole(plain[0].right), whole(plain[1].right), { sub: T('the person does what they did in the delivery and no more', 'kişi teslimde ne yaptıysa yalnızca onu yapar') }),
+          less(T('Attention an issue takes', 'Bir işin istediği ilgi'), plain[0].each, plain[1].each, minutes),
+          less(T('The same, each result tried', 'Aynısı, her sonuç denenerek'), tried[0].each, tried[1].each, minutes),
+          row(T('Issues one person has going at once', 'Bir kişinin aynı anda yürüttüğü iş'), times(asking[0].atOnce), times((v.wallMs / 60000 / v.n + plain[1].each) / plain[1].each)),
+          less(T('Attention a day, per person', 'Kişi başına günlük ilgi'), plain[0].attentionADay, plain[1].attentionADay, minutes),
+          less(T('Left wrong when nobody tries the results', 'Kimse denemezse yanlış kalan iş'), unseen[0], unseen[1], whole, T(`at the share right in every delivery under its rule: ${pooled[0].right} of ${pooled[0].n}, and ${pooled[1].right} of ${pooled[1].n}`, `aynı kuralla yapılan bütün teslimlerdeki doğruluk oranıyla: ${pooled[0].right} / ${pooled[0].n} ve ${pooled[1].right} / ${pooled[1].n}`)),
+          row(T('Right, from a slow to a quick person', 'Doğru iş, yavaş ve hızlı bir kişiyle'), upTo(0), upTo(1), { sub: T(`each result tried; ${HUMAN.slow.hours} to ${HUMAN.quick.hours} hours a day, ${HUMAN.slow.stepSeconds} to ${HUMAN.quick.stepSeconds} seconds a step`, `her sonuç denenerek; günde ${HUMAN.slow.hours}–${comma(String(HUMAN.quick.hours))} saat, adım başına ${HUMAN.slow.stepSeconds}–${HUMAN.quick.stepSeconds} saniye`) }),
+          less(T('Cost of an issue', 'Bir işin maliyeti'), l.cost.totalUsd / l.n, v.cost.totalUsd / v.n, money),
         ] },
       { title: T('Delivered right', 'Doğru teslim edilen'), note: T('Right means that hidden tests pass, not that the tool said it was done.', 'Doğru, aracın "bitti" demesi değil, gizli testlerin geçmesidir.'), charts: [], rows: [
         more(T(`Issues right, of ${l.n}`, `Doğru iş, ${l.n} işte`), l.solvedOnMain, v.solvedOnMain, l.n),

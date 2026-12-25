@@ -120,7 +120,7 @@ export class CardPerson {
     this.log.push({
       n, kind: 'card', about: q.about, looked: false, verdict: given ? 'message' : 'refused',
       text: given ? ('text' in given ? given.text : `pressed "${q.card.buttons[given.button]}"`) : (refused.at(-1)?.text ?? failed),
-      steps: [], refused, ms, tries, ...(given ? {} : { sent: false }), ...(failed ? { failed } : {}),
+      steps: [], cardWords: [q.card.question, ...q.card.buttons].join(' ').split(/\s+/).filter(Boolean).length, refused, ms, tries, ...(given ? {} : { sent: false }), ...(failed ? { failed } : {}),
     });
     return given;
   }
