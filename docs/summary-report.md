@@ -49,6 +49,7 @@ above (`runs/reports/` lies in `runs/`). `subtitle`, `tool.sub` and `footer` are
 | The scores | app delivery, one issue in the running app, asking about a gap |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
+| A team of 7 over 6 months | work delivered right, delivered wrong, how often a person steps in, cost; worked out from the newest delivery |
 | Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
 | The gaps, one by one | attempts that asked before writing code |
 
@@ -58,6 +59,11 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
+- **The team is a projection and says so.** Seven people, six months of 21 working days,
+  eight hours a day, a machine each, work always waiting: the pace of the newest
+  delivery kept up all that time. A report file cannot change the team. Writing issues,
+  reading the result and meetings are not in it, so it is an upper end for both sides,
+  and it carries every weakness of the one delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
 - **The newest delivery is shown, not the best.** The earlier ones named in the file stand
   below it, and the command names every finished delivery of the same batch that the
@@ -81,9 +87,9 @@ What it holds to:
 | `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
-A measure is a figure where less is better and that has no reference of its own (time,
-cost, how often a person steps in): `name`, `what`, `better` (what the shorter side is:
-"is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
+A measure is a figure with no reference of its own (time, cost, how often a person steps
+in). Less is better unless it has `more: true`; the measures of one section all go the
+same way. It has `name`, `what`, `better` (what the better side is: "is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
 and `values` for exactly two series, `v` (a number from zero up) and `text` (how it reads).
 The page draws the two sides from one zero and writes how many times apart they are in
 large type. The script works that out from `v`; a file cannot state it.

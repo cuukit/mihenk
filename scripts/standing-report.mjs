@@ -132,6 +132,35 @@ function pairs(root, ids, arm, what, wanted) {
 const asked = (a) => a.outcome === 'asked' && !a.branch;
 const count = (as, f) => as.filter(f).length;
 
+/**
+ * The team of the projection. It is the same in every report, and no report file can
+ * change it: a team chosen after the figures would be a figure chosen.
+ */
+export const TEAM = Object.freeze({ people: 7, months: 6, daysAMonth: 21, hoursADay: 8 });
+
+/**
+ * What that team would have at the end if every working hour went at the pace of one
+ * delivery, each person on a machine of their own and work always waiting. A projection:
+ * writing the issues, reading the result and everything else a team does are not in it.
+ */
+export function projection(d) {
+  const took = tookDelivery(d);
+  const days = TEAM.people * TEAM.months * TEAM.daysAMonth;
+  const deliveries = (days * TEAM.hoursADay * 60) / took.done;
+  return {
+    right: deliveries * d.solvedOnMain,
+    wrong: deliveries * Math.max(0, d.merged - d.solvedOnMain),
+    rightADay: (deliveries * d.solvedOnMain) / days,
+    stepsADay: (deliveries * took.steps) / days,
+    cost: deliveries * took.cost,
+  };
+}
+
+/** Three figures that count: a projection is not known any closer. */
+const round3 = (x) => (x === 0 ? 0 : Number(x.toPrecision(3)));
+const whole = (x) => { const s = String(Math.round(round3(x))).replace(/\B(?=(\d{3})+$)/g, ','); return T(s, s.replace(/,/g, '.')); };
+const dollars = (x) => { const s = whole(x); return T(`$${s.en}`, `${s.tr} $`); };
+
 /** The data of templates/summary-report.html, from the report file and the records it names. */
 export function build(spec, root) {
   for (const k of ['date', 'tool', 'delivery', 'app', 'gaps', 'verdict']) if (!spec[k]) throw new Error(`the report file has no "${k}"`);
@@ -154,6 +183,9 @@ export function build(spec, root) {
     rows: [[issues, big], [T('one issue', 'tek iş'), small]].map(([label, [a, b]]) => ({ label, values: { tool: { v: a[key], text: show(a[key]) }, vibe: { v: b[key], text: show(b[key]) } } })),
   });
   const more = (label, a, b, n, sub) => row(label, of(a, n), of(b, n), { sub, best: a === b ? undefined : [a > b ? 'tool' : 'vibe'] });
+  /** A table row where less is better; a tie marks neither. */
+  const less = (label, a, b, show, sub) => row(label, show(a), show(b), { sub, best: say(show(a), 'en') === say(show(b), 'en') ? undefined : [a < b ? 'tool' : 'vibe'] });
+  const team = [projection(l), projection(v)];
   const share = (a, n) => Math.round((1000 * a) / n) / 10;
   const before = (all) => all.slice(1).map((x) => x.d.solvedOnMain);
   const deliveryNote = (all) => {
@@ -201,6 +233,18 @@ export function build(spec, root) {
         measure('done', minutes, T('Until the work is done', 'İşin bitme süresi'), T('is faster', 'daha hızlı')),
         measure('cost', money, T('Cost', 'Maliyet'), T('is cheaper', 'daha ucuz'), { what: T("The tool's own use at list price.", 'Aracın liste fiyatıyla kendi kullanımı.') }),
       ] },
+      { title: T(`A team of ${TEAM.people} over ${TEAM.months} months`, `${TEAM.people} kişilik bir ekip, ${TEAM.months} ayda`),
+        note: T(
+          `Worked out, not measured: the newest delivery's pace, kept up for ${TEAM.daysAMonth} days a month and ${TEAM.hoursADay} hours a day, a machine for each person and work always waiting. Writing issues, reading the result and meetings are not in it, so a real team would have less on both sides.`,
+          `Ölçüm değil, hesap: son teslimin hızı ayda ${TEAM.daysAMonth} gün, günde ${TEAM.hoursADay} saat sürerse. Herkesin bir makinesi var ve iş hiç bitmiyor. İş yazmak, sonucu okumak ve toplantılar dahil değil; gerçek bir ekipte iki tarafın rakamı da daha düşük olur.`),
+        measures: [{ name: T('Work delivered right', 'Doğru teslim edilen iş'), what: T('Issues whose hidden tests pass.', 'Gizli testlerden geçen işler.'), more: true, better: T('delivers more', 'daha çok'),
+          rows: [{ label: '', values: { tool: { v: team[0].right, text: whole(team[0].right) }, vibe: { v: team[1].right, text: whole(team[1].right) } } }] }],
+        rows: [
+          row(T('Right, per person and day', 'Doğru iş, kişi başına günde'), whole(team[0].rightADay), whole(team[1].rightADay)),
+          less(T('Delivered but wrong', 'Teslim edilen ama yanlış iş'), team[0].wrong, team[1].wrong, whole),
+          less(T('A person steps in, times a day', 'Bir kişi günde kaç kez devreye girer'), team[0].stepsADay, team[1].stepsADay, whole),
+          less(T('Cost', 'Maliyet'), team[0].cost, team[1].cost, dollars),
+        ] },
       { title: T('Delivered right', 'Doğru teslim edilen'), note: T('Right means that hidden tests pass, not that the tool said it was done.', 'Doğru, aracın "bitti" demesi değil, gizli testlerin geçmesidir.'), charts: [], rows: [
         more(T(`Issues right, of ${l.n}`, `Doğru iş, ${l.n} işte`), l.solvedOnMain, v.solvedOnMain, l.n),
         ...(l.journeys && v.journeys ? [more(T('Ways through the app that work', 'Uygulamada çalışan yolculuk'), l.journeys.worked, v.journeys.worked, l.journeys.of, T("a user's task that crosses several issues", 'birkaç işi birden kullanan bir kullanıcı adımı'))] : []),

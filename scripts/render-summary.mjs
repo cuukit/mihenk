@@ -54,8 +54,10 @@ export function problems(data) {
     }
   }
   for (const sec of data.sections ?? []) {
+    // One hint tells the reader which bar is the better one, so a section goes one way.
+    if (new Set((sec.measures ?? []).map((m) => m?.more === true)).size > 1) out.push(`section "${say(sec.title)}": its measures do not all go the same way`);
     for (const m of sec.measures ?? []) {
-      if (!text(m?.name) || !text(m?.better)) out.push('a measure needs a name and what the shorter side is ("faster", "cheaper")');
+      if (!text(m?.name) || !text(m?.better)) out.push('a measure needs a name and what the better side is ("faster", "cheaper")');
       for (const r of m?.rows ?? []) {
         const sides = Object.entries(r?.values ?? {});
         // The difference is one figure between two sides; with three there is no one difference.
@@ -82,19 +84,20 @@ export function problems(data) {
 }
 
 /**
- * How far apart the two sides of a measure's row are: the side with less, and how many
- * times less. `times` is null when that side is zero; no gap at all when both read the same.
+ * How far apart the two sides of a measure's row are: the better side, the one with less
+ * unless `more` is better, and how many times apart. `times` is null when one side is
+ * zero; no gap at all when both read the same.
  */
-export function gapOf(values) {
+export function gapOf(values, more = false) {
   const [[a, x], [b, y]] = Object.entries(values);
   if (x.v === y.v || JSON.stringify(x.text) === JSON.stringify(y.text)) return null;
-  const [id, less, more] = x.v < y.v ? [a, x.v, y.v] : [b, y.v, x.v];
-  return { id, times: less === 0 ? null : more / less };
+  const [low, high] = x.v < y.v ? [[a, x.v], [b, y.v]] : [[b, y.v], [a, x.v]];
+  return { id: (more ? high : low)[0], times: low[1] === 0 ? null : high[1] / low[1] };
 }
 
 /** The data with each measure's gap worked out here, so that no report file states one. */
 function withGaps(data) {
-  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: gapOf(r.values) })) })) }));
+  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: gapOf(r.values, m.more === true) })) })) }));
   return sections ? { ...data, sections } : data;
 }
 

@@ -140,8 +140,8 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   /* A report may carry several languages: any text in the data may be written as
      { en: '…', tr: '…' }. The first language of `langs` is the one a reader starts in. */
   const WORDS = {
-    en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured', level: 'level', zero: 'none', shorter: 'Shorter is better; each pair has its own scale.' },
-    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa olan daha iyi; her çiftin ölçeği kendine ait.' }
+    en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured', level: 'level', zero: 'none', shorter: 'Shorter is better; each pair has its own scale.', longer: 'Longer is better.', only: 'only' },
+    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa olan daha iyi; her çiftin ölçeği kendine ait.', longer: 'Uzun olan daha iyi.', only: 'yalnızca' }
   };
   const LANGS = Array.isArray(DATA.langs) && DATA.langs.length ? DATA.langs : [DATA.lang || 'en'];
   let lang = LANGS[0];
@@ -202,7 +202,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   const times = (n) => { const x = n >= 10 ? Math.round(n) : Math.round(n * 10) / 10; return lang === 'tr' ? x.toLocaleString('tr') + ' kat' : x.toLocaleString(lang) + '×'; };
   function measures(list) {
     const used = series.filter((s) => list.some((m) => m.rows.some((r) => r.values[s.id])));
-    let h = '<div class="legend">' + used.map((s) => '<span><i class="sw" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + '</span>').join('') + '<span>' + esc(L.shorter) + '</span></div><div class="pairs">';
+    let h = '<div class="legend">' + used.map((s) => '<span><i class="sw" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + '</span>').join('') + '<span>' + esc(list[0].more ? L.longer : L.shorter) + '</span></div><div class="pairs">';
     list.forEach((m) => {
       h += '<div class="p"><div><h3>' + esc(m.name) + '</h3>' + (m.what ? '<p>' + esc(m.what) + '</p>' : '') + '</div><div class="duos">';
       m.rows.forEach((r) => {
@@ -211,7 +211,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         ids.forEach((id) => {
           h += '<div class="side' + (g && g.id === id ? ' best' : '') + '"><i style="--w:' + (r.values[id].v / max) + ';' + (r.values[id].v > 0 ? 'min-width:2px;' : '') + 'background:' + slot[id] + '"></i><span><span class="vh">' + esc(byId[id].name) + ': </span>' + esc(r.values[id].text) + '</span></div>';
         });
-        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.zero || L.zero) + '</b>' : '<b>' + esc(times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc((byId[g.id].short || byId[g.id].name) + (g.times == null ? '' : ' ' + m.better)) + '</small></div>' : '<div class="gap level">' + esc(L.level) + '</div>') + '</div>';
+        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.more ? L.only : m.zero || L.zero) + '</b>' : '<b>' + esc(times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc((byId[g.id].short || byId[g.id].name) + (g.times == null ? '' : ' ' + m.better)) + '</small></div>' : '<div class="gap level">' + esc(L.level) + '</div>') + '</div>';
       });
       h += '</div></div>';
     });
