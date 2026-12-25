@@ -231,12 +231,14 @@ function configDoc(repo: Record<string, unknown>, models: ModelSetting, concurre
 }
 
 /**
+ * What a merge batch runs under, recorded with it: load control on, and
  * Lonca's documented default for `orchestration.concurrency` when the key is
- * absent and load control is off (Lonca's docs/config.template.yaml and
- * `agentCeiling` in src/main/config/schema.ts, 12.5.7): what a merge batch
- * runs under, since its config leaves the key out. Recorded with the batch.
+ * absent then (Lonca's docs/config.template.yaml and `agentCeiling` in
+ * src/main/config/schema.ts), since the batch's config leaves the key out. A
+ * ceiling, not a count: the machine's load decides under it. Batches recorded
+ * before 2026-12-25 ran with it off, two tasks at once.
  */
-export const LONCA_DEFAULT_CONCURRENCY = { concurrency: 2, loadControl: false, source: "Lonca's default: `orchestration.concurrency` absent, load control off (its settings default)" } as const;
+export const LONCA_BATCH_CONCURRENCY = { concurrency: 5, loadControl: true, source: "Lonca's default: `orchestration.concurrency` absent, load control on (Settings, Orchestration)" } as const;
 
 /** The template with this attempt's paths and port filled in. */
 export function instantiate(template: ConfigTemplate, values: { repoPath: string; issuesRoot: string; portStart: number }): string {
@@ -251,14 +253,19 @@ export function instantiate(template: ConfigTemplate, values: { repoPath: string
   return YAML.stringify(fill(template.doc), { lineWidth: 0 });
 }
 
-/** Lonca's settings file (state.json): orchestration on, the leads on autopilot, nothing else. */
-export function settingsFile(leads: boolean): Record<string, unknown> {
+/**
+ * Lonca's settings file (state.json): orchestration on, the leads on
+ * autopilot, nothing else. `loadControl`: on where Lonca holds several tasks
+ * (a merge batch), off for an attempt's single one, which has nothing to
+ * share the machine with.
+ */
+export function settingsFile(leads: boolean, loadControl = false): Record<string, unknown> {
   return {
     orchestratorEnabled: true,
     leadsEnabled: leads,
     closeFinishedSessions: true,
     autonomy: leads ? 'autopilot' : 'assistant',
-    loadControlEnabled: false,
+    loadControlEnabled: loadControl,
   };
 }
 

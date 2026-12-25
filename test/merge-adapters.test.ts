@@ -290,7 +290,9 @@ describe("Lonca's arm in a merge batch", () => {
     // every hand-off comes before the tool is first looked at, and Lonca's own default decides what runs at once
     expect(log.map((x) => x.name).lastIndexOf('hand_off')).toBeLessThan(log.map((x) => x.name).indexOf('task_status'));
     expect(config.orchestration.concurrency).toBeUndefined();
-    expect(r.details.concurrency).toMatchObject({ written: null, concurrency: 2, loadControl: false });
+    expect(r.details.concurrency).toMatchObject({ written: null, concurrency: 5, loadControl: true });
+    // what the record says is what the app was given
+    expect(JSON.parse(await readFile(path.join(input.batchDir, 'lonca', 'config', 'state.json'), 'utf8'))).toMatchObject({ loadControlEnabled: true });
     // the story's text is the issue with the world's sentence at its top
     for (const key of ['MH-1', 'MH-2']) expect(await readFile(path.join(input.batchDir, 'transcripts', 'lonca', 'story', key, `${key}.md`), 'utf8')).toContain(WORLD_SENTENCE);
     expect(r.tasks[MAX]).toMatchObject({ claim: 'done', claimedDone: true, branch: 'lonca/mh-1-cap', prMatch: { key: 'MH-1' } });

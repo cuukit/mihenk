@@ -355,6 +355,9 @@ describe('the settings file', () => {
   it('turns the leads on at autopilot', () => {
     expect(settingsFile(true)).toMatchObject({ orchestratorEnabled: true, leadsEnabled: true, autonomy: 'autopilot' });
     expect(settingsFile(false)).toMatchObject({ leadsEnabled: false });
+    // an attempt's single task shares the machine with no other
+    expect(settingsFile(true)).toMatchObject({ loadControlEnabled: false });
+    expect(settingsFile(true, true)).toMatchObject({ loadControlEnabled: true });
   });
 });
 

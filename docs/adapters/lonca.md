@@ -27,7 +27,8 @@ login-shell wrapper.
    setting alone (see "The config"). The frozen template (paths and port as
    placeholders) is kept as `transcripts/lonca/config.frozen.yaml`; its sha256
    is `details.config.hash`. Lonca's `state.json` turns orchestration on, the
-   leads on, autonomy `autopilot`, load control off; `state/config-agent.json`
+   leads on, autonomy `autopilot`, load control off for an attempt's single
+   task and on in a merge batch; `state/config-agent.json`
    says the profile is configured for the app's version, so the Configurator
    does not start.
 2. **The story.** The issue becomes `issues/local/MH-1/MH-1.md`: the bullets
@@ -91,7 +92,7 @@ login-shell wrapper.
 | `ai` | `claude -p --setting-sources project,local --strict-mcp-config {{model}} {{readDirs}} {{tools}} --output-format stream-json --verbose` |
 | `orchestration.stage_agents.*` | model and effort from `models.roles.<role>`, else `models.default` |
 | `orchestration.workspace_lead` | `claude-lead`, `models.roles.lead`, transport `cli`; the task leads take the same |
-| `orchestration.concurrency` | 1 |
+| `orchestration.concurrency` | 1; left out in a merge batch ("Load control" below) |
 
 **The E2E stage.** On a fixture that says `browser: playwright` the config
 has an empty `e2e` block, which with `run` and `run_ports` turns Lonca's E2E
@@ -178,6 +179,7 @@ first in the gate and is named in the tests guide.
 | in a merge batch, stage `watch` | read by its status like any other stage: an open PR is not delivery, the world's merge is (docs/merge-batch.md) |
 | question `needs-human`, `stage-agent-input` | `asked`, with the question's text (and the lead's summary); on a trap, with work already on the task's branch or in its worktree, `gave-up` (`details.askedLate`, docs/fairness.md, "Asking late") |
 | question `loop`, `retries`, `timeout`, `e2e-unverified`, `criterion-streak` (one criterion left open by three final checks running) | `gave-up` |
+| paused by Lonca itself (`paused` by `core`: load control), with nothing open for the person | still running |
 | paused, with a question open (`pendingCards` has `question`) | what that question's kind says in this table, whoever paused the task |
 | paused, held for a variable (`pendingCards` has `variableAsks`) | `asked` |
 | paused by one of Lonca's leads, no question open, with nothing changed in the task's branch or worktree | `asked`, with the reason the lead wrote for the person (below) |
@@ -218,8 +220,18 @@ says that it did not begin, so it is `asked` by the same test
 (`src/adapters/lonca/work.ts`): no branch of the task differs from the main it
 was cut from, and `git status` in its worktree is empty. It stays `gave-up`
 over any change; where git cannot say; where the branch was cut from another
-task's unmerged work; where the log names no lead or no reason (load control's
-pause has none, and a pause older than twenty entries is not in the list).
+task's unmerged work; where the log names no lead or no reason (a pause older
+than twenty entries is not in the list).
+
+**Load control.** In a merge batch Lonca's load control is on, and the config
+writes no `concurrency`: Lonca decides from the machine's load how many tasks
+run at once, up to its own default of five. It is an app setting, the same
+switch a person has in Settings, and the record names it
+(`details.concurrency`). What else the machine does while a batch runs is
+therefore part of its times: run nothing heavy beside it. When memory runs
+short Lonca pauses a task and takes it up again by itself, within its own
+limit of 20 minutes. Its log says so with the actor `core`, and such a task is
+still running: only the batch's budget ends it.
 Transcripts are never read for it, so such a stop counts against Lonca. A
 proposal the task does not wait for (`proposedDecision`, `proposedVariables` and
 their kin) is no question.
