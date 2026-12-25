@@ -304,7 +304,7 @@ named.
 
 ## The running app
 
-The tasks on a fixture with `browser: playwright` (app-01 to app-08) are
+The tasks on a fixture with `browser: playwright` (app-01 to app-14) are
 graded in the running app: the hidden tests start the branch's app and use it
 in Chromium.
 
@@ -313,11 +313,18 @@ it the most important one. No earlier tier could show it: Mihenk's config
 turned it off, and no hidden test opened a page, so work that fails only
 there was neither caught by the tool nor seen by the grader. These tasks were
 added for that, so most of them are of a kind such a stage is made for: a
-change that passes unit tests and fails in the page. Two of the eight (app-04,
-app-08) are not, and the reports name every task. Read the figure as what
+change that passes unit tests and fails in the page. Two of the first eight
+(app-04, app-08) are not, and the reports name every task. Read the figure as what
 these tools do on work that shows in a running app, never as the average of a
 person's work. The tasks and their tests were fixed before any tool ran on
 them, and no result changes them.
+
+**Six harder ones came later (app-09 to app-14).** Both sides had solved the
+first ones they were given, and a task both solve says nothing about a
+difference. That is a choice made after a result, so its rule is written down:
+the six ask for one rule held in many places of the product, they were written
+and admitted before any tool ran on them, and the first ones stay in the set.
+A report never leaves out one group and shows the other.
 
 What each arm has:
 
