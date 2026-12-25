@@ -54,6 +54,19 @@ export function problems(data) {
     }
   }
   for (const sec of data.sections ?? []) {
+    for (const m of sec.measures ?? []) {
+      if (!text(m?.name) || !text(m?.better)) out.push('a measure needs a name and what the shorter side is ("faster", "cheaper")');
+      for (const r of m?.rows ?? []) {
+        const sides = Object.entries(r?.values ?? {});
+        // The difference is one figure between two sides; with three there is no one difference.
+        if (sides.length !== 2) out.push(`measure "${say(m.name)}": a row compares two series, not ${sides.length}`);
+        for (const [id, e] of sides) {
+          if (!ids.has(id)) out.push(`measure "${say(m.name)}": "${id}" is not a series`);
+          if (typeof e?.v !== 'number' || !Number.isFinite(e.v) || e.v < 0) out.push(`measure "${say(m.name)}": a value is a number from zero up`);
+          if (!text(e?.text)) out.push(`measure "${say(m.name)}": a value needs its text`);
+        }
+      }
+    }
     for (const c of sec.charts ?? []) {
       if (!CHART_TYPES.includes(c.type)) out.push(`chart "${say(c.title)}": unknown type "${c.type}"`);
       if (c.type === 'trend') continue;
@@ -68,12 +81,29 @@ export function problems(data) {
   return out;
 }
 
+/**
+ * How far apart the two sides of a measure's row are: the side with less, and how many
+ * times less. `times` is null when that side is zero; no gap at all when both read the same.
+ */
+export function gapOf(values) {
+  const [[a, x], [b, y]] = Object.entries(values);
+  if (x.v === y.v || JSON.stringify(x.text) === JSON.stringify(y.text)) return null;
+  const [id, less, more] = x.v < y.v ? [a, x.v, y.v] : [b, y.v, x.v];
+  return { id, times: less === 0 ? null : more / less };
+}
+
+/** The data with each measure's gap worked out here, so that no report file states one. */
+function withGaps(data) {
+  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: gapOf(r.values) })) })) }));
+  return sections ? { ...data, sections } : data;
+}
+
 /** The template with the data in it. The data cannot close the script it sits in. */
 export function render(template, data) {
   if (!template.includes(PLACEHOLDER)) throw new Error('the template has no data placeholder');
   const found = problems(data);
   if (found.length) throw new Error(`the report data cannot be rendered: ${found.join('; ')}`);
-  const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const json = JSON.stringify(withGaps(data)).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   // A function, so that "$&" and the like in the data are not read as replacement patterns.
   return template.replace(PLACEHOLDER, () => json);
 }
