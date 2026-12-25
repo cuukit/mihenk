@@ -45,6 +45,8 @@ export type LookLog = {
   /** False: the message was written after the last one they may send, and never reached the agent. */
   sent?: boolean;
   steps: string[];
+  /** The words of the card they answered: what a person has to read. */
+  cardWords?: number;
   refused: { text: string; why: string }[];
   ms: number;
   /** Calls it took: a call that failed is made once more. */

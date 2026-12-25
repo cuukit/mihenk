@@ -31,6 +31,7 @@ node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
 {
   "date": "2026-01-03",
   "tool": { "arm": "lonca", "name": "Lonca 1.0 + Claude", "short": "Lonca 1.0" },
+  "taskset": "../../mihenk-tasks-open",
   "delivery": { "tool": ["<run id>", "<run id>"], "vibe": ["<run id>"] },
   "app": ["<run id>"],
   "gaps": ["<run id>"],
@@ -42,14 +43,15 @@ node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
 ```
 
 `runs` names the folder of the runs, from the file's own place; without it, the folder
-above (`runs/reports/` lies in `runs/`). `subtitle`, `tool.sub` and `footer` are optional.
+above (`runs/reports/` lies in `runs/`). `taskset`
+is the task set the runs used, from the folder of the runs: the length of its issues is read there. `subtitle`, `tool.sub` and `footer` are optional.
 
 | Section | Rows |
 |---|---|
 | The scores | app delivery, one issue in the running app, asking about a gap |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
-| A team of 7 over 6 months | work delivered right, delivered wrong, how often a person steps in, cost; worked out from the newest delivery |
+| A team of 7 over 6 months | work delivered right as far as a person's attention reaches, worked out from the newest delivery (below, "The team and its attention") |
 | Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
 | The gaps, one by one | attempts that asked before writing code |
 
@@ -59,11 +61,9 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
-- **The team is a projection and says so.** Seven people, six months of 21 working days,
-  eight hours a day, a machine each, work always waiting: the pace of the newest
-  delivery kept up all that time. A report file cannot change the team. Writing issues,
-  reading the result and meetings are not in it, so it is an upper end for both sides,
-  and it carries every weakness of the one delivery it is worked out from.
+- **The team is a projection and says so.** A report file can change neither the team nor
+  what a person is taken to give, and the projection carries every weakness of the one
+  delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
 - **The newest delivery is shown, not the best.** The earlier ones named in the file stand
   below it, and the command names every finished delivery of the same batch that the
@@ -72,6 +72,49 @@ What it holds to:
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be
   made from what is there, and it says how many tasks are still to run.
+
+### The team and its attention
+
+Seven people, six months of 21 working days, a machine each and work always waiting. At
+the bare pace of a delivery vibe coding would have its person step in every minute and a
+half for eight hours, which nobody can do. So the section asks how much attention one
+issue takes, and how far a day's attention reaches.
+
+**Counted from the record of the newest delivery:** the issues handed over, the steps of
+every look at the app, the words of the agent's last message before each look, the words
+of the cards and of the person's answers, and the length of the issues.
+
+**What a person can give:**
+
+| Taken as | From |
+|---|---|
+| reading at 238 words a minute | [Brysbaert 2019](https://www.gwern.net/doc/psychology/linguistics/2019-brysbaert.pdf), 190 studies |
+| writing one's own text at 19 words a minute | Karat et al. 1999, as cited in [Words per minute](https://en.wikipedia.org/wiki/Words_per_minute) |
+| at most 5.6 of 8 hours: work degrades above 70% utilization | [Cummings and Mitchell 2008](https://dttlab.edublogs.org/files/2014/04/Predicting-Controller-Capacity-in-Supervisory-Control-of-Mulitple-UAVs-25vk1sg.pdf) |
+| at least 2 of 8 hours: developers' hands-on share of the day is 25 to 30% | [Microsoft](https://commandline.microsoft.com/?p=40) |
+| 4 hours in the main figure | assumed, about halfway |
+| 12 seconds a step on the screen, tried from 5 to 25 | assumed; the bare hand and eye movements alone are about 3 |
+| half of the issue read again at each look | assumed |
+| 250 words a card, where the record does not hold its length | assumed |
+
+How many issues one person has going at once follows the operator fan-out of
+[Olsen and Goodrich](https://faculty.cs.byu.edu/~mike/mikeg/papers/OlsenGoodrichPERMIS2003.pdf):
+the time the agent works alone plus the attention it takes, over the attention it takes.
+
+**The two sides are held by different things.** A tool that works on its own is also held
+by its machine, one delivery at a time. Vibe coding may open as many sessions as its
+person can follow, which is to its advantage. In the main figure the tool's person
+looks at every result once, at what a look cost in the vibe coding delivery; a row says
+what it would be without.
+
+**Left out, and why the figure is an upper end:** working memory holds [three to five
+things](https://pmc.ncbi.nlm.nih.gov/articles/PMC2864034), attention sags after [20 to 30
+minutes](https://par.nsf.gov/servlets/purl/10577735) of the same watching, and work that is
+broken up costs [stress and effort](https://www.interruptions.net/literature/Mark-CHI08.pdf).
+Leave, illness, meetings and the difference between people are not in it either.
+
+The row from a slow to a quick person says how far the assumptions carry the figure. Where
+the two sides' ranges meet, the page writes "no clear difference" in place of a number.
 
 ## The data
 
@@ -92,7 +135,8 @@ in). Less is better unless it has `more: true`; the measures of one section all 
 same way. It has `name`, `what`, `better` (what the better side is: "is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
 and `values` for exactly two series, `v` (a number from zero up) and `text` (how it reads).
 The page draws the two sides from one zero and writes how many times apart they are in
-large type. The script works that out from `v`; a file cannot state it.
+large type. The script works that out from `v`; a file cannot state it. A row marked
+`open: true` gets "no clear difference" instead.
 
 A row is `label`, `sub`, `values` (text per series id) and `best` (the ids to mark).
 A value left out reads "—".
