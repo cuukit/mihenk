@@ -31,7 +31,7 @@ import {
   type LoncaOptions,
 } from './adapter.js';
 import { heldOverNothing, readTaskView, verdictOf, type TaskView } from './claim.js';
-import { batchPorts, instantiate, LOCAL_PREFIX, LONCA_DEFAULT_CONCURRENCY, mergeConfigTemplate, QUERY_LABEL, settingsFile, shellQuote, storyFile } from './config.js';
+import { batchPorts, instantiate, LOCAL_PREFIX, LONCA_BATCH_CONCURRENCY, mergeConfigTemplate, QUERY_LABEL, settingsFile, shellQuote, storyFile } from './config.js';
 import { copyDb, readLoncaView, storiesById } from './db.js';
 import { forgetHistory, forgetProjectDirs, forgetSessions, forgetTrust, trustFolder } from './forget.js';
 import type { Operator } from './mcp.js';
@@ -162,7 +162,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
       claudeProfile: profile.dedicated ? 'dedicated' : 'own',
       pinnedNonStageModel: pinned,
       // the config leaves `concurrency` out: Lonca's own default decides what runs at once
-      concurrency: { written: null, ...LONCA_DEFAULT_CONCURRENCY },
+      concurrency: { written: null, ...LONCA_BATCH_CONCURRENCY },
       tasks: Object.fromEntries(units.map((u) => [u.t.issue.key, { story: u.key, repoId: template.repoId }])),
       usageSource: 'transcripts: one repository for every task, so every run is the batch\'s',
       merge: { repository: template.repoId, settle: 'a task settles when its pull request is merged, or on a stop past the reply rule' },
@@ -177,7 +177,7 @@ export class LoncaBatchAdapter implements BatchAdapter {
     await writeFile(path.join(L.config, 'config.yaml'), configText);
     await writeFile(path.join(L.inspect, 'config.frozen.yaml'), template.text);
     details.config = { hash: template.hash, install: template.install, frozen: 'transcripts/lonca/config.frozen.yaml' };
-    await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads)));
+    await writeFile(path.join(L.config, 'state.json'), JSON.stringify(settingsFile(leads, LONCA_BATCH_CONCURRENCY.loadControl)));
     await writeFile(path.join(L.config, 'state', 'config-agent.json'), JSON.stringify({ v: 1, configuredFor: versions.lonca }));
     for (const u of units) await writeFile(path.join(L.issues, 'local', u.key, `${u.key}.md`), storyFile(u.t.issue, { key: u.key, e2e: !!fixture.browser }));
     // every call reaches the world's state, wherever it is made

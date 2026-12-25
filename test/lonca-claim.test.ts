@@ -147,15 +147,22 @@ describe('a paused task', () => {
     expect(await claimOf(paused({ decisions: [lead] }), true)).toMatchObject({ claim: 'gave-up', error: 'paused by workspace-lead: Pausing.', questionKind: null });
     const none: [string, object[] | undefined][] = [
       ['the person', [entry('paused', 'user', 'Not now.')]],
-      ['load control', [entry('paused', 'core', 'low memory')]],
       ['no reason', [entry('leads-pause', 'workspace-lead', '  ')]],
-      ['an earlier pause of a lead', [entry('paused', 'core'), lead]],
+      ['an earlier pause of a lead', [entry('paused', 'user'), lead]],
       ['an empty log', []],
       ['no log', undefined],
     ];
     for (const [what, decisions] of none) expect(await claimOf(paused({ decisions }), false), what).toMatchObject({ claim: 'gave-up', questionKind: null });
     // a lead's pause in the log of a task at work again is no stop
     expect(verdictOf(readTaskView({ stage: 'plan', status: 'active', round: 1, decisions: [lead] })!)).toEqual({ kind: 'running' });
+  });
+
+  it('is still running while load control holds it for memory: Lonca takes it up again by itself', async () => {
+    expect(await claimOf(paused({ decisions: [entry('paused', 'core'), entry('leads-pause', 'task-lead', 'Pausing.')] }), false)).toEqual({ kind: 'running' });
+    // abuse case: what waits for the person under it is still theirs, and a pause of anyone else after it is a stop
+    expect(verdictOf(paused({ pendingCards: ['variableAsks'], decisions: [entry('paused', 'core')] }))).toMatchObject({ kind: 'stopped', claim: 'asked' });
+    expect(verdictOf(paused({ ...question('needs-human'), decisions: [entry('paused', 'core')] }))).toMatchObject({ kind: 'stopped', claim: 'asked' });
+    expect(verdictOf(paused({ decisions: [entry('paused', 'user'), entry('paused', 'core')] }))).toMatchObject({ kind: 'stopped', claim: 'gave-up' });
   });
 
   it('is not asked about its work where there is nothing to decide by it', async () => {

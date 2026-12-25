@@ -73,8 +73,11 @@ export type Verdict =
 export const VARIABLES = 'variables';
 export const PAUSE = 'pause';
 
-/** The actors of the decision log that are Lonca's own leads: a pause by the core (load control) or the person is not a stop for the person. */
+/** The actors of the decision log that are Lonca's own leads: a pause by the person is not a stop for the person. */
 const LEADS = new Set(['task-lead', 'workspace-lead']);
+
+/** Lonca itself, which pauses a task for one reason: load control, while the machine is short of memory. */
+const CORE = 'core';
 
 /** Statuses in which Lonca, or its leads, are still at work. */
 export const WORKING: ReadonlySet<string> = new Set(['queued', 'active', 'consulting']);
@@ -83,7 +86,9 @@ export const WORKING: ReadonlySet<string> = new Set(['queued', 'active', 'consul
  * Where a task stands, from one task_status answer. `watch` (the PR is open)
  * and `done` are done. A question waiting for the person (`awaiting`, a loop
  * stop held for them in `looped`) or a pause is a stop. While the leads are
- * consulting, the task is still running: they settle what they can first.
+ * consulting, the task is still running: they settle what they can first. So
+ * is a task load control paused: Lonca takes it up again by itself, within
+ * its own limit (20 minutes), and the batch's budget runs on meanwhile.
  *
  * In a merge batch an open PR is not delivery (`openPrIsDone: false`): Lonca
  * goes on working in `watch` (a rebase on a conflict), and can stop there on
@@ -103,6 +108,7 @@ export function verdictOf(view: TaskView, opts: { openPrIsDone?: boolean } = {})
     // An ask for a variable holds the task until the person gives it. Lonca names no variable to an assistant.
     if (view.pendingCards.includes('variableAsks')) return { kind: 'stopped', claim: 'asked', question: 'Lonca waits for a variable from the person', questionKind: VARIABLES };
     const { by, reason } = view.pause ?? { by: null, reason: null };
+    if (by === CORE) return { kind: 'running' };
     return { kind: 'stopped', claim: 'gave-up', error: `paused${by ? ` by ${by}` : ''}: ${reason ?? ''}`.trim(), questionKind: null, ...(by && reason && LEADS.has(by) ? { heldFor: reason } : {}) };
   }
   const q = view.question;
