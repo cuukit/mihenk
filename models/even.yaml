@@ -1,0 +1,17 @@
+# Every role at the ceiling, the optional trial included: an orchestrating
+# tool whose checks run on no smaller model than the one that writes the code,
+# as Lonca's own first config has them (its planner, checks and leads take at
+# least the implementer's model). `high` is the same without a trial. The pair
+# `mixed` / `even` says what the smaller models of the checks save, and lose.
+id: even
+description: Claude Sonnet 5.5 at high effort for every role, the trial included
+default: { model: claude-sonnet-5-5, effort: high }
+roles:
+  planner: { model: claude-sonnet-5-5, effort: high }
+  implementer: { model: claude-sonnet-5-5, effort: high }
+  trial: { model: claude-sonnet-5-5, effort: high }
+  test_scenario: { model: claude-sonnet-5-5, effort: high }
+  test_runner: { model: claude-sonnet-5-5, effort: high }
+  final_check: { model: claude-sonnet-5-5, effort: high }
+  reviewer: { model: claude-sonnet-5-5, effort: high }
+  lead: { model: claude-sonnet-5-5, effort: high }

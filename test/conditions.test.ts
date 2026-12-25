@@ -71,8 +71,13 @@ it('mixed-no-trial is mixed without its trial role, and differs in nothing else 
   expect(trial).toBeTruthy();
   expect(strip(await loadModelSetting('mixed-no-trial'))).toEqual({ ...mixed, roles: others });
 });
+it('even runs every role at its ceiling, the trial included', async () => {
+  const { default: ceiling, roles } = await loadModelSetting('even');
+  expect(roles!.trial).toBeTruthy();
+  for (const [role, choice] of Object.entries(roles!)) expect(choice, role).toEqual(ceiling);
+});
 it('ships no setting with a role above its ceiling', async () => {
-  for (const name of ['low', 'mid', 'high', 'mixed', 'mixed-no-trial', 'small']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
+  for (const name of ['low', 'mid', 'high', 'mixed', 'mixed-no-trial', 'small', 'even']) expect(rolesAboveCeiling(await loadModelSetting(name)), name).toEqual([]);
 });
 
 it('says it with the pair where a played person answered only one side, and only there (abuse case)', () => {
