@@ -24,6 +24,9 @@ two runs made under different ones are not compared.
   rules 1 and 2 are not compared.
 - `scripts/check-person.mjs` checks the person against finished work whose
   state is known (docs/vibe-coding.md, "Checking the person").
+- `mihenk cache prune` removes the cached dependency versions no task of the
+  set needs any more, or with `--set`/`--task` all but those tasks'; until now
+  the cache only grew. `--dry-run` lists them.
 
 ## 0.9.0 (24 December 2026)
 

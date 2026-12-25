@@ -229,7 +229,9 @@ its content digest before each use (once per `validate` process, where no
 tool runs), shares the files a repository's cached versions have in common
 (copy-on-write clones, so no version can change another; `mihenk cache share`
 does it for versions cached before), and each attempt records its
-install time. A fixture's install should only install: a build output the
+install time. The cache only grows by itself; `mihenk cache prune` removes the
+versions no task needs any more, or with `--set`/`--task` all but those tasks'
+(`--dry-run` lists them first). A fixture's install should only install: a build output the
 tests need belongs in the test command, since the cache would serve the
 base's build to every branch.
 

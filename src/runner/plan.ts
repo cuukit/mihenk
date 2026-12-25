@@ -20,6 +20,15 @@ export function selectTasks(repo: TaskRepo, sets: TaskSet[], ids: string[] | nul
   return repo.taskIds.filter((id) => sets.includes(repo.tasks.get(id)!.spec.set) && !repo.tasks.get(id)!.spec.retiredChecklist);
 }
 
+/** The tasks whose cached dependencies `mihenk cache prune` keeps. A selection of nothing would empty the cache, so it is refused. */
+export function pruneSelection(repo: Pick<TaskRepo, 'root' | 'taskIds' | 'tasks'>, sets: string[] = [], ids: string[] = []): string[] {
+  const wanted = sets.flatMap((s) => s.split(','));
+  for (const id of ids) if (!repo.tasks.has(id)) throw new Error(`No task "${id}" in ${repo.root}`);
+  const keep = repo.taskIds.filter((id) => (!ids.length || ids.includes(id)) && (!wanted.length || wanted.includes(repo.tasks.get(id)!.spec.set)));
+  if (!keep.length) throw new Error('no task matches that selection, and the whole cache would go: nothing was removed');
+  return keep;
+}
+
 /**
  * Interleaved order: repeat by repeat, task by task, every arm of a task next
  * to each other, and the arms' order rotated per task, so neither arm runs in

@@ -23,13 +23,14 @@ import { TaskFormatError } from './tasks/check.js';
 import { loadTaskRepo } from './tasks/loader.js';
 import { sealTask, stampSolutionCanary, unsealTask } from './tasks/seal.js';
 import { SETS, type TaskRepo, type TaskSet } from './tasks/types.js';
+import { pruneSelection } from './runner/plan.js';
 import { fetchAll, setSourceOptions } from './workspace/source.js';
 import { detectColor, painter } from './ui/ansi.js';
 import { LiveView, PlainView } from './ui/live.js';
 import { terminalWidth } from './ui/wrap.js';
 import { validateTask } from './validate.js';
 import { DEFAULT_MIN_FREE_GB } from './util/disk.js';
-import { shareSlots, trustCheckedSlots } from './workspace/deps.js';
+import { pruneSlots, shareSlots, trustCheckedSlots } from './workspace/deps.js';
 
 const USAGE = `mihenk: a benchmark for AI coding tools
 
@@ -57,6 +58,11 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk cache share                                make the cached versions of one repository's
                                                     dependencies share their equal files on disk
                                                     (copy-on-write; not while a run is going)
+  mihenk cache prune [--tasks <root>] [--set <set>...] [--task <id>...] [--dry-run]
+                                                    remove the cached versions no task of the task set
+                                                    needs any more, or, with --set or --task, none of
+                                                    those (not while a run is going; what a later run
+                                                    needs is installed again at its first use)
   mihenk run --tier integrity|pilot|full --arm <a>[,<b>] --models <name> [--tasks <root>]
              [--task <id>...] [--set <set>...] [--repeats k] [--concurrency n] [--margin 10] [--runs <dir>]
              [--match-budget <run>[:<arm>] | --shared-budget-usd <amount>] [--offline]
@@ -201,6 +207,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       offline: { type: 'boolean' },
       timings: { type: 'boolean' },
       quick: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
       jobs: { type: 'string' },
       'min-free': { type: 'string' },
       'no-color': { type: 'boolean' },
@@ -300,8 +307,22 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       return lines.some((l) => l.state === 'missing') ? 1 : 0;
     }
     case 'cache': {
-      if (pos.length !== 1 || pos[0] !== 'share') throw new Error('mihenk cache share: the only cache command');
+      if (pos.length !== 1 || (pos[0] !== 'share' && pos[0] !== 'prune')) throw new Error('mihenk cache share | mihenk cache prune: the only cache commands');
       const mb = (bytes: number) => `${(bytes / 1e6).toFixed(0)} MB`;
+      if (pos[0] === 'prune') {
+        const repo = await loadTaskRepo(v.tasks);
+        const dryRun = !!v['dry-run'];
+        // what is not fetched is not needed to tell what to remove: its versions stay
+        setSourceOptions({ offline: true });
+        const keep = pruneSelection(repo, v.set, v.task);
+        const slots = await pruneSlots(keep.map((id) => repo.tasks.get(id)!.fixture), {
+          dryRun,
+          onSlot: (s) => out(`${s.kept ? paint('warning', '!') : paint('solved', '✓')} ${s.slot}: ${s.kept ? `kept, ${s.kept}` : `${dryRun ? 'would be removed' : 'removed'}, ${mb(s.bytes)}`}\n`),
+        });
+        const gone = slots.filter((s) => !s.kept);
+        out(`${gone.length} cached version(s) not needed by the ${keep.length} task(s) kept for, ${mb(gone.reduce((n, s) => n + s.bytes, 0))} of files${dryRun ? '; nothing was removed (--dry-run)' : ' (less is freed where a version that stays shares them)'}\n`);
+        return 0;
+      }
       const slots = await shareSlots((s) => out(`${s.skipped ? paint('warning', '!') : paint('solved', '✓')} ${s.slot}: ${s.skipped ? `left alone, ${s.skipped}` : `${s.files} files shared, ${mb(s.bytes)}`}\n`));
       out(`${mb(slots.reduce((n, s) => n + s.bytes, 0))} of files now share their bytes with an equal file (less is freed where they shared already)\n`);
       return 0;
