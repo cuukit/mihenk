@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gapOf, problems, render } from '../scripts/render-summary.mjs';
-import { build, leftOut } from '../scripts/standing-report.mjs';
+import { build, leftOut, projection, TEAM } from '../scripts/standing-report.mjs';
 
 const VIBE = 'claude-code/vibe';
 let root: string;
@@ -16,7 +16,7 @@ const log = (n: number): object[] => Array.from({ length: n }, (_, i) => ({ n: i
 function delivery(id: string, arm: string, over: Record<string, unknown> = {}): void {
   put(`${id}/run.json`, { arms: [arm], models: { name: 's', setting: { description: 'one model' } }, status: 'finished' });
   put(`${id}/merge-batches/desk/${arm}/1/merge-batch.json`, {
-    status: 'finished', startedAt: '2026-01-02T10:00:00.000Z', n: 8, solvedOnMain: 8, mainGreen: true, wallMs: 60 * 60_000,
+    status: 'finished', startedAt: '2026-01-02T10:00:00.000Z', n: 8, solvedOnMain: 8, merged: 8, mainGreen: true, wallMs: 60 * 60_000,
     journeys: { worked: 5, of: 5 }, cost: { totalUsd: 20 }, personActions: { handOvers: [{}], neededMs: 60_000 }, person: { ms: 6000, log: log(2) }, ...over,
   });
 }
@@ -54,7 +54,7 @@ describe('the standing report', () => {
     const data = build(spec(), root);
 
     expect(data.stone.rows.map((r: any) => r.name.en)).toEqual(['App delivery', 'One issue in the running app', 'Asking about a gap']);
-    expect(data.sections.map((s: any) => s.title.en)).toEqual(['What it asks of the person', 'Time and cost', 'Delivered right', 'The gaps, one by one']);
+    expect(data.sections.map((s: any) => s.title.en)).toEqual(['What it asks of the person', 'Time and cost', 'A team of 7 over 6 months', 'Delivered right', 'The gaps, one by one']);
     expect(problems(data)).toEqual([]);
     expect(render(readFileSync(new URL('../templates/summary-report.html', import.meta.url), 'utf8'), data)).toContain('Tool X 1.0');
   });
@@ -75,6 +75,29 @@ describe('the standing report', () => {
     expect([steps.rows[0].values.tool.v, steps.rows[0].values.vibe.v]).toEqual([3, 18]);
     expect(works.rows[0].values).toMatchObject({ tool: { text: { en: '6.0 s', tr: '6,0 sn' } }, vibe: { text: { en: '5.8 min', tr: '5,8 dk' } } });
     expect(steps.rows[1].values.vibe.text.en).toBe('2');
+  });
+
+  it('works out what a team of seven has after six months at the pace of the newest delivery', () => {
+    const data = build(spec(), root);
+
+    // 7 people × 126 days × 8 hours = 7,056 hours: 8 right in 60 minutes, and 8 in 27.
+    expect(measureOf(data, 'Work delivered right')).toMatchObject({ more: true, rows: [{ values: { tool: { v: 56_448, text: { en: '56,400', tr: '56.400' } }, vibe: { text: { en: '125,000', tr: '125.000' } } } }] });
+    expect(rowOf(data, 'Right, per person and day').values).toEqual({ tool: { en: '64', tr: '64' }, vibe: { en: '142', tr: '142' } });
+    expect(rowOf(data, 'A person steps in, times a day').values.tool.en).toBe('24');
+    expect(data.sections.find((s: any) => s.title.en.startsWith('A team')).note.en).toMatch(/^Worked out, not measured/);
+  });
+
+  it('only what is right counts for the team, and what was delivered wrong is said beside it', () => {
+    const d = { solvedOnMain: 6, merged: 8, wallMs: 60 * 60_000, cost: { totalUsd: 10 }, personActions: { handOvers: [{}], neededMs: 0 } };
+
+    expect(projection(d)).toMatchObject({ right: 7056 * 6, wrong: 7056 * 2, cost: 70_560 });
+  });
+
+  it('abuse: a report file cannot choose the team', () => {
+    const data = build(spec({ team: { people: 700, months: 60 } }), root);
+
+    expect(measureOf(data, 'Work delivered right').rows[0].values.tool.v).toBe(56_448);
+    expect(Object.isFrozen(TEAM)).toBe(true);
   });
 
   it('shows the newest delivery, not the best, and every earlier one below it', () => {
@@ -144,6 +167,10 @@ describe('the gap between two measured sides', () => {
     expect(gapOf({ a: at(81), b: at(27) })).toEqual({ id: 'b', times: 3 });
   });
 
+  it('names the side with more where more is better', () => {
+    expect(gapOf({ a: at(81), b: at(27) }, true)).toEqual({ id: 'a', times: 3 });
+  });
+
   it('is no gap where both read the same, and no number where one side is zero', () => {
     expect(gapOf({ a: at(2.01, '2 min'), b: at(2.04, '2 min') })).toBeNull();
     expect(gapOf({ a: at(0), b: at(24) })).toEqual({ id: 'a', times: null });
@@ -162,5 +189,12 @@ describe('the gap between two measured sides', () => {
     expect(problems(page({ rows: [{ values: { a: at(1), z: at(2) } }] }))).toEqual(['measure "Cost": "z" is not a series']);
     expect(problems(page({ rows: [{ values: { a: at(1), b: at(2), c: at(3) } }] }))).toEqual(['measure "Cost": a row compares two series, not 3']);
     expect(problems(page({ better: '', rows: [] }))).toHaveLength(1);
+  });
+
+  it('abuse: one section cannot hold a measure where less is better beside one where more is', () => {
+    const both = page({ rows: [] }) as any;
+    both.sections[0].measures.push({ name: 'Right', better: 'more', more: true, rows: [] });
+
+    expect(problems(both)).toEqual(['section "s": its measures do not all go the same way']);
   });
 });
