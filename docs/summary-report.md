@@ -17,6 +17,56 @@ node scripts/render-summary.mjs examples/summary-report.sample.json out.html
 A report with real figures is not committed unless the figures are public ones
 (see *Public figures* in the README); `runs/` is ignored by git and is where they go.
 
+## The standing report
+
+One tool beside vibe coding, with the same sections and the same rows every time. Its
+figures are read from the runs' own records; only the names, the verdict and the notes
+are written by hand.
+
+```bash
+node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
+```
+
+```json
+{
+  "date": "2026-01-03",
+  "tool": { "arm": "lonca", "name": "Lonca 1.0 + Claude", "short": "Lonca 1.0" },
+  "delivery": { "tool": ["<run id>", "<run id>"], "vibe": ["<run id>"] },
+  "app": ["<run id>"],
+  "gaps": ["<run id>"],
+  "gapNames": { "<task id>": { "en": "What counts as a sale", "tr": "…" } },
+  "runNotes": { "<run id>": { "en": "what was different in this delivery", "tr": "…" } },
+  "verdict": { "en": "One or two sentences, written after reading the figures.", "tr": "…" },
+  "notes": [{ "en": "What a reader needs to know about these runs.", "tr": "…" }]
+}
+```
+
+`runs` names the folder of the runs, from the file's own place; without it, the folder
+above (`runs/reports/` lies in `runs/`). `subtitle`, `tool.sub` and `footer` are optional.
+
+| Section | Rows |
+|---|---|
+| The scores | app delivery, one issue in the running app, asking about a gap |
+| Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
+| What it asks of the person | how often they step in, how long they work; waiting is not counted |
+| Time and cost | until the work is done, what the tool spent |
+| The gaps, one by one | attempts that asked before writing code |
+
+What it holds to:
+
+- **A score needs a reference of its own.** Hidden tests and a fact known to be missing
+  are such references, so those three rows are percentages. Time, cost and the person's
+  part have none that does not depend on the other side: they stand in minutes, dollars
+  and counts, and no score is made of them.
+- **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
+- **The newest delivery is shown, not the best.** The earlier ones named in the file stand
+  below it, and the command names every finished delivery of the same batch that the
+  file leaves out.
+- **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
+  stopped run and vibe coding played under two versions of the person's rules.
+- **Only tasks both sides finished are compared.** While a run is going the report can be
+  made from what is there, and it says how many tasks are still to run.
+
 ## The data
 
 | Key | What it is |

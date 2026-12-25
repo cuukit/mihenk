@@ -218,9 +218,18 @@ shows them, marked and without a verdict.
 
 ![A comparison](assets/screenshots/example-compare.svg)
 
-For a page across several tools, versions and tiers, fill the summary template
-from a data file ([docs/summary-report.md](docs/summary-report.md)). The sample
-holds made-up numbers and says so:
+For one tool beside vibe coding, use the standing report. It has the same
+sections every time and reads its figures from the runs' records; only
+correctness carries a score, while time, cost and what is asked of the person
+stand as measured ([docs/summary-report.md](docs/summary-report.md), "The
+standing report"):
+
+```bash
+node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
+```
+
+For any other page across several tools, versions and tiers, fill the summary
+template from a data file. The sample holds made-up numbers and says so:
 
 ```bash
 node scripts/render-summary.mjs examples/summary-report.sample.json out.html
