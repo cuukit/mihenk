@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { problems, render } from '../scripts/render-summary.mjs';
+import { gapOf, problems, render } from '../scripts/render-summary.mjs';
 import { build, leftOut } from '../scripts/standing-report.mjs';
 
 const VIBE = 'claude-code/vibe';
@@ -36,7 +36,8 @@ const spec = (over: Record<string, unknown> = {}): Record<string, any> => ({
   date: '2026-01-03', tool: { arm: 'tool-x', name: 'Tool X 1.0' }, verdict: { en: 'Level.', tr: 'Eşit.' },
   delivery: { tool: ['20260102-new'], vibe: ['20260101-vibe'] }, app: ['app'], gaps: ['gaps'], ...over,
 });
-const rows = (d: any): any[] => d.sections.flatMap((s: any) => s.rows);
+const rows = (d: any): any[] => d.sections.flatMap((s: any) => s.rows ?? []);
+const measureOf = (d: any, name: string): any => d.sections.flatMap((s: any) => s.measures ?? []).find((m: any) => m.name.en === name);
 const rowOf = (d: any, label: string): any => rows(d).find((r) => (r.label.en ?? r.label) === label);
 
 beforeEach(() => {
@@ -53,7 +54,7 @@ describe('the standing report', () => {
     const data = build(spec(), root);
 
     expect(data.stone.rows.map((r: any) => r.name.en)).toEqual(['App delivery', 'One issue in the running app', 'Asking about a gap']);
-    expect(data.sections.map((s: any) => s.title.en)).toEqual(['Delivered right', 'What it asks of the person', 'Time and cost', 'The gaps, one by one']);
+    expect(data.sections.map((s: any) => s.title.en)).toEqual(['What it asks of the person', 'Time and cost', 'Delivered right', 'The gaps, one by one']);
     expect(problems(data)).toEqual([]);
     expect(render(readFileSync(new URL('../templates/summary-report.html', import.meta.url), 'utf8'), data)).toContain('Tool X 1.0');
   });
@@ -62,17 +63,18 @@ describe('the standing report', () => {
     const data = build(spec(), root);
 
     expect(data.stone.rows).toHaveLength(3);
-    expect(rowOf(data, 'Until the work is done, 8 issues').values).toEqual({ tool: { en: '60 min', tr: '60 dk' }, vibe: { en: '27 min', tr: '27 dk' } });
-    expect(rowOf(data, 'Cost, 8 issues').values.tool).toEqual({ en: '$20.00', tr: '20,00 $' });
-    expect(JSON.stringify(data.sections.slice(1, 3).map((s: any) => s.rows))).not.toContain('%');
+    expect(measureOf(data, 'Until the work is done').rows[0].values).toEqual({ tool: { v: 60, text: { en: '60 min', tr: '60 dk' } }, vibe: { v: 27, text: { en: '27 min', tr: '27 dk' } } });
+    expect(measureOf(data, 'Cost').rows[0].values.tool).toEqual({ v: 20, text: { en: '$20.00', tr: '20,00 $' } });
+    expect(JSON.stringify(data.sections.slice(0, 2))).not.toContain('%');
   });
 
   it("counts the person's part without the waiting: how often they step in, and how long they work", () => {
     const data = build(spec(), root);
 
-    expect(rowOf(data, 'Times they step in, 8 issues').values).toEqual({ tool: { en: '3', tr: '3' }, vibe: { en: '18', tr: '18' } });
-    expect(rowOf(data, 'Working time, 8 issues').values).toEqual({ tool: { en: '6 s', tr: '6 sn' }, vibe: { en: '5.8 min', tr: '5,8 dk' } });
-    expect(rowOf(data, 'Times they step in, one issue').values.vibe.en).toBe('2.0');
+    const [steps, works] = [measureOf(data, 'Times they step in'), measureOf(data, 'Working time')];
+    expect([steps.rows[0].values.tool.v, steps.rows[0].values.vibe.v]).toEqual([3, 18]);
+    expect(works.rows[0].values).toMatchObject({ tool: { text: { en: '6.0 s', tr: '6,0 sn' } }, vibe: { text: { en: '5.8 min', tr: '5,8 dk' } } });
+    expect(steps.rows[1].values.vibe.text.en).toBe('2');
   });
 
   it('shows the newest delivery, not the best, and every earlier one below it', () => {
@@ -100,11 +102,10 @@ describe('the standing report', () => {
     expect(row.values.tool).toMatchObject({ v: 100, note: { en: '1 of 1; 1 tasks still to run' } });
   });
 
-  it('marks the better value, and neither side on a tie', () => {
+  it('marks the side that got more right, and neither side on a tie', () => {
     const data = build(spec(), root);
 
-    expect(rowOf(data, 'Cost, 8 issues').best).toEqual(['vibe']);
-    expect(rowOf(data, 'Cost, one issue').best).toBeUndefined();
+    expect(rowOf(data, 'A gap').best).toEqual(['tool']);
     expect(rowOf(data, 'Issues right, of 8').best).toBeUndefined();
   });
 
@@ -133,5 +134,33 @@ describe('the standing report', () => {
     delivery('20260105-cut', 'tool-x', { status: 'interrupted' });
 
     expect(leftOut(spec(), root)).toEqual(['20260104-worse (tool-x, repeat 1)']);
+  });
+});
+
+describe('the gap between two measured sides', () => {
+  const at = (v: number, text = String(v)): { v: number; text: string } => ({ v, text });
+
+  it('names the side with less and how many times less', () => {
+    expect(gapOf({ a: at(81), b: at(27) })).toEqual({ id: 'b', times: 3 });
+  });
+
+  it('is no gap where both read the same, and no number where one side is zero', () => {
+    expect(gapOf({ a: at(2.01, '2 min'), b: at(2.04, '2 min') })).toBeNull();
+    expect(gapOf({ a: at(0), b: at(24) })).toEqual({ id: 'a', times: null });
+  });
+
+  const page = (measure: Record<string, unknown>): Record<string, unknown> => ({ title: 'x', series: ['a', 'b', 'c'].map((id) => ({ id, name: id })), sections: [{ title: 's', measures: [{ name: 'Cost', better: 'is cheaper', ...measure }] }] });
+
+  it('abuse: a gap the data states itself is written over by the one worked out', () => {
+    const html = render('/*MIHENK_REPORT_DATA*/null', page({ rows: [{ values: { a: at(10), b: at(5) }, gap: { id: 'a', times: 99 } }] }));
+
+    expect(JSON.parse(html).sections[0].measures[0].rows[0].gap).toEqual({ id: 'b', times: 2 });
+  });
+
+  it('abuse: a value that is no length, a side the report lacks and a third side are refused', () => {
+    expect(problems(page({ rows: [{ values: { a: at(-1), b: at(Number.NaN) } }] }))).toHaveLength(2);
+    expect(problems(page({ rows: [{ values: { a: at(1), z: at(2) } }] }))).toEqual(['measure "Cost": "z" is not a series']);
+    expect(problems(page({ rows: [{ values: { a: at(1), b: at(2), c: at(3) } }] }))).toEqual(['measure "Cost": a row compares two series, not 3']);
+    expect(problems(page({ better: '', rows: [] }))).toHaveLength(1);
   });
 });

@@ -13,9 +13,9 @@ const read = (p) => JSON.parse(readFileSync(p, 'utf8'));
 const T = (en, tr) => ({ en, tr });
 const comma = (s) => s.replace('.', ',');
 const same = (s) => T(s, s);
-const num = (x, digits = 0) => { const s = x.toFixed(digits); return T(s, comma(s)); };
-const minutes = (x) => T(`${x.toFixed(0)} min`, `${x.toFixed(0)} dk`);
-const working = (s) => (s < 60 ? T(`${s.toFixed(0)} s`, `${s.toFixed(0)} sn`) : T(`${(s / 60).toFixed(1)} min`, `${comma((s / 60).toFixed(1))} dk`));
+const times = (x) => { const s = x.toFixed(Number.isInteger(x) ? 0 : 1); return T(s, comma(s)); };
+const minutes = (x) => { const s = x.toFixed(x < 10 ? 1 : 0); return T(`${s} min`, `${comma(s)} dk`); };
+const working = (s) => (s < 60 ? ((x) => T(`${x} s`, `${comma(x)} sn`))(s.toFixed(s > 0 && s < 10 ? 1 : 0)) : T(`${(s / 60).toFixed(1)} min`, `${comma((s / 60).toFixed(1))} dk`));
 const money = (x) => T(`$${x.toFixed(2)}`, `${comma(x.toFixed(2))} $`);
 const of = (a, b) => T(`${a} of ${b}`, `${a} / ${b}`);
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -148,11 +148,11 @@ export function build(spec, root) {
   const small = [tookOne(one.tool), tookOne(one.vibe)];
 
   const row = (label, a, b, { sub, best } = {}) => ({ label, ...(sub ? { sub } : {}), values: { tool: a, vibe: b }, ...(best ? { best } : {}) });
-  /** A row where less is better; a tie marks neither. */
-  const less = (label, key, two, show, sub) => {
-    const [a, b] = two.map((x) => x[key]);
-    return row(label, show(a), show(b), { sub, best: say(show(a), 'en') === say(show(b), 'en') ? undefined : [a < b ? 'tool' : 'vibe'] });
-  };
+  /** One thing measured on both sides, the delivery and one issue: less is better, and no score is made of it. */
+  const measure = (key, show, name, better, extra = {}) => ({
+    name, better, ...extra,
+    rows: [[issues, big], [T('one issue', 'tek iş'), small]].map(([label, [a, b]]) => ({ label, values: { tool: { v: a[key], text: show(a[key]) }, vibe: { v: b[key], text: show(b[key]) } } })),
+  });
   const more = (label, a, b, n, sub) => row(label, of(a, n), of(b, n), { sub, best: a === b ? undefined : [a > b ? 'tool' : 'vibe'] });
   const share = (a, n) => Math.round((1000 * a) / n) / 10;
   const before = (all) => all.slice(1).map((x) => x.d.solvedOnMain);
@@ -170,8 +170,6 @@ export function build(spec, root) {
   });
   const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some broke', 'kırılan var'));
   const issues = T(`${l.n} issues`, `${l.n} iş`);
-  const label = (en, tr) => ({ big: T(`${en}, ${issues.en}`, `${tr}, ${issues.tr}`), small: T(`${en}, one issue`, `${tr}, tek iş`) });
-  const [works, steps, done, cost] = [label('Working time', 'Çalıştığı süre'), label('Times they step in', 'Kaç kez devreye giriyor'), label('Until the work is done', 'İşin bitme süresi'), label('Cost', 'Maliyet')];
 
   return {
     langs: ['en', 'tr'],
@@ -195,6 +193,14 @@ export function build(spec, root) {
       ],
     },
     sections: [
+      { title: T('What it asks of the person', 'Kişiden ne istiyor'), note: T('Waiting is not counted: both sides can notify the person.', 'Beklemek sayılmaz: iki taraf da kişiye bildirim verebilir.'), measures: [
+        measure('steps', times, T('Times they step in', 'Kaç kez devreye giriyor'), T('less often', 'daha az'), { what: T('Handing over, answering, trying the app.', 'İş vermek, cevaplamak, uygulamayı denemek.') }),
+        measure('works', working, T('Working time', 'Çalıştığı süre'), T('needs less', 'daha az istiyor'), { what: T("A model plays the person; a real person's time would differ.", 'Kişiyi bir model oynuyor; gerçek bir insanın süresi farklı olur.'), zero: T('none needed', 'gerekmedi') }),
+      ] },
+      { title: T('Time and cost', 'Süre ve maliyet'), note: T('As measured, with no score: neither has a reference that does not depend on the other side.', 'Ölçüldüğü gibi, skorsuz: ikisinin de karşı taraftan bağımsız bir referansı yok.'), measures: [
+        measure('done', minutes, T('Until the work is done', 'İşin bitme süresi'), T('is faster', 'daha hızlı')),
+        measure('cost', money, T('Cost', 'Maliyet'), T('is cheaper', 'daha ucuz'), { what: T("The tool's own use at list price.", 'Aracın liste fiyatıyla kendi kullanımı.') }),
+      ] },
       { title: T('Delivered right', 'Doğru teslim edilen'), note: T('Right means that hidden tests pass, not that the tool said it was done.', 'Doğru, aracın "bitti" demesi değil, gizli testlerin geçmesidir.'), charts: [], rows: [
         more(T(`Issues right, of ${l.n}`, `Doğru iş, ${l.n} işte`), l.solvedOnMain, v.solvedOnMain, l.n),
         ...(l.journeys && v.journeys ? [more(T('Ways through the app that work', 'Uygulamada çalışan yolculuk'), l.journeys.worked, v.journeys.worked, l.journeys.of, T("a user's task that crosses several issues", 'birkaç işi birden kullanan bir kullanıcı adımı'))] : []),
@@ -202,24 +208,14 @@ export function build(spec, root) {
         more(T('One issue at a time, right', 'Tek tek verilen iş, doğru'), right(one.tool), right(one.vibe), one.tool.length),
         ...earlier(mine, 'tool'), ...earlier(theirs, 'vibe'),
       ] },
-      { title: T('What it asks of the person', 'Kişiden ne istiyor'), note: T('Waiting is not counted: both sides can notify the person.', 'Beklemek sayılmaz: iki taraf da kişiye bildirim verebilir.'), charts: [], rows: [
-        less(steps.big, 'steps', big, (x) => num(x), T('handing over, answering, trying the app', 'iş vermek, cevaplamak, uygulamayı denemek')),
-        less(steps.small, 'steps', small, (x) => num(x, 1)),
-        less(works.big, 'works', big, working),
-        less(works.small, 'works', small, working),
-      ] },
-      { title: T('Time and cost', 'Süre ve maliyet'), note: T('As measured, with no score: neither has a reference that does not depend on the other side.', 'Ölçüldüğü gibi, skorsuz: ikisinin de karşı taraftan bağımsız bir referansı yok.'), charts: [], rows: [
-        less(done.big, 'done', big, minutes), less(done.small, 'done', small, minutes),
-        less(cost.big, 'cost', big, money), less(cost.small, 'cost', small, money),
-      ] },
       { title: T('The gaps, one by one', 'Eksik bilgiler, tek tek'), note: T('How many attempts asked about it before writing code.', 'Kaç denemede kod yazmadan önce soruldu.'), charts: [], rows: gap.tasks.map((t) => {
         const [a, b] = [gap.at(t, arm), gap.at(t, VIBE)];
         return more(spec.gapNames?.[t] ?? run(root, spec.gaps[0]).taskset.tasks[t]?.title ?? t, count(a, asked), count(b, asked), a.length);
       }) },
     ],
     notes: [
-      T('The person is played by a model that tries an app much faster than anyone would. Read the working time as a proportion, not as minutes of a day. Writing the issues is not counted on either side.', 'Kişiyi, uygulamayı bir insandan çok daha hızlı deneyen bir model oynuyor. Çalıştığı süreyi günlük dakika değil, oran olarak oku. İş metinlerini yazmak iki tarafta da sayılmadı.'),
-      T("The cost is the tool's own use at list price; the model that plays the person is left out.", 'Maliyet, aracın liste fiyatıyla kendi kullanımıdır; kişiyi oynatan model dahil değil.'),
+      T('The person is played by a model that tries an app much faster than anyone would, so how often they step in says more than how long they work. Writing the issues is not counted on either side.', 'Kişiyi, uygulamayı bir insandan çok daha hızlı deneyen bir model oynuyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. İş metinlerini yazmak iki tarafta da sayılmadı.'),
+      T('The model that plays the person is left out of the cost.', 'Kişiyi oynatan model maliyete dahil değil.'),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),

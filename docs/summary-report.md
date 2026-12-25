@@ -47,9 +47,9 @@ above (`runs/reports/` lies in `runs/`). `subtitle`, `tool.sub` and `footer` are
 | Section | Rows |
 |---|---|
 | The scores | app delivery, one issue in the running app, asking about a gap |
-| Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
+| Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
 | The gaps, one by one | attempts that asked before writing code |
 
 What it holds to:
@@ -57,7 +57,7 @@ What it holds to:
 - **A score needs a reference of its own.** Hidden tests and a fact known to be missing
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
-  and counts, and no score is made of them.
+  and counts, with how many times apart the two sides are, and no score is made of them.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
 - **The newest delivery is shown, not the best.** The earlier ones named in the file stand
   below it, and the command names every finished delivery of the same batch that the
@@ -78,8 +78,15 @@ What it holds to:
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
 | `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `note` (the counts behind it). `v: null` is drawn as not measured. |
-| `sections` | Each has `title`, `note`, `charts` and `rows`. |
+| `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
+
+A measure is a figure where less is better and that has no reference of its own (time,
+cost, how often a person steps in): `name`, `what`, `better` (what the shorter side is:
+"is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
+and `values` for exactly two series, `v` (a number from zero up) and `text` (how it reads).
+The page draws the two sides from one zero and writes how many times apart they are in
+large type. The script works that out from `v`; a file cannot state it.
 
 A row is `label`, `sub`, `values` (text per series id) and `best` (the ids to mark).
 A value left out reads "—".
