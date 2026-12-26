@@ -249,9 +249,9 @@ node dist/cli.js regrade <run-id> --task <id> --was <revision> --why "what was w
 node dist/cli.js regrade <run-id> --merge-batch <name> --was <revision> --why "what was wrong"
 ```
 
-`--was` is the revision of the task repository the run was made with: it
-is refused when the issues, the repository or a budget changed since then. The
-first result stays on record beside the second
+`--was` is the revision of the task repository the run was made with. The
+command is refused when the issues, the repository or a budget changed since
+then. The first result stays on record beside the second
 ([docs/authoring-tasks.md](docs/authoring-tasks.md#when-a-check-turns-out-wrong)).
 
 ## Tiers, sets and tracks
