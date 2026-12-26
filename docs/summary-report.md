@@ -50,9 +50,8 @@ is the task set the runs used, from the folder of the runs: the length of its is
 | Section | Rows |
 |---|---|
 | The scores | the connected tasks of the app delivery, separate tasks in an app that already works, asking when a task is unclear |
-| Checks on the finished app | user journeys that work from start to finish, the tests the project already had |
-| What one person gets done | how many tasks an hour of a person's attention gets done right on each side, and a whole day of it, worked out from the newest delivery (below, "What one person gets done") |
-| What it asks of the person | how often they step in, and their attention for the connected tasks at average human speed; waiting is not counted |
+| Checks on the finished app | user journeys that work from start to finish, the connected tasks right over all runs, the tests the project already had |
+| What it asks of the person | how often they step in, and their attention for the connected tasks at average human speed (below, "The person's attention"); waiting is not counted |
 | Time and cost | from giving the work to the finished result, what the model's use cost |
 | The unclear tasks, one by one | how many times the tool asked before writing code |
 
@@ -62,12 +61,12 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
-- **What one person gets done is worked out, not measured, and says so.** A report file can change
-  neither the day nor what a person is taken to give, and the figure carries every
-  weakness of the one delivery it is worked out from.
+- **The person's attention is worked out, not measured, and says so.** A report file cannot
+  change what a person is taken to give, and the figure carries every weakness of the one
+  delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
 - **The newest delivery is shown, not the best.** Name the earlier ones in the file as
-  well: they have no row of their own, but they count in the share left wrong, and the
+  well: they have no row of their own, but they count in the row of all runs together, and the
   command names every finished delivery of the same batch that the file leaves out.
 - **A corrected check counts for both sides.** A result graded again (`mihenk regrade`,
   docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
@@ -90,18 +89,17 @@ What it holds to:
 - **Only tasks both sides finished are compared.** While a run is going the report can be
   made from what is there, and it says how many tasks are still to run.
 
-### What one person gets done
+### The person's attention
 
-A person's attention is what runs out first, and the two sides spend very different
-amounts of it on the same work. So the section divides one by the other: **how many
-tasks an hour of one person's attention gets done right.** Right, because a task that has
-to be done again is not work done: the tasks are counted at the share that came out
-right in every delivery the file names under the newest one's rule.
+A person's attention is what runs out first, and the two sides spend very different amounts
+of it on the same work: minutes for the connected tasks, side by side.
 
-The hour is a rate. Neither the length of the day nor the number of machines is in it, and
-it does not say that a person could fill a day with it: a tool on one machine runs out of
-machine long before its person runs out of attention. The table below the bars gives that
-day: one person, one machine, eight hours, work always waiting.
+**It is not made into tasks a day or an hour.** Independent checks of an earlier version
+that did so found that no record here carries such a figure. It rests on the hours a person
+gives and on a queue of ready tasks that never empties, both assumed; the tool's side rests
+on how quick its one delivery was; and the person a model plays tries each result briefly,
+where someone who tries everything the task asks needs several times as long. A figure for a
+day needs people, timed.
 
 **Counted from the record of the newest delivery:** the issues handed over, the steps of
 every look at the app, the words of the agent's last message before each look, the words
@@ -113,33 +111,23 @@ of the cards and of the person's answers, and the length of the issues.
 |---|---|
 | reading at 238 words a minute | [Brysbaert 2019](https://www.gwern.net/doc/psychology/linguistics/2019-brysbaert.pdf), 190 studies |
 | writing one's own text at 19 words a minute | Karat et al. 1999, as cited in [Words per minute](https://en.wikipedia.org/wiki/Words_per_minute) |
-| at most 5.6 of 8 hours: work degrades above 70% utilization | [Cummings and Mitchell 2008](https://dttlab.edublogs.org/files/2014/04/Predicting-Controller-Capacity-in-Supervisory-Control-of-Mulitple-UAVs-25vk1sg.pdf) |
-| at least 2 of 8 hours: developers' hands-on share of the day is 25 to 30% | [Microsoft](https://commandline.microsoft.com/?p=40) |
-| 4 hours in the main figure | assumed, about halfway |
 | 12 seconds a step on the screen, tried from 5 to 25 | assumed; the bare hand and eye movements alone are about 3 |
 | half of the issue read again at each look | assumed |
 | 250 words a card, where the record does not hold its length | assumed |
 
-**The two sides are held by different things.** A tool that works on its own is held by its
-machine, one delivery at a time: its day ends there, whatever attention is left. Vibe
-coding may open as many sessions as its person can follow, so its day ends when the
-person's attention does. That is why its attention a day is always the whole of what the
-person can give, and why the issues done right that day stand right below it: less attention
-for less work would say nothing.
-
 **The figure is given twice.** As it was delivered, the tool's person hands the work over,
-answers its questions and tries nothing, which leaves the wrong results unseen; a row says
-how many that is. When the person tries every result, each costs what a look cost in the
+answers its questions and tries nothing, which leaves the wrong results unseen: the row of all runs
+together says how often there are any. When the person tries every result, each costs what a look cost in the
 vibe coding delivery. Writing the issue's text by hand takes the same on both sides, and
 far more than the rest; a row says what it does to one issue.
 
-**Left out, and why a real day covers less:** working memory holds [three to five
+**Left out:** working memory holds [three to five
 things](https://pmc.ncbi.nlm.nih.gov/articles/PMC2864034), attention sags after [20 to 30
 minutes](https://par.nsf.gov/servlets/purl/10577735) of the same watching, and work that is
 broken up costs [stress and effort](https://www.interruptions.net/literature/Mark-CHI08.pdf).
 Leave, illness, meetings and the difference between people are not in it either.
 
-The row from a slow to a quick person says how far the assumptions carry the figure.
+The note with a quick and a slow person says how far the assumptions carry the figure.
 Where the two sides do not differ the same way round with each of them, the page writes
 "no clear difference" in place of a number.
 
@@ -153,12 +141,13 @@ Where the two sides do not differ the same way round with each of them, the page
 | `labels` | Only to replace the page's own fixed words, which it has in English and Turkish: `theme`, `language`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
 | `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
-| `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `note` (the counts behind it). `v: null` is drawn as not measured. |
+| `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `count` (shown under the share: "8 of 8"), `note` (in the tooltip). `v: null` is drawn as not measured. |
 | `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
 A measure is a figure with no reference of its own (time, cost, how often a person steps
-in). Less is better unless it has `more: true`; the measures of one section all go the
+in). `better` may hold `{name}` where the side's name belongs in it. `rough: true` marks an
+estimate: its gap is a whole number with "~", and none below one and a half times. Less is better unless it has `more: true`; the measures of one section all go the
 same way. It has `name`, `what`, `better` (what the better side is: "is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
 and `values` for exactly two series, `v` (a number from zero up) and `text` (how it reads).
 The page draws the two sides from one zero and writes how many times apart they are in

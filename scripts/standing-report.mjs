@@ -15,8 +15,6 @@ const comma = (s) => s.replace('.', ',');
 const same = (s) => T(s, s);
 const times = (x) => { const s = x.toFixed(Number.isInteger(x) ? 0 : 1); return T(s, comma(s)); };
 const minutes = (x) => { const s = x.toFixed(x < 10 ? 1 : 0); return T(`${s} min`, `${comma(s)} dk`); };
-const tasksDone = (x) => { const s = say(daily(x), 'en'); return T(`${s} tasks`, `${comma(s)} görev`); };
-const daily = (x) => times(x < 10 ? Math.round(x * 10) / 10 : Math.round(x));
 const money = (x) => T(`$${x.toFixed(2)}`, `${comma(x.toFixed(2))} $`);
 const of = (a, b) => T(`${a} of ${b}`, `${a} / ${b}`);
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -152,18 +150,17 @@ const asked = (a) => a.outcome === 'asked' && !a.branch;
 const count = (as, f) => as.filter(f).length;
 
 /**
- * A working day and what a person can give in it. They are the same in every report, and no
- * report file can change them: a person chosen after the figures would be a figure chosen.
+ * What a person reads, clicks and writes in a minute. It is the same in every report, and no
+ * report file can change it: a person chosen after the figures would be a figure chosen.
  * What is known is taken from studies and what is not is said to be assumed
- * (docs/summary-report.md, "What one person gets done"). `slow` and `quick` are the ends the figure
- * is tried at, not guesses at anyone.
+ * (docs/summary-report.md, "The person's attention"). `slow` and `quick` are the ends the
+ * figure is tried at, not guesses at anyone.
  */
-export const DAY_HOURS = 8;
 export const HUMAN = Object.freeze({
   readWpm: 238, writeWpm: 19, cardWords: 250,
-  typical: Object.freeze({ hours: 4, stepSeconds: 12, reads: 1, recalls: 0.5 }),
-  slow: Object.freeze({ hours: 2, stepSeconds: 25, reads: 2, recalls: 1 }),
-  quick: Object.freeze({ hours: 5.6, stepSeconds: 5, reads: 0.5, recalls: 0 }),
+  typical: Object.freeze({ stepSeconds: 12, reads: 1, recalls: 0.5 }),
+  slow: Object.freeze({ stepSeconds: 25, reads: 2, recalls: 1 }),
+  quick: Object.freeze({ stepSeconds: 5, reads: 0.5, recalls: 0 }),
 });
 
 const words = (s) => (s ?? '').split(/\s+/).filter(Boolean).length;
@@ -203,16 +200,12 @@ export function attention(a, h = HUMAN.typical) {
 }
 
 /**
- * One person's working day with a side: the issues it covers and the attention it takes. A
- * tool that works on its own is held by its machine too, one delivery at a time; vibe
- * coding may open as many sessions as its person can follow. `trying` is what one look
- * costs, for the results nobody looked at; `writing` adds the issues' own text.
+ * Minutes of a person's attention for one task of a delivery. `trying` is what one look costs,
+ * for the results nobody looked at; `writing` adds the task's own text. It is not made into
+ * tasks a day: a day needs hours, a queue and a depth of checking that no record here holds.
  */
-export function workingDay(d, a, { h = HUMAN.typical, trying = 0, writing = false, alone = true } = {}) {
-  const each = attention(a, h).issue + (trying * Math.max(0, a.n - a.looks)) / a.n + (writing ? a.issueWords / HUMAN.writeWpm : 0);
-  const machine = alone ? (DAY_HOURS * 60 * d.n) / tookDelivery(d).done : Infinity;
-  const issues = Math.min((h.hours * 60) / each, machine);
-  return { each, issues, attention: issues * each };
+export function eachTask(a, { h = HUMAN.typical, trying = 0, writing = false } = {}) {
+  return attention(a, h).issue + (trying * Math.max(0, a.n - a.looks)) / a.n + (writing ? a.issueWords / HUMAN.writeWpm : 0);
 }
 
 const isGap = (t) => t.set === 'trap' || t.expect === 'asked';
@@ -250,29 +243,24 @@ export function build(spec, root) {
   const less = (label, a, b, show, sub) => row(label, show(a), show(b), { sub, best: say(show(a), 'en') === say(show(b), 'en') ? undefined : [a < b ? 'tool' : 'vibe'] });
   const issueWords = mean(l.tasks.map((t) => words(readFileSync(join(resolve(root, spec.taskset), 'tasks', t, 'issue.md'), 'utf8'))));
   const asking = [asks(l, { issueWords }), asks(v, { issueWords, read: wordsToRead(theirs[0].dir) })];
-  const day = (o = {}) => {
+  const person = (o = {}) => {
     const trying = o.tried ? attention(asking[1], o.h).look : 0;
-    return [workingDay(l, asking[0], { ...o, trying }), workingDay(v, asking[1], { ...o, trying, alone: false })];
+    return asking.map((a) => eachTask(a, { ...o, trying }));
   };
-  const [plain, tried, written] = [day(), day({ tried: true }), day({ tried: true, writing: true })];
-  // The same day with a slow and with a quick person. A difference is reported only when it is there, the same way round, with each of them.
-  const ends = (o) => [day({ ...o, h: HUMAN.slow }), day({ ...o, h: HUMAN.quick })];
-  const surely = (o, of) => { const x = [day(o), ...ends(o)].map((two) => { const [a, b] = of(two); return a / b; }); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
+  const [plain, tried, written] = [person(), person({ tried: true }), person({ tried: true, writing: true })];
+  // The same with a slow and with a quick person. A difference is reported only when it is there, the same way round, with each of them.
+  const ends = (o) => [person({ ...o, h: HUMAN.slow }), person({ ...o, h: HUMAN.quick })];
+  const surely = (o) => { const x = [person(o), ...ends(o)].map(([a, b]) => a / b); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
   /** The person's own minutes for the whole of the connected tasks. */
-  const own = (label, two, o) => ({ label, open: !surely(o, (x) => x.map((y) => y.each)), values: { tool: { v: two[0].each * l.n, text: minutes(two[0].each * l.n) }, vibe: { v: two[1].each * l.n, text: minutes(two[1].each * l.n) } } });
+  const own = (label, two, o) => ({ label, open: !surely(o), values: { tool: { v: two[0] * l.n, text: minutes(two[0] * l.n) }, vibe: { v: two[1] * l.n, text: minutes(two[1] * l.n) } } });
   // Under the rule the newest delivery ran under: an older rule's result says nothing of this one's.
   const pooled = [mine, theirs].map((all) => { const same = all.filter((x) => x.d.protocol === all[0].d.protocol); return { right: same.reduce((a, x) => a + x.d.solvedOnMain, 0), n: same.reduce((a, x) => a + x.d.n, 0), runs: same.length }; });
-  const rightShare = pooled.map((p) => p.right / p.n);
-  const unseen = rightShare.map((x, i) => plain[i].issues * (1 - x));
-  /** What an hour of attention brings: the issues it covers that come out right. The day's length and the number of machines are not in it. */
-  const anHour = (two) => two.map((x, i) => (60 / x.each) * rightShare[i]);
-  const sure = (o) => surely(o, anHour);
-  const perHour = (name, what, two, o) => { const [a, b] = anHour(two); return { name, what, more: true, rough: true, better: T('more with {name}', '{name} ile daha çok'), rows: [{ label: '', open: !sure(o), values: { tool: { v: a, text: tasksDone(a) }, vibe: { v: b, text: tasksDone(b) } } }] }; };
-  const upTo = (i) => { const [a, b] = ends({}).map((two) => Math.round(anHour(two)[i])).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
+  /** The person's minutes for the connected tasks, from a quick to a slow person. */
+  const upTo = (i) => { const [a, b] = ends({}).map((two) => Math.round(two[i] * l.n)).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
   // How often each unclear task was given, where that is one number for all of them.
   const given = [...new Set(gap.tasks.map((t) => gap.at(t, arm).length))];
   const each = given.length === 1 ? given[0] : null;
-  const writes = minutes(Math.round(written[0].each - tried[0].each));
+  const writes = minutes(Math.round(written[0] - tried[0]));
   const latest = mine.length + theirs.length > 2;
   const share = (a, n) => Math.round((100 * a) / n);
   const waits = one.waiting ? T(` ${one.waiting} more ${one.waiting === 1 ? 'is' : 'are'} still to run.`, ` ${one.waiting} görev daha koşulacak.`) : T('', '');
@@ -303,25 +291,16 @@ export function build(spec, root) {
     sections: [
       { title: T('Checks on the finished app', 'Bitmiş uygulamanın kontrolü'), note: T('Everywhere on this page, right means that the hidden tests pass. Neither side could see them, and what a tool says of its own work does not count.', 'Bu sayfanın her yerinde doğru, gizli testlerin geçmesi demek. Bu testleri iki taraf da göremedi; aracın kendi işi için söylediği sayılmıyor.'), charts: [], rows: [
         ...(l.journeys && v.journeys ? [more(T('User journeys that work from start to finish', 'Baştan sona çalışan kullanıcı akışı'), l.journeys.worked, v.journeys.worked, l.journeys.of, T(`each uses several of the ${l.n} connected tasks`, `her akış, birbirine bağlı ${l.n} görevden birkaçını birlikte kullanıyor`))] : []),
+        ...(latest ? [row(T(`The ${l.n} connected tasks, all runs together`, `Birbirine bağlı ${l.n} görev, bütün denemeler birlikte`), of(pooled[0].right, pooled[0].n), of(pooled[1].right, pooled[1].n), { sub: T(`tasks right over every run of each side that can be compared: ${pooled[0].runs} with ${short}, ${pooled[1].runs} with vibe coding`, `karşılaştırılabilir bütün denemelerde doğru biten görev: ${short} ile ${pooled[0].runs}, vibe coding ile ${pooled[1].runs} deneme`), best: pooled[0].right * pooled[1].n === pooled[1].right * pooled[0].n ? undefined : [pooled[0].right * pooled[1].n > pooled[1].right * pooled[0].n ? 'tool' : 'vibe'] })] : []),
         row(T('Tests the project already had', 'Projede önceden var olan testler'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
       ] },
-      { title: T('What one person gets done', 'Bir kişi kaç görev bitirebiliyor'),
-        note: T(`An estimate; nobody was timed. It takes everything the person had to read, click and write for the ${l.n} connected tasks at average human speed.`, `Bu bir tahmin, kimsenin süresi ölçülmedi. Birbirine bağlı ${l.n} görev için kişinin okuması, tıklaması ve yazması gereken her şey ortalama bir insan hızıyla hesaplandı.`),
-        measures: [
-          perHour(T("Tasks done right in an hour of the person's attention", 'Kişinin bir saatiyle doğru biten görev'), asking[0].looks ? T('The person does only what they did when it was measured.', 'Kişi, ölçüm sırasında ne yaptıysa yalnızca onu yapıyor.') : T(`With ${short} the person does not check the results. With vibe coding they check as they go.`, `${short} kullanan kişi sonuçları kontrol etmiyor. Vibe coding yapan kişi her adımda kendisi kontrol ediyor.`), plain, {}),
-          perHour(T('Tasks done right in that hour if the person checks every result', 'Kişi her sonucu kendisi kontrol ederse, o bir saatte doğru biten görev'), T(`Each task ${short} finishes is also tried once in the app. For vibe coding nothing changes.`, `${short} ile biten her görev uygulamada bir kez de elle deneniyor. Vibe coding'de bir şey değişmiyor.`), tried, { tried: true }),
-        ],
-        rows: [
-          row(T(`Tasks done right in a working day of ${DAY_HOURS} hours`, `${DAY_HOURS} saatlik bir günde doğru biten görev`), daily(plain[0].issues - unseen[0]), daily(plain[1].issues - unseen[1]), { sub: T(`${short} stops when its one computer has worked ${DAY_HOURS} hours. Vibe coding stops when the person has given ${HUMAN.typical.hours} hours of full attention, which is what we assume a person can give in a day.`, `${short}, tek bilgisayarın ${DAY_HOURS} saatlik çalışmasıyla sınırlı. Vibe coding ise kişinin bir günde verebileceği ${HUMAN.typical.hours} saatlik tam dikkatle sınırlı; bu ${HUMAN.typical.hours} saat bizim varsayımımız.`) }),
-          less(T('Attention the person gives for that', 'Bunun için kişinin ayırdığı süre'), plain[0].attention, plain[1].attention, minutes),
-          less(T('Tasks finished wrong that day', 'O gün yanlış biten görev'), unseen[0], unseen[1], daily, T(`Out of ${say(daily(plain[0].issues), 'en')} and ${say(daily(plain[1].issues), 'en')} finished. Counted over every run under the current rules, not the latest alone: ${short} got ${pooled[0].right} of ${pooled[0].n} tasks right, vibe coding ${pooled[1].right} of ${pooled[1].n}.`, `Biten ${say(daily(plain[0].issues), 'tr')} ve ${say(daily(plain[1].issues), 'tr')} görevden. Yalnızca son deneme değil, bugünkü kurallarla yapılan bütün denemeler sayıldı: ${short} ${pooled[0].n} görevin ${pooled[0].right} tanesini, vibe coding ${pooled[1].n} görevin ${pooled[1].right} tanesini doğru yaptı.`)),
-          row(T('Attention per task if the person also writes its text by hand', 'Kişi görevin metnini de elle yazarsa görev başına süresi'), minutes(written[0].each), minutes(written[1].each), { sub: T(`Every other figure takes the text as already there. Writing it takes about ${say(writes, 'en')} on either side; every result is checked here.`, `Diğer bütün rakamlar metni hazır sayıyor. Metni yazmak iki tarafta da yaklaşık ${say(writes, 'tr')} sürüyor; burada her sonuç kontrol ediliyor.`) }),
-        ] },
       { title: T('What it asks of the person', 'Kişiye düşen iş'), note: T('Waiting is not counted, because both sides can notify the person when they are needed.', 'Bekleme süresi sayılmıyor, çünkü iki taraf da kişiye ihtiyaç olunca bildirim gönderebiliyor.'), measures: [
         measure('steps', times, T('How often the person steps in', 'Kişi kaç kez devreye giriyor'), T('less often with {name}', '{name} ile daha az'), { what: T('To give a task, answer a question or try the app.', 'Görev vermek, soru cevaplamak ya da uygulamayı denemek için.') }),
-        { name: T(`Attention for the ${l.n} tasks, estimated`, `Kişinin ${l.n} göreve ayırdığı süre, tahmini`), what: T(`Reading, clicking and writing at average human speed. The second pair adds a check of every result ${short} delivers.`, `Ortalama bir insan hızıyla okumak, tıklamak ve yazmak. İkinci karşılaştırmada ${short} ile biten her sonuç da kontrol ediliyor.`), rough: true, better: T('less with {name}', '{name} ile daha az'), rows: [
-          own(together, plain, {}), own(T('with checks', 'kontrol dahil'), tried, { tried: true }),
+        { name: T(`The person's attention for the ${l.n} connected tasks`, `Kişinin birbirine bağlı ${l.n} göreve ayırdığı süre`), what: T(`An estimate; nobody was timed. What the person had to read, click and write, at average human speed. ${asking[0].looks ? '' : `First with nobody checking what ${short} delivers, then with every result checked.`}`.trim(), `Tahmin; kimsenin süresi ölçülmedi. Kişinin okuması, tıklaması ve yazması gerekenler, ortalama bir insan hızıyla. ${asking[0].looks ? '' : `Önce ${short} sonuçlarını kimse kontrol etmezken, sonra her sonuç kontrol edilirken.`}`.trim()), rough: true, better: T('less with {name}', '{name} ile daha az'), rows: [
+          own(T('no checks', 'kontrol yok'), plain, {}), own(T('all checked', 'kontrol var'), tried, { tried: true }),
         ] },
+      ], rows: [
+        row(T("The person's attention per task if they also write its text by hand", 'Kişi görevin metnini de elle yazarsa görev başına ayırdığı süre'), minutes(written[0]), minutes(written[1]), { sub: T(`Every other figure takes the text as already there. Writing it takes about ${say(writes, 'en')} on either side; every result is checked here.`, `Diğer bütün rakamlar metni hazır sayıyor. Metni yazmak iki tarafta da yaklaşık ${say(writes, 'tr')} sürüyor; burada her sonuç kontrol ediliyor.`) }),
       ] },
       { title: T('Time and cost', 'Süre ve maliyet'), note: T(`For the ${l.n} connected tasks together, and for one of the ${one.tasks.length} separate tasks on average.`, `Birbirine bağlı ${l.n} görevin tamamı ve bağımsız ${one.tasks.length} görevin ortalaması için.`), measures: [
         measure('done', minutes, T('Time', 'Süre'), T('faster with {name}', '{name} ile daha hızlı'), { what: T('Until the finished result, with an AI model in the place of the person. A real person reads and clicks more slowly, so with one it takes longer.', 'Bitmiş sonuca kadar; kişinin yerinde bir yapay zekâ modeli vardı. Gerçek bir kişi daha yavaş okuyup tıkladığı için onunla daha uzun sürer.') }),
@@ -334,7 +313,7 @@ export function build(spec, root) {
     ],
     notes: [
       T('The AI model that played the person is the same on both sides. Its own cost is not included.', 'Kişiyi canlandıran yapay zekâ modeli iki tarafta da aynı. Bu modelin maliyeti dahil değil.'),
-      T(`The estimates take an average person. With a slower or a faster one, an hour of attention gets ${say(upTo(0), 'en')} tasks done right with ${short} and ${say(upTo(1), 'en')} with vibe coding.`, `Tahminler ortalama bir kişiye göre. Daha yavaş ya da daha hızlı bir kişinin bir saatiyle doğru biten görev: ${short} ile ${say(upTo(0), 'tr')}, vibe coding ile ${say(upTo(1), 'tr')}.`),
+      T(`The attention is that of an average person who checks as briefly as the AI model did. For a quicker or a slower one the ${l.n} tasks take ${say(upTo(0), 'en')} minutes with ${short}, nothing checked, and ${say(upTo(1), 'en')} with vibe coding. Someone who tries every requirement needs longer on both sides, so these minutes do not say how many tasks fit in a day.`, `Süreler, sonuçları yapay zekâ modeli kadar kısa kontrol eden ortalama bir kişiye göre. Daha hızlı ya da daha yavaş bir kişide ${l.n} görev, ${short} ile kontrolsüz ${say(upTo(0), 'tr')} dakika, vibe coding ile ${say(upTo(1), 'tr')} dakika alıyor. Her maddeyi tek tek deneyen biri iki tarafta da daha uzun zaman harcar; bu yüzden bu süreler bir güne kaç görev sığacağını göstermez.`),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),

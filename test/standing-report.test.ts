@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gapOf, problems, render } from '../scripts/render-summary.mjs';
-import { asks, attention, build, HUMAN, leftOut, regradedResults, workingDay } from '../scripts/standing-report.mjs';
+import { asks, attention, build, eachTask, HUMAN, leftOut, regradedResults } from '../scripts/standing-report.mjs';
 
 const VIBE = 'claude-code/vibe';
 let root: string;
@@ -43,7 +43,8 @@ const spec = (over: Record<string, unknown> = {}): Record<string, any> => ({
 });
 const rows = (d: any): any[] => d.sections.flatMap((s: any) => s.rows ?? []);
 const measureOf = (d: any, name: string): any => d.sections.flatMap((s: any) => s.measures ?? []).find((m: any) => m.name.en === name);
-const oneGets = (d: any): any => d.sections.find((s: any) => s.title.en === 'What one person gets done');
+const ATTENTION = "The person's attention for the 8 connected tasks";
+const TOGETHER = 'The 8 connected tasks, all runs together';
 const rowOf = (d: any, label: string): any => rows(d).find((r) => (r.label.en ?? r.label) === label);
 
 /** A second grading beside the recorded attempt. */
@@ -71,7 +72,7 @@ describe('the standing report', () => {
     const data = build(spec(), root);
 
     expect(data.stone.rows.map((r: any) => r.name.en)).toEqual(['8 connected tasks', '1 separate tasks', 'Asking when a task is unclear']);
-    expect(data.sections.map((s: any) => s.title.en)).toEqual(['Checks on the finished app', 'What one person gets done', 'What it asks of the person', 'Time and cost', 'The unclear tasks, one by one']);
+    expect(data.sections.map((s: any) => s.title.en)).toEqual(['Checks on the finished app', 'What it asks of the person', 'Time and cost', 'The unclear tasks, one by one']);
     expect(problems(data)).toEqual([]);
     expect(render(readFileSync(new URL('../templates/summary-report.html', import.meta.url), 'utf8'), data)).toContain('Tool X 1.0');
   });
@@ -88,7 +89,7 @@ describe('the standing report', () => {
   it("counts the person's part without the waiting: how often they step in, and their own minutes", () => {
     const data = build(spec(), root);
 
-    const [steps, own] = [measureOf(data, 'How often the person steps in'), measureOf(data, 'Attention for the 8 tasks, estimated')];
+    const [steps, own] = [measureOf(data, 'How often the person steps in'), measureOf(data, ATTENTION)];
     expect([steps.rows[0].values.tool.v, steps.rows[0].values.vibe.v]).toEqual([3, 18]);
     expect(steps.rows[1].values.vibe.text.en).toBe('2');
     // The whole of the eight tasks: 2.6 and 27.59 minutes, and what a look costs for each task the tool finished.
@@ -116,73 +117,59 @@ describe('the standing report', () => {
     expect(asks({ ...d, person: { log: [{ ...answered, cardWords: undefined }] } }, { issueWords: 0 }).cardWords).toBe(HUMAN.cardWords);
   });
 
-  it('a tool that works on its own is held by its machine, vibe coding by the attention of its person', () => {
-    const data = build(spec(), root);
-
-    // A delivery an hour for 8 hours, each 1.6 minutes of handing over and 1 of reading cards; the vibe person gives all of their 4 hours.
-    expect(rowOf(data, 'Attention the person gives for that').values).toMatchObject({ tool: { en: '21 min' }, vibe: { en: '240 min', tr: '240 dk' } });
-    expect(rowOf(data, 'Tasks done right in a working day of 8 hours').values).toEqual({ tool: { en: '64', tr: '64' }, vibe: { en: '70', tr: '70' } });
-    expect(oneGets(data).note.en).toMatch(/^An estimate; nobody was timed/);
-  });
-
   it('trying each result costs the tool what a look costs vibe coding, and vibe coding nothing more', () => {
-    const [plain, tried] = oneGets(build(spec(), root)).measures.map((m: any) => m.rows[0].values);
+    const [plain, tried] = measureOf(build(spec(), root), ATTENTION).rows.map((x: any) => x.values);
 
-    // 0.325 minutes a task as it went, and the 2.6 of a look on top of it.
-    expect(plain.tool.v / tried.tool.v).toBeCloseTo((0.325 + 2.6) / 0.325, 1);
+    // Eight looks of 2.6 minutes on top of the 2.6 for handing over and reading the cards.
+    expect(tried.tool.v - plain.tool.v).toBeCloseTo(8 * 2.6, 0);
     expect(tried.vibe).toEqual(plain.vibe);
   });
 
-  it('says what an hour of attention brings, whatever a day of it adds up to', () => {
-    const [plain] = oneGets(build(spec(), root)).measures;
-
-    // 2.6 minutes for the eight issues of a delivery on one side, 27.59 on the other.
-    expect(plain.rows[0].values.tool.v).toBeCloseTo((60 * 8) / 2.6, 1);
-    expect(plain.rows[0].values.vibe.v).toBeCloseTo((60 * 8) / 27.59, 1);
-    expect(plain).toMatchObject({ more: true, rows: [{ open: false, values: { tool: { text: { en: '185 tasks', tr: '185 görev' } } } }] });
-  });
-
-  it('counts only the right issues in that hour', () => {
-    delivery('20260101-before', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 0 });
-
-    const data = build(spec({ delivery: { tool: ['20260102-new', '20260101-before'], vibe: ['20260101-vibe'] } }), root);
-
-    expect(oneGets(data).measures[0].rows[0].values.tool.v).toBeCloseTo((60 * 8) / 2.6 / 2, 1);
-    expect(rowOf(data, 'Tasks done right in a working day of 8 hours').values.tool.en).toBe('32');
-  });
-
   it('claims a difference only when a slow and a quick person have it the same way round', () => {
-    delivery('20260101-before', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 6 });
+    delivery('20260102-new', 'tool-x', { person: { ms: 6000, log: cards(10) } });
 
-    const data = build(spec({ delivery: { tool: ['20260102-new', '20260101-before'], vibe: ['20260101-vibe'] } }), root);
-
-    // At 14 of 16 right the hour is a little better for one person and level for another, once every result is tried.
-    expect(oneGets(data).measures.map((m: any) => m.rows[0].open)).toEqual([false, true]);
+    // With ten cards to read and every result checked, a quick person has it the other way round.
+    expect(measureOf(build(spec(), root), ATTENTION).rows.map((x: any) => x.open)).toEqual([false, true]);
   });
 
-  it('gives the hour for a slow and for a quick person too', () => {
+  it('gives the minutes of a quick and of a slow person too, and says that they make no day', () => {
     const notes = build(spec(), root).notes.map((n: any) => n.en).join(' ');
 
-    expect(notes).toMatch(/slower or a faster one, an hour of attention gets \d+ to \d+ tasks done right with Tool X 1\.0 and \d+ to \d+ with vibe coding/);
+    expect(notes).toMatch(/the 8 tasks take \d+ to \d+ minutes with Tool X 1\.0, nothing checked, and \d+ to \d+ with vibe coding/);
+    expect(notes).toContain('do not say how many tasks fit in a day');
   });
 
-  it('says how much would be left wrong with nobody trying the results, at the share of every delivery under its rule', () => {
+  it('shows the share right over every run under the rule of the newest, beside the newest alone', () => {
     delivery('20260101-before', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 6 });
     delivery('20251230-old-rule', 'tool-x', { startedAt: '2025-12-30T10:00:00.000Z', solvedOnMain: 0, protocol: 4 });
 
-    const row = rowOf(build(spec({ delivery: { tool: ['20260102-new', '20260101-before', '20251230-old-rule'], vibe: ['20260101-vibe'] } }), root), 'Tasks finished wrong that day');
+    const row = rowOf(build(spec({ delivery: { tool: ['20260102-new', '20260101-before', '20251230-old-rule'], vibe: ['20260101-vibe'] } }), root), TOGETHER);
 
-    expect(row.sub.en).toContain('under the current rules, not the latest alone: Tool X 1.0 got 14 of 16 tasks right, vibe coding 8 of 8');
-    expect(row.values).toMatchObject({ tool: { en: '8' }, vibe: { en: '0' } });
+    expect(row).toMatchObject({ values: { tool: { en: '14 of 16' }, vibe: { en: '8 of 8' } }, best: ['vibe'] });
+    expect(row.sub.en).toContain('2 with Tool X 1.0, 1 with vibe coding');
   });
 
-  it('abuse: a report file cannot choose the person or the day', () => {
-    const d = { n: 8, solvedOnMain: 6, wallMs: 60 * 60_000, cost: { totalUsd: 10 }, person: { log: [] }, personActions: { handOvers: [{ issues: ALL }], neededMs: 0 } };
-    const data = build(spec({ day: 24, human: { typical: { hours: 24 } } }), root);
+  it('has no such row where the newest runs are the only ones', () => {
+    expect(rowOf(build(spec(), root), TOGETHER)).toBeUndefined();
+  });
 
-    expect(rowOf(data, 'Tasks done right in a working day of 8 hours').values.tool.en).toBe('64');
-    expect(workingDay(d, asks(d, { issueWords: 0 })).issues).toBe(64);
+  it('abuse: a report file cannot choose the person', () => {
+    const chosen = build(spec({ human: { typical: { stepSeconds: 0 } } }), root);
+
+    expect(measureOf(chosen, ATTENTION)).toEqual(measureOf(build(spec(), root), ATTENTION));
     expect([HUMAN, HUMAN.typical, HUMAN.slow, HUMAN.quick].every((x) => Object.isFrozen(x))).toBe(true);
+  });
+
+  it('abuse: no figure on the page is a number of tasks a day or an hour', () => {
+    const { verdict: _written, ...page } = build(spec(), root);
+
+    expect(JSON.stringify(page)).not.toMatch(/working day|in an hour|per hour|a day of/i);
+  });
+
+  it("writing the task's text is added to one task, and only where asked", () => {
+    const a = asks({ n: 1, person: { log: [] }, personActions: { handOvers: [{ issues: ['t1'] }] } }, { issueWords: 190 });
+
+    expect(eachTask(a, { writing: true }) - eachTask(a)).toBeCloseTo(10, 5);
   });
 
   it('abuse: vibe coding whose transcripts are gone gives no figure, rather than one with nothing to read', () => {
@@ -191,14 +178,14 @@ describe('the standing report', () => {
     expect(() => build(spec(), root)).toThrow(/what the person had to read/);
   });
 
-  it('shows the newest delivery alone, not the best, and still counts the others in the share left wrong', () => {
+  it('shows the newest delivery alone, not the best, and still counts the others in the share over all runs', () => {
     delivery('20260103-newer', 'tool-x', { startedAt: '2026-01-03T10:00:00.000Z', solvedOnMain: 6, mainGreen: false });
 
     const data = build(spec({ delivery: { tool: ['20260102-new', '20260103-newer'], vibe: ['20260101-vibe'] } }), root);
 
     expect(data.stone.rows[0].values.tool).toMatchObject({ v: 75, count: { en: '6 of 8' } });
     expect(rows(data).filter((r) => /delivery, \d{4}/.test(r.label.en))).toEqual([]);
-    expect(rowOf(data, 'Tasks finished wrong that day').sub.en).toContain('14 of 16');
+    expect(rowOf(data, TOGETHER).values.tool.en).toBe('14 of 16');
   });
 
   it('a question put over work of its own is not asking about the gap', () => {
