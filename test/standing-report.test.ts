@@ -145,8 +145,21 @@ describe('the standing report', () => {
 
     const row = rowOf(build(spec({ delivery: { tool: ['20260102-new', '20260101-before', '20251230-old-rule'], vibe: ['20260101-vibe'] } }), root), TOGETHER);
 
-    expect(row).toMatchObject({ values: { tool: { en: '14 of 16' }, vibe: { en: '8 of 8' } }, best: ['vibe'] });
-    expect(row.sub.en).toContain('2 runs with Tool X 1.0, 1 with vibe coding');
+    expect(row.values).toMatchObject({ tool: { en: '14 of 16 (2 runs)', tr: '14 / 16 (2 deneme)' }, vibe: { en: '8 of 8 (1 run)' } });
+    expect(row.sub.en).toContain('the same 8 tasks again from the start');
+  });
+
+  it('abuse: marks neither side as better while they had a different number of runs', () => {
+    delivery('20260101-before', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 6 });
+    const tool = ['20260102-new', '20260101-before'];
+    const uneven = rowOf(build(spec({ delivery: { tool, vibe: ['20260101-vibe'] } }), root), TOGETHER);
+    delivery('20251231-vibe', VIBE, { startedAt: '2025-12-31T10:00:00.000Z', person: { ms: 0, log: looks(1) } });
+    mkdirSync(join(root, `20251231-vibe/merge-batches/desk/${VIBE}/1/transcripts`), { recursive: true });
+    writeFileSync(join(root, `20251231-vibe/merge-batches/desk/${VIBE}/1/transcripts/round-1.stream.jsonl`), says(238));
+    const even = rowOf(build(spec({ delivery: { tool, vibe: ['20260101-vibe', '20251231-vibe'] } }), root), TOGETHER);
+
+    expect(uneven.best).toBeUndefined();
+    expect(even.best).toEqual(['vibe']);
   });
 
   it('averages time, cost and attention over the runs with the rule and the setting of the newest', () => {
@@ -236,7 +249,7 @@ describe('the standing report', () => {
 
     expect(data.stone.rows[0].values.tool).toMatchObject({ v: 75, count: { en: '6 of 8' } });
     expect(rows(data).filter((r) => /delivery, \d{4}/.test(r.label.en))).toEqual([]);
-    expect(rowOf(data, TOGETHER).values.tool.en).toBe('14 of 16');
+    expect(rowOf(data, TOGETHER).values.tool.en).toBe('14 of 16 (2 runs)');
   });
 
   it('a question put over work of its own is not asking about the gap', () => {

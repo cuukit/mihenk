@@ -294,6 +294,7 @@ export function build(spec, root) {
   };
   const writes = minutes(Math.round(written[0] - tried[0]));
   const latest = mine.length + theirs.length > 2;
+  const ofRuns = (p) => T(`${p.right} of ${p.n} (${p.runs} ${p.runs === 1 ? 'run' : 'runs'})`, `${p.right} / ${p.n} (${p.runs} deneme)`);
   const share = (a, n) => Math.round((100 * a) / n);
   const waits = one.waiting ? T(` ${one.waiting} more ${one.waiting === 1 ? 'is' : 'are'} still to run.`, ` ${one.waiting} görev daha koşulacak.`) : T('', '');
   const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some fail', 'kalan var'));
@@ -330,7 +331,8 @@ export function build(spec, root) {
       sameTime,
       { title: T('Checks on the finished app', 'Bitmiş uygulamanın kontrolü'), note: T('Everywhere on this page, right means that the hidden tests pass. Neither side could see them, and what a tool says of its own work does not count.', 'Bu sayfanın her yerinde doğru, gizli testlerin geçmesi demek. Bu testleri iki taraf da göremedi; aracın kendi işi için söylediği sayılmıyor.'), charts: [], rows: [
         ...(l.journeys && v.journeys ? [more(T('User journeys that work from start to finish', 'Baştan sona çalışan kullanıcı akışı'), l.journeys.worked, v.journeys.worked, l.journeys.of, T(`each uses several of the ${l.n} connected tasks`, `her akış, birbirine bağlı ${l.n} görevden birkaçını birlikte kullanıyor`))] : []),
-        ...(latest ? [row(T(`The ${l.n} connected tasks, all runs together`, `Birbirine bağlı ${l.n} görev, bütün denemeler birlikte`), of(pooled[0].right, pooled[0].n), of(pooled[1].right, pooled[1].n), { sub: T(`tasks right in every run under the same rules, whatever the model setting: ${pooled[0].runs} runs with ${short}, ${pooled[1].runs} with vibe coding`, `model ayarı ne olursa olsun, aynı kurallarla yapılan bütün denemelerin toplamı (deneme sayısı: ${short} ${pooled[0].runs}, vibe coding ${pooled[1].runs})`), best: pooled[0].right * pooled[1].n === pooled[1].right * pooled[0].n ? undefined : [pooled[0].right * pooled[1].n > pooled[1].right * pooled[0].n ? 'tool' : 'vibe'] })] : []),
+        // Neither side is marked while they had a different number of runs: more runs are more chances to get one wrong.
+        ...(latest ? [row(T(`The ${l.n} connected tasks, all runs together`, `Birbirine bağlı ${l.n} görev, bütün denemeler birlikte`), ofRuns(pooled[0]), ofRuns(pooled[1]), { sub: T(`every run does the same ${l.n} tasks again from the start; runs with another model setting count too`, `her denemede aynı ${l.n} görev baştan yapılıyor; model ayarı farklı denemeler de sayılıyor`), best: pooled[0].runs !== pooled[1].runs || pooled[0].right === pooled[1].right ? undefined : [pooled[0].right > pooled[1].right ? 'tool' : 'vibe'] })] : []),
         row(T('Tests the project already had', 'Projede önceden var olan testler'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
       ] },
       { title: T('What it asks of the person', 'Kişiye düşen iş'), note: T(`Waiting is not counted, because both sides can notify the person when they are needed. ${lines.en}`, `Bekleme süresi sayılmıyor, çünkü iki taraf da kişiye ihtiyaç olunca bildirim gönderebiliyor. ${lines.tr}`), measures: [
