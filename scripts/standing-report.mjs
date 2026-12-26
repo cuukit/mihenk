@@ -312,7 +312,7 @@ export function build(spec, root) {
     verdict: spec.verdict,
     series: [
       { id: 'tool', name: spec.tool.name, ...(spec.tool.paint ? { paint: spec.tool.paint } : {}), ...(spec.tool.sub ? { sub: spec.tool.sub } : {}), short: spec.tool.short ?? spec.tool.name },
-      { id: 'vibe', name: 'Claude vibe coding', paint: ['claude'], sub: T('the person works with Claude Code in one session, tries the app after each step and says what is wrong', 'kişi tek bir oturumda Claude Code ile çalışır, her adımda uygulamayı dener ve neyin yanlış olduğunu söyler'), short: 'vibe coding' },
+      { id: 'vibe', name: 'Claude vibe coding', paint: 'claude', sub: T('the person works with Claude Code in one session, tries the app after each step and says what is wrong', 'kişi tek bir oturumda Claude Code ile çalışır, her adımda uygulamayı dener ve neyin yanlış olduğunu söyler'), short: 'vibe coding' },
     ],
     // Only what has a reference of its own is a score: the hidden tests, and the fact that is known to be missing.
     stone: {

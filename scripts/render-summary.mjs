@@ -38,7 +38,7 @@ export function problems(data) {
     else if (langs?.includes(s.id)) out.push(`series id "${s.id}" is a language tag`);
     else if (ids.has(s.id)) out.push(`series id "${s.id}" appears twice`);
     else ids.add(s.id);
-    if (s?.paint !== undefined && !(Array.isArray(s.paint) && [1, 2].includes(s.paint.length) && s.paint.every((p) => PAINTS.includes(p)))) out.push(`series "${s.id}": paint is one or two of ${PAINTS.join(', ')}`);
+    if (s?.paint !== undefined && !PAINTS.includes(s.paint)) out.push(`series "${s.id}": paint is one of ${PAINTS.join(', ')}`);
   }
   // The stone draws a score as a length out of 100: a value outside that would draw a lie.
   const onScale = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100;

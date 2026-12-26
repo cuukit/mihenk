@@ -62,8 +62,8 @@ describe('the summary report', () => {
   it('abuse: a paint the page does not know is refused, so no file can put its own style in', () => {
     const painted = (paint: unknown): string[] => problems({ title: 't', series: [{ id: 'a', name: 'A', paint }] });
 
-    expect(painted(['lonca', 'claude'])).toEqual([]);
-    for (const paint of [[], ['red'], ['claude;}'], 'claude', ['lonca', 'claude', 'lonca']]) expect(painted(paint).join()).toContain('paint is one or two of');
+    for (const paint of ['lonca', 'claude']) expect(painted(paint)).toEqual([]);
+    for (const paint of ['', 'red', 'claude);}', ['claude'], null]) expect(painted(paint).join()).toContain('paint is one of');
   });
 
   it('refuses a fifth series, which would repeat a colour', () => {

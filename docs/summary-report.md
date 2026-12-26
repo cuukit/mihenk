@@ -150,7 +150,7 @@ Where the two sides do not differ the same way round with each of them, the page
 | `title`, `subtitle` | The header. |
 | `labels` | Only to replace the page's own fixed words, which it has in English and Turkish: `theme`, `language`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
-| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. `paint` names the colour instead: `["claude"]` is Claude's orange, `["lonca", "claude"]` Lonca's violet with orange stripes, for a tool that works through Claude. |
+| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. `paint` names the colour instead: `claude` is Claude's orange, `lonca` Lonca's violet. |
 | `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `count` (shown under the share: "8 of 8"), `note` (in the tooltip). `v: null` is drawn as not measured. |
 | `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |

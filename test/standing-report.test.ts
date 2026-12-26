@@ -193,11 +193,11 @@ describe('the standing report', () => {
     expect(problems(data)).toEqual([]);
   });
 
-  it("wears the tool's paint with Claude's over it, and vibe coding Claude's own", () => {
+  it("wears the paint the file names for the tool, and vibe coding Claude's own", () => {
     const paints = (d: any): unknown[] => d.series.map((x: any) => x.paint);
 
-    expect(paints(build(spec({ tool: { arm: 'tool-x', name: 'Tool X 1.0', paint: ['lonca', 'claude'] } }), root))).toEqual([['lonca', 'claude'], ['claude']]);
-    expect(paints(build(spec(), root))).toEqual([undefined, ['claude']]);
+    expect(paints(build(spec({ tool: { arm: 'tool-x', name: 'Tool X 1.0', paint: 'lonca' } }), root))).toEqual(['lonca', 'claude']);
+    expect(paints(build(spec(), root))).toEqual([undefined, 'claude']);
   });
 
   it('has no such row where the newest runs are the only ones', () => {
