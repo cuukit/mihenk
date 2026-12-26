@@ -198,7 +198,9 @@ Optional keys:
   list).
 - `unprotected`: only when the upstream change legitimately edits an
   existing test file that is not also in `hidden/` (usually not needed,
-  since `hidden/` overwrites).
+  since `hidden/` overwrites). Name the test helpers that file uses as well:
+  a tool that extends a test may extend its helper, and the branch's test
+  beside the base's helper fails for no fault of the app.
 - `canary_exempt: [<path under hidden/>, …]`: hidden files that cannot hold
   a comment, such as JSON fixtures. Every other hidden file carries the
   canary.
