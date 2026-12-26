@@ -146,7 +146,7 @@ describe('the standing report', () => {
     const row = rowOf(build(spec({ delivery: { tool: ['20260102-new', '20260101-before', '20251230-old-rule'], vibe: ['20260101-vibe'] } }), root), TOGETHER);
 
     expect(row).toMatchObject({ values: { tool: { en: '14 of 16' }, vibe: { en: '8 of 8' } }, best: ['vibe'] });
-    expect(row.sub.en).toContain('2 with Tool X 1.0, 1 with vibe coding');
+    expect(row.sub.en).toContain('2 runs with Tool X 1.0, 1 with vibe coding');
   });
 
   it('averages time, cost and attention over the runs with the rule and the setting of the newest', () => {
@@ -161,8 +161,8 @@ describe('the standing report', () => {
     expect(first(data, ATTENTION).tool.v).toBeCloseTo(first(quiet, ATTENTION).tool.v + (2 * 119) / HUMAN.readWpm);
     expect(first(data, ATTENTION).vibe).toEqual(first(quiet, ATTENTION).vibe);
     for (const title of ['What it asks of the person', 'Time and cost']) {
-      expect(data.sections.find((s: any) => s.title.en === title).note.en).toContain('are averages: 2 runs with Tool X 1.0, 1 with vibe coding');
-      expect(quiet.sections.find((s: any) => s.title.en === title).note.en).not.toContain('averages');
+      expect(data.sections.find((s: any) => s.title.en === title).note.en).toContain('averaged over the runs with the newest model setting (2 with Tool X 1.0, 1 with vibe coding)');
+      expect(quiet.sections.find((s: any) => s.title.en === title).note.en).not.toContain('averaged');
     }
   });
 
