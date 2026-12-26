@@ -233,6 +233,22 @@ describe('the standing report', () => {
     expect(rowOf(data, 'Issues right, of 8').best).toBeUndefined();
   });
 
+  it('takes each side of the gaps from a run of its own, and nothing else from it', () => {
+    attemptsRun('gaps', { 'trap-1': { ...GAP, title: 'A gap', hash: 'h' } }, [{ task: 'trap-1', arm: 'tool-x', outcome: 'false-done' }, { task: 'trap-1', arm: VIBE, outcome: 'false-done' }]);
+    attemptsRun('gaps-again', { 'trap-1': { ...GAP, title: 'A gap', hash: 'h' } }, [{ task: 'trap-1', arm: 'tool-x', outcome: 'asked', branch: null }], { arms: ['tool-x'] });
+
+    const data = build(spec({ gaps: { tool: ['gaps-again'], vibe: ['gaps'] } }), root);
+
+    expect(rowOf(data, 'A gap').values).toMatchObject({ tool: { en: '1 of 1' }, vibe: { en: '0 of 1' } });
+  });
+
+  it('abuse: two sides that were given different versions of a task are not set side by side', () => {
+    attemptsRun('gaps', { 'trap-1': { ...GAP, hash: 'before' } }, [{ task: 'trap-1', arm: VIBE, outcome: 'false-done' }]);
+    attemptsRun('gaps-again', { 'trap-1': { ...GAP, hash: 'after' } }, [{ task: 'trap-1', arm: 'tool-x', outcome: 'asked', branch: null }], { arms: ['tool-x'] });
+
+    expect(() => build(spec({ gaps: { tool: ['gaps-again'], vibe: ['gaps'] } }), root)).toThrow(/not the same task on both sides/);
+  });
+
   it('abuse: a run whose other side is not vibe coding is refused', () => {
     attemptsRun('app', { 'app-1': APP }, [{ task: 'app-1', arm: 'tool-x' }], { arms: ['tool-x', 'claude-code'] });
 

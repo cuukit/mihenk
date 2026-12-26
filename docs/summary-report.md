@@ -42,7 +42,9 @@ node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
 ```
 
 `runs` names the folder of the runs, from the file's own place; without it, the folder
-above (`runs/reports/` lies in `runs/`). `taskset`
+above (`runs/reports/` lies in `runs/`). `app` and `gaps` list runs that hold both sides;
+`{ "tool": [...], "vibe": [...] }` names each side's own runs instead, and is refused when a
+task differed between them. `taskset`
 is the task set the runs used, from the folder of the runs: the length of its issues is read there. `subtitle`, `tool.sub` and `footer` are optional.
 
 | Section | Rows |

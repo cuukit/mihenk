@@ -125,18 +125,27 @@ function onePerson(as, what) {
 
 /** The attempts of these runs at tasks both sides finished equally often; the rest is not compared. */
 function pairs(root, ids, arm, what, wanted) {
-  const all = ids.flatMap((id) => {
+  // A list holds runs with both sides; `{ tool, vibe }` names each side's own, as the deliveries do.
+  const split = !Array.isArray(ids);
+  const from = split ? [...ids.tool.map((id) => [id, [arm]]), ...ids.vibe.map((id) => [id, [VIBE]])] : ids.map((id) => [id, [arm, VIBE]]);
+  const given = new Map();
+  const all = from.flatMap(([id, sides]) => {
     const meta = run(root, id);
-    for (const x of [arm, VIBE]) if (!meta.arms.includes(x)) throw new Error(`run ${id}: it has no ${x}; the standing report is against vibe coding only`);
+    for (const x of sides) if (!meta.arms.includes(x)) throw new Error(`run ${id}: it has no ${x}; the standing report is against vibe coding only`);
     if (meta.status !== 'finished' && meta.status !== 'running') throw new Error(`run ${id}: it was stopped and is not a result`);
-    return attempts(root, id).filter((a) => wanted(meta.taskset.tasks[a.task]));
+    return attempts(root, id).filter((a) => sides.includes(a.arm) && wanted(meta.taskset.tasks[a.task])).map((a) => {
+      const task = meta.taskset.tasks[a.task];
+      if (split && given.has(a.task) && given.get(a.task).hash !== task.hash) throw new Error(`${what}: ${a.task} was not the same task on both sides`);
+      given.set(a.task, task);
+      return a;
+    });
   });
   onePerson(all, what);
   const at = (t, x) => all.filter((a) => a.task === t && a.arm === x);
   const tasks = [...new Set(all.map((a) => a.task))].sort().filter((t) => at(t, arm).length && at(t, arm).length === at(t, VIBE).length);
   if (!tasks.length) throw new Error(`${what}: no task was finished on both sides`);
-  const planned = new Set(ids.flatMap((id) => { const m = run(root, id); return m.plan.map((p) => p.task).filter((t) => wanted(m.taskset.tasks[t])); }));
-  return { tasks, waiting: [...planned].filter((t) => !tasks.includes(t)).length, tool: tasks.flatMap((t) => at(t, arm)), vibe: tasks.flatMap((t) => at(t, VIBE)), at };
+  const planned = new Set(from.flatMap(([id]) => { const m = run(root, id); return m.plan.map((p) => p.task).filter((t) => wanted(m.taskset.tasks[t])); }));
+  return { tasks, waiting: [...planned].filter((t) => !tasks.includes(t)).length, tool: tasks.flatMap((t) => at(t, arm)), vibe: tasks.flatMap((t) => at(t, VIBE)), at, title: (t) => given.get(t)?.title ?? t };
 }
 
 /** On a gap, only a question put before any work of the tool's own is asking. */
@@ -318,7 +327,7 @@ export function build(spec, root) {
       ] },
       { title: T('The gaps, one by one', 'Eksik bilgiler, tek tek'), note: T('How many attempts asked about it before writing code.', 'Kaç denemede kod yazmadan önce soruldu.'), charts: [], rows: gap.tasks.map((t) => {
         const [a, b] = [gap.at(t, arm), gap.at(t, VIBE)];
-        return more(spec.gapNames?.[t] ?? run(root, spec.gaps[0]).taskset.tasks[t]?.title ?? t, count(a, asked), count(b, asked), a.length);
+        return more(spec.gapNames?.[t] ?? gap.title(t), count(a, asked), count(b, asked), a.length);
       }) },
     ],
     notes: [
