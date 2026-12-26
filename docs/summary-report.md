@@ -62,10 +62,15 @@ What it holds to:
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
 - **The person's attention is worked out, not measured, and says so.** A report file cannot
-  change what a person is taken to give, and the figure carries every weakness of the one
-  delivery it is worked out from.
+  change what a person is taken to give, and the figure carries every weakness of the
+  deliveries it is worked out from.
+- **Time, cost and attention are averages, not the newest run's.** How often a tool asks
+  swings from run to run: one delivery that happened to ask nothing would make the person's
+  part look many times smaller than it is. So these figures average every named delivery
+  under the rule *and* the setting of the newest, and the page says how many runs that is.
+  Another setting is another thing to measure and is not averaged in.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
-- **The newest delivery is shown, not the best.** Name the earlier ones in the file as
+- **The score is the newest delivery's, not the best one's.** Name the earlier ones in the file as
   well: they have no row of their own, but they count in the row of all runs together, and the
   command names every finished delivery of the same batch that the file leaves out.
 - **A corrected check counts for both sides.** A result graded again (`mihenk regrade`,

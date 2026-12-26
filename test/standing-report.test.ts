@@ -149,6 +149,33 @@ describe('the standing report', () => {
     expect(row.sub.en).toContain('2 with Tool X 1.0, 1 with vibe coding');
   });
 
+  it('averages time, cost and attention over the runs with the rule and the setting of the newest', () => {
+    const quiet = build(spec(), root);
+    delivery('20260101-asked', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', wallMs: 100 * 60_000, cost: { totalUsd: 30 }, person: { ms: 6000, log: cards(6) } });
+    const data = build(spec({ delivery: { tool: ['20260102-new', '20260101-asked'], vibe: ['20260101-vibe'] } }), root);
+    const first = (d: any, name: string): any => measureOf(d, name).rows[0].values;
+
+    expect(first(data, 'Time').tool.v).toBe(80);
+    expect(first(data, 'Cost').tool.v).toBe(25);
+    expect(first(data, 'How often the person steps in').tool.v).toBe(5);
+    expect(first(data, ATTENTION).tool.v).toBeCloseTo(first(quiet, ATTENTION).tool.v + (2 * 119) / HUMAN.readWpm);
+    expect(first(data, ATTENTION).vibe).toEqual(first(quiet, ATTENTION).vibe);
+    for (const title of ['What it asks of the person', 'Time and cost']) {
+      expect(data.sections.find((s: any) => s.title.en === title).note.en).toContain('are averages: 2 runs with Tool X 1.0, 1 with vibe coding');
+      expect(quiet.sections.find((s: any) => s.title.en === title).note.en).not.toContain('averages');
+    }
+  });
+
+  it('abuse: a run under another setting or another rule is not averaged in, however good it looks', () => {
+    delivery('20260101-cheap', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', wallMs: 60_000, cost: { totalUsd: 1 }, person: { ms: 0, log: [] } });
+    put('20260101-cheap/run.json', { arms: ['tool-x'], models: { name: 'small', setting: { description: 'smaller models' } }, status: 'finished' });
+    delivery('20260101-older', 'tool-x', { startedAt: '2026-01-01T09:00:00.000Z', wallMs: 60_000, cost: { totalUsd: 1 }, protocol: 4 });
+    const data = build(spec({ delivery: { tool: ['20260102-new', '20260101-cheap', '20260101-older'], vibe: ['20260101-vibe'] } }), root);
+
+    expect(measureOf(data, 'Time').rows[0].values.tool.v).toBe(60);
+    expect(measureOf(data, 'Cost').rows[0].values.tool.v).toBe(20);
+  });
+
   it('has no such row where the newest runs are the only ones', () => {
     expect(rowOf(build(spec(), root), TOGETHER)).toBeUndefined();
   });

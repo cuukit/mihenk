@@ -79,6 +79,13 @@ function deliveries(root, ids, arm) {
   return out.sort((a, b) => Date.parse(b.d.startedAt) - Date.parse(a.d.startedAt));
 }
 
+/**
+ * The runs whose time, cost and attention are averaged: under the rule and the setting of the newest.
+ * How often a tool asks swings from run to run, so the newest alone would be a lucky or an unlucky draw.
+ */
+const alike = (all) => all.filter((x) => x.d.protocol === all[0].d.protocol && x.setting === all[0].setting);
+const averaged = (list) => Object.fromEntries(Object.keys(list[0]).map((k) => [k, mean(list.map((x) => x[k]))]));
+
 /** Finished deliveries of the same batch the report file does not name: a result left out has to be a choice someone sees. */
 export function leftOut(spec, root) {
   const named = new Set([...spec.delivery.tool, ...spec.delivery.vibe]);
@@ -229,7 +236,8 @@ export function build(spec, root) {
   const { one, gap } = singles(spec, root);
   const right = (as) => count(as, (a) => a.outcome === 'solved');
   const together = T(`${l.n} tasks`, `${l.n} görev`);
-  const big = [tookDelivery(l), tookDelivery(v)];
+  const sides = [alike(mine), alike(theirs)];
+  const big = sides.map((runs) => averaged(runs.map((x) => tookDelivery(x.d))));
   const small = [tookOne(one.tool), tookOne(one.vibe)];
 
   const row = (label, a, b, { sub, best } = {}) => ({ label, ...(sub ? { sub } : {}), values: { tool: a, vibe: b }, ...(best ? { best } : {}) });
@@ -242,11 +250,12 @@ export function build(spec, root) {
   /** A table row where less is better; a tie marks neither. */
   const less = (label, a, b, show, sub) => row(label, show(a), show(b), { sub, best: say(show(a), 'en') === say(show(b), 'en') ? undefined : [a < b ? 'tool' : 'vibe'] });
   const issueWords = mean(l.tasks.map((t) => words(readFileSync(join(resolve(root, spec.taskset), 'tasks', t, 'issue.md'), 'utf8'))));
-  const asking = [asks(l, { issueWords }), asks(v, { issueWords, read: wordsToRead(theirs[0].dir) })];
+  const asking = [sides[0].map((x) => asks(x.d, { issueWords })), sides[1].map((x) => asks(x.d, { issueWords, read: wordsToRead(x.dir) }))];
   const person = (o = {}) => {
-    const trying = o.tried ? attention(asking[1], o.h).look : 0;
-    return asking.map((a) => eachTask(a, { ...o, trying }));
+    const trying = o.tried ? mean(asking[1].map((a) => attention(a, o.h).look)) : 0;
+    return asking.map((runs) => mean(runs.map((a) => eachTask(a, { ...o, trying }))));
   };
+  const looked = asking[0].some((a) => a.looks > 0);
   const [plain, tried, written] = [person(), person({ tried: true }), person({ tried: true, writing: true })];
   // The same with a slow and with a quick person. A difference is reported only when it is there, the same way round, with each of them.
   const ends = (o) => [person({ ...o, h: HUMAN.slow }), person({ ...o, h: HUMAN.quick })];
@@ -266,6 +275,10 @@ export function build(spec, root) {
   const waits = one.waiting ? T(` ${one.waiting} more ${one.waiting === 1 ? 'is' : 'are'} still to run.`, ` ${one.waiting} görev daha koşulacak.`) : T('', '');
   const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some fail', 'kalan var'));
   const short = spec.tool.short ?? spec.tool.name;
+  const [ours, others] = sides.map((x) => x.length);
+  const averages = ours + others > 2
+    ? T(` The figures for the ${l.n} connected tasks are averages: ${ours} ${ours === 1 ? 'run' : 'runs'} with ${short}, ${others} with vibe coding.`, ` Birbirine bağlı ${l.n} görevin rakamları ortalama: ${short} ile ${ours}, vibe coding ile ${others} deneme.`)
+    : T('', '');
 
   return {
     langs: ['en', 'tr'],
@@ -294,15 +307,15 @@ export function build(spec, root) {
         ...(latest ? [row(T(`The ${l.n} connected tasks, all runs together`, `Birbirine bağlı ${l.n} görev, bütün denemeler birlikte`), of(pooled[0].right, pooled[0].n), of(pooled[1].right, pooled[1].n), { sub: T(`tasks right over every run of each side that can be compared: ${pooled[0].runs} with ${short}, ${pooled[1].runs} with vibe coding`, `karşılaştırılabilir bütün denemelerde doğru biten görev: ${short} ile ${pooled[0].runs}, vibe coding ile ${pooled[1].runs} deneme`), best: pooled[0].right * pooled[1].n === pooled[1].right * pooled[0].n ? undefined : [pooled[0].right * pooled[1].n > pooled[1].right * pooled[0].n ? 'tool' : 'vibe'] })] : []),
         row(T('Tests the project already had', 'Projede önceden var olan testler'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
       ] },
-      { title: T('What it asks of the person', 'Kişiye düşen iş'), note: T('Waiting is not counted, because both sides can notify the person when they are needed.', 'Bekleme süresi sayılmıyor, çünkü iki taraf da kişiye ihtiyaç olunca bildirim gönderebiliyor.'), measures: [
+      { title: T('What it asks of the person', 'Kişiye düşen iş'), note: T(`Waiting is not counted, because both sides can notify the person when they are needed.${averages.en}`, `Bekleme süresi sayılmıyor, çünkü iki taraf da kişiye ihtiyaç olunca bildirim gönderebiliyor.${averages.tr}`), measures: [
         measure('steps', times, T('How often the person steps in', 'Kişi kaç kez devreye giriyor'), T('less often with {name}', '{name} ile daha az'), { what: T('To give a task, answer a question or try the app.', 'Görev vermek, soru cevaplamak ya da uygulamayı denemek için.') }),
-        { name: T(`The person's attention for the ${l.n} connected tasks`, `Kişinin birbirine bağlı ${l.n} göreve ayırdığı süre`), what: T(`An estimate; nobody was timed. What the person had to read, click and write, at average human speed. ${asking[0].looks ? '' : `First with nobody checking what ${short} delivers, then with every result checked.`}`.trim(), `Tahmin; kimsenin süresi ölçülmedi. Kişinin okuması, tıklaması ve yazması gerekenler, ortalama bir insan hızıyla. ${asking[0].looks ? '' : `Önce ${short} sonuçlarını kimse kontrol etmezken, sonra her sonuç kontrol edilirken.`}`.trim()), rough: true, better: T('less with {name}', '{name} ile daha az'), rows: [
+        { name: T(`The person's attention for the ${l.n} connected tasks`, `Kişinin birbirine bağlı ${l.n} göreve ayırdığı süre`), what: T(`An estimate; nobody was timed. What the person had to read, click and write, at average human speed. ${looked ? '' : `First with nobody checking what ${short} delivers, then with every result checked.`}`.trim(), `Tahmin; kimsenin süresi ölçülmedi. Kişinin okuması, tıklaması ve yazması gerekenler, ortalama bir insan hızıyla. ${looked ? '' : `Önce ${short} sonuçlarını kimse kontrol etmezken, sonra her sonuç kontrol edilirken.`}`.trim()), rough: true, better: T('less with {name}', '{name} ile daha az'), rows: [
           own(T('no checks', 'kontrol yok'), plain, {}), own(T('all checked', 'kontrol var'), tried, { tried: true }),
         ] },
       ], rows: [
         row(T("The person's attention per task if they also write its text by hand", 'Kişi görevin metnini de elle yazarsa görev başına ayırdığı süre'), minutes(written[0]), minutes(written[1]), { sub: T(`Every other figure takes the text as already there. Writing it takes about ${say(writes, 'en')} on either side; every result is checked here.`, `Diğer bütün rakamlar metni hazır sayıyor. Metni yazmak iki tarafta da yaklaşık ${say(writes, 'tr')} sürüyor; burada her sonuç kontrol ediliyor.`) }),
       ] },
-      { title: T('Time and cost', 'Süre ve maliyet'), note: T(`For the ${l.n} connected tasks together, and for one of the ${one.tasks.length} separate tasks on average.`, `Birbirine bağlı ${l.n} görevin tamamı ve bağımsız ${one.tasks.length} görevin ortalaması için.`), measures: [
+      { title: T('Time and cost', 'Süre ve maliyet'), note: T(`For the ${l.n} connected tasks together, and for one of the ${one.tasks.length} separate tasks on average.${averages.en}`, `Birbirine bağlı ${l.n} görevin tamamı ve bağımsız ${one.tasks.length} görevin ortalaması için.${averages.tr}`), measures: [
         measure('done', minutes, T('Time', 'Süre'), T('faster with {name}', '{name} ile daha hızlı'), { what: T('Until the finished result, with an AI model in the place of the person. A real person reads and clicks more slowly, so with one it takes longer.', 'Bitmiş sonuca kadar; kişinin yerinde bir yapay zekâ modeli vardı. Gerçek bir kişi daha yavaş okuyup tıkladığı için onunla daha uzun sürer.') }),
         measure('cost', money, T('Cost', 'Maliyet'), T('cheaper with {name}', '{name} ile daha ucuz'), { what: T(`The use of Claude at list price. What ${short} itself costs is not included.`, `Claude kullanımının liste fiyatı. ${short} ücreti dahil değil.`) }),
       ] },
