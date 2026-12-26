@@ -197,7 +197,7 @@ describe('the standing report', () => {
     expect(row.values.tool).toMatchObject({ v: 100, note: { en: '1 of 1; 1 tasks still to run' } });
   });
 
-  it('counts a result graded again after its check was corrected, and says how many changed on each side', () => {
+  it('counts a result graded again after its check was corrected, and tells whoever makes the report which ones changed', () => {
     attemptsRun('app', { 'app-1': APP, 'app-2': APP }, [
       { task: 'app-1', arm: 'tool-x' }, { task: 'app-1', arm: VIBE, outcome: 'broke-existing' },
       { task: 'app-2', arm: 'tool-x', outcome: 'false-done' }, { task: 'app-2', arm: VIBE },
@@ -210,8 +210,6 @@ describe('the standing report', () => {
     const d = build(spec(), root);
 
     expect(rowOf(d, 'One issue at a time, right').values).toMatchObject({ tool: { en: '2 of 2' }, vibe: { en: '1 of 2' } });
-    const note = d.notes.map((n: any) => n.en).find((n: string) => n.includes('were corrected'));
-    expect(note).toContain('changed 3 results. Tool X 1.0: 1 from wrong to right; vibe coding: 1 from wrong to right and 1 from right to wrong.');
     expect(regradedResults(spec(), root)).toEqual(['app-2, tool-x #1: false-done, now solved', `app-1, ${VIBE} #1: broke-existing, now solved`, `app-2, ${VIBE} #1: solved, now false-done`]);
   });
 

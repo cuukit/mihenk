@@ -67,12 +67,14 @@ What it holds to:
 - **The newest delivery is shown, not the best.** Name the earlier ones in the file as
   well: they have no row of their own, but they count in the share left wrong, and the
   command names every finished delivery of the same batch that the file leaves out.
-- **A corrected check is said out loud.** A result graded again (`mihenk regrade`,
+- **A corrected check counts for both sides.** A result graded again (`mihenk regrade`,
   docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
-  time, and a note says how many changed on each side and which way. The command names
-  them by task; the page does not, since its reader knows no task by its id.
-- **A note explains a figure on the page.** What a reader cannot see there, such as task
-  ids, versions of a command line or how the benchmark came to a rule, stays out of it.
+  time. The command names every result that changed; the record beside the attempt and the
+  task set's history keep why.
+- **A note explains a figure on the page.** Its reader wants to know what the figures mean,
+  not how the benchmark was made: task ids, corrected checks, versions of a command line
+  and differences between runs stay out of it. A difference that would change how a figure
+  is read is not a note's job: measure again, so that there is none.
 - **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be

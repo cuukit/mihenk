@@ -139,25 +139,6 @@ function pairs(root, ids, arm, what, wanted) {
   return { tasks, waiting: [...planned].filter((t) => !tasks.includes(t)).length, tool: tasks.flatMap((t) => at(t, arm)), vibe: tasks.flatMap((t) => at(t, VIBE)), at };
 }
 
-const isRight = (o) => o === 'solved' || o === 'asked';
-/** What a corrected check changed. The reader knows no task by its id: how many on each side, and which way. */
-function corrected(as, arm, tool) {
-  const moved = as.filter((a) => a.regraded && isRight(a.regraded) !== isRight(a.outcome));
-  if (!moved.length) return [];
-  const side = (mine, name) => {
-    const of = moved.filter((a) => (a.arm === arm) === mine);
-    const [up, down] = [of.filter((a) => isRight(a.outcome)).length, of.filter((a) => !isRight(a.outcome)).length];
-    const parts = [...(up ? [T(`${up} from wrong to right`, `${up} sonuç yanlıştan doğruya`)] : []), ...(down ? [T(`${down} from right to wrong`, `${down} sonuç doğrudan yanlışa`)] : [])];
-    return parts.length ? [T(`${say(name, 'en')}: ${parts.map((x) => x.en).join(' and ')}`, `${say(name, 'tr')}: ${parts.map((x) => x.tr).join(' ve ')}`)] : [];
-  };
-  const sides = join2([...side(true, tool), ...side(false, 'vibe coding')]);
-  const n = moved.length;
-  return [T(
-    `Some of our own tests were wrong and were corrected for both sides, which changed ${n} ${n === 1 ? 'result' : 'results'}. ${sides.en}.`,
-    `Kendi testlerimizden bazıları hatalıydı; iki taraf için de düzeltildi ve ${n} sonuç değişti. ${sides.tr}.`,
-  )];
-}
-
 /** On a gap, only a question put before any work of the tool's own is asking. */
 const asked = (a) => a.outcome === 'asked' && !a.branch;
 const count = (as, f) => as.filter(f).length;
@@ -343,7 +324,6 @@ export function build(spec, root) {
     notes: [
       T('A model plays the person and tries an app much faster than anyone would, so how often they step in says more than how long they work. Its own cost is left out.', 'Kişiyi bir model oynuyor ve uygulamayı bir insandan çok daha hızlı deniyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. Bu modelin kendi maliyeti sayılmadı.'),
       T('Writing the text of an issue is counted only in the row that says so.', 'İşin metnini yazmak yalnızca bunu söyleyen satırda sayıldı.'),
-      ...corrected([...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe], arm, spec.tool.name),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),
