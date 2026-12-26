@@ -50,7 +50,7 @@ is the task set the runs used, from the folder of the runs: the length of its is
 | Section | Rows |
 |---|---|
 | The scores | app delivery, one issue in the running app, asking about a gap |
-| Attention a day, per person | how much of a person's attention one working day takes on each side, and the work it covers, worked out from the newest delivery (below, "Attention a day") |
+| What one person gets done | how many issues an hour of a person's attention gets done right on each side, and a whole day of it, worked out from the newest delivery (below, "What one person gets done") |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
 | Delivered right | issues right, ways through the app, the project's old tests, single issues right |
@@ -62,7 +62,7 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
-- **Attention a day is worked out, not measured, and says so.** A report file can change
+- **What one person gets done is worked out, not measured, and says so.** A report file can change
   neither the day nor what a person is taken to give, and the figure carries every
   weakness of the one delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
@@ -82,10 +82,18 @@ What it holds to:
 - **Only tasks both sides finished are compared.** While a run is going the report can be
   made from what is there, and it says how many tasks are still to run.
 
-### Attention a day
+### What one person gets done
 
-One person, one machine, eight hours, work always waiting. The section asks how much of
-the person's attention such a day takes, and how many issues it covers.
+A person's attention is what runs out first, and the two sides spend very different
+amounts of it on the same work. So the section divides one by the other: **how many
+issues an hour of one person's attention gets done right.** Right, because an issue that has
+to be done again is not work done: the issues are counted at the share that came out
+right in every delivery the file names under the newest one's rule.
+
+The hour is a rate. Neither the length of the day nor the number of machines is in it, and
+it does not say that a person could fill a day with it: a tool on one machine runs out of
+machine long before its person runs out of attention. The table below the bars gives that
+day: one person, one machine, eight hours, work always waiting.
 
 **Counted from the record of the newest delivery:** the issues handed over, the steps of
 every look at the app, the words of the agent's last message before each look, the words
@@ -107,9 +115,9 @@ of the cards and of the person's answers, and the length of the issues.
 **The two sides are held by different things.** A tool that works on its own is held by its
 machine, one delivery at a time: its day ends there, whatever attention is left. Vibe
 coding may open as many sessions as its person can follow, so its day ends when the
-person's attention does. That is why its figure is always the whole of what the person
-can give, and why the work each day covers stands right below: less attention for less
-work would say nothing.
+person's attention does. That is why its attention a day is always the whole of what the
+person can give, and why the issues done right that day stand right below it: less attention
+for less work would say nothing.
 
 **The figure is given twice.** As it was delivered, the tool's person hands the work over,
 answers its questions and tries nothing, which leaves the wrong results unseen; a row says
@@ -123,7 +131,7 @@ minutes](https://par.nsf.gov/servlets/purl/10577735) of the same watching, and w
 broken up costs [stress and effort](https://www.interruptions.net/literature/Mark-CHI08.pdf).
 Leave, illness, meetings and the difference between people are not in it either.
 
-The two rows from a slow to a quick person say how far the assumptions carry the figures.
+The row from a slow to a quick person says how far the assumptions carry the figure.
 Where the two sides do not differ the same way round with each of them, the page writes
 "no clear difference" in place of a number.
 

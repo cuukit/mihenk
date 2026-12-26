@@ -16,6 +16,7 @@ const same = (s) => T(s, s);
 const times = (x) => { const s = x.toFixed(Number.isInteger(x) ? 0 : 1); return T(s, comma(s)); };
 const minutes = (x) => { const s = x.toFixed(x < 10 ? 1 : 0); return T(`${s} min`, `${comma(s)} dk`); };
 const working = (s) => (s < 60 ? ((x) => T(`${x} s`, `${comma(x)} sn`))(s.toFixed(s > 0 && s < 10 ? 1 : 0)) : T(`${(s / 60).toFixed(1)} min`, `${comma((s / 60).toFixed(1))} dk`));
+const issuesDone = (x) => { const s = say(daily(x), 'en'); return T(`${s} issues`, `${comma(s)} iş`); };
 const daily = (x) => times(x < 10 ? Math.round(x * 10) / 10 : Math.round(x));
 const money = (x) => T(`$${x.toFixed(2)}`, `${comma(x.toFixed(2))} $`);
 const of = (a, b) => T(`${a} of ${b}`, `${a} / ${b}`);
@@ -156,7 +157,7 @@ const count = (as, f) => as.filter(f).length;
  * A working day and what a person can give in it. They are the same in every report, and no
  * report file can change them: a person chosen after the figures would be a figure chosen.
  * What is known is taken from studies and what is not is said to be assumed
- * (docs/summary-report.md, "Attention a day"). `slow` and `quick` are the ends the figure
+ * (docs/summary-report.md, "What one person gets done"). `slow` and `quick` are the ends the figure
  * is tried at, not guesses at anyone.
  */
 export const DAY_HOURS = 8;
@@ -257,12 +258,15 @@ export function build(spec, root) {
   const [plain, tried, written] = [day(), day({ tried: true }), day({ tried: true, writing: true })];
   // The same day with a slow and with a quick person. A difference is reported only when it is there, the same way round, with each of them.
   const ends = (o) => [day({ ...o, h: HUMAN.slow }), day({ ...o, h: HUMAN.quick })];
-  const sure = (o) => { const x = [day(o), ...ends(o)].map(([a, b]) => b.attention / a.attention); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
-  const aDay = (name, what, two, o) => ({ name, what, better: T('needs less', 'daha az istiyor'), rows: [{ label: '', open: !sure(o), values: { tool: { v: two[0].attention, text: minutes(two[0].attention) }, vibe: { v: two[1].attention, text: minutes(two[1].attention) } } }] });
   // Under the rule the newest delivery ran under: an older rule's result says nothing of this one's.
   const pooled = [mine, theirs].map((all) => { const same = all.filter((x) => x.d.protocol === all[0].d.protocol); return { right: same.reduce((a, x) => a + x.d.solvedOnMain, 0), n: same.reduce((a, x) => a + x.d.n, 0) }; });
-  const unseen = pooled.map((p, i) => plain[i].issues * (1 - p.right / p.n));
-  const upTo = (key, i) => { const [a, b] = ends({}).map((x) => Math.round(x[i][key])).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
+  const rightShare = pooled.map((p) => p.right / p.n);
+  const unseen = rightShare.map((x, i) => plain[i].issues * (1 - x));
+  /** What an hour of attention brings: the issues it covers that come out right. The day's length and the number of machines are not in it. */
+  const anHour = (two) => two.map((x, i) => (60 / x.each) * rightShare[i]);
+  const sure = (o) => { const x = [day(o), ...ends(o)].map((two) => { const [a, b] = anHour(two); return a / b; }); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
+  const perHour = (name, what, two, o) => { const [a, b] = anHour(two); return { name, what, more: true, better: T('gets more done', 'daha çok iş çıkarıyor'), rows: [{ label: '', open: !sure(o), values: { tool: { v: a, text: issuesDone(a) }, vibe: { v: b, text: issuesDone(b) } } }] }; };
+  const upTo = (i) => { const [a, b] = ends({}).map((two) => Math.round(anHour(two)[i])).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
   const between = T(`${HUMAN.slow.hours} to ${HUMAN.quick.hours} hours of attention a day, ${HUMAN.quick.stepSeconds} to ${HUMAN.slow.stepSeconds} seconds a step on the screen`, `günde ${HUMAN.slow.hours}–${comma(String(HUMAN.quick.hours))} saat dikkat, ekranda adım başına ${HUMAN.quick.stepSeconds}–${HUMAN.slow.stepSeconds} saniye`);
   const share = (a, n) => Math.round((1000 * a) / n) / 10;
   // The others the file names are not shown; they still count in the share left wrong, and the note says which one this is.
@@ -294,22 +298,22 @@ export function build(spec, root) {
       ],
     },
     sections: [
-      { title: T('Attention a day, per person', 'Kişi başına günlük ilgi'),
+      { title: T('What one person gets done', 'Bir kişi ne kadar iş çıkarıyor'),
         note: T(
-          `Worked out from the delivery, not measured. Of a day of ${DAY_HOURS} hours a person is taken to give ${HUMAN.typical.hours} hours of attention. ${short}'s day ends at what one machine finishes; vibe coding goes on until that attention is used up.`,
-          `Ölçüm değil, teslimden hesap. ${DAY_HOURS} saatlik günde bir kişinin ${HUMAN.typical.hours} saat dikkatini verebildiği varsayılıyor. ${short} tarafında gün, bir makinenin bitirebildiği işte biter; vibe coding o dikkat tükenene kadar sürer.`),
+          `Worked out from the delivery, not measured: how many issues an hour of one person's attention gets done right. The table below is a whole day, of whose ${DAY_HOURS} hours a person is taken to give ${HUMAN.typical.hours} hours of attention. ${short}'s day ends at what one machine finishes; vibe coding goes on until that attention is used up.`,
+          `Ölçüm değil, teslimden hesap: bir kişinin bir saatlik ilgisiyle biten doğru iş. Alttaki tablo tam bir gün; ${DAY_HOURS} saatin ${HUMAN.typical.hours} saatinde kişinin dikkatini verebildiği varsayılıyor. ${short} tarafında gün, bir makinenin bitirebildiği işte biter; vibe coding o dikkat tükenene kadar sürer.`),
         measures: [
-          aDay(T('As it was delivered', 'Teslimde olduğu gibi'), T('The person does what they did in the delivery and no more.', 'Kişi teslimde ne yaptıysa yalnızca onu yapar.'), plain, {}),
-          aDay(T('When the person tries every result', 'Kişi her sonucu kendisi denerse'), T('Every finished issue is opened and tried once.', 'Biten her iş bir kez açılıp denenir.'), tried, { tried: true }),
+          perHour(T('Issues done right in an hour of attention', 'Bir saatlik ilgiyle biten doğru iş'), T('The person does what they did in the delivery and no more.', 'Kişi teslimde ne yaptıysa yalnızca onu yapar.'), plain, {}),
+          perHour(T('The same, when the person tries every result', 'Aynısı, kişi her sonucu kendisi denerse'), T('Every finished issue is opened and tried once.', 'Biten her iş bir kez açılıp denenir.'), tried, { tried: true }),
         ],
         rows: [
-          row(T('Issues the day covers', 'O günde biten iş'), daily(plain[0].issues), daily(plain[1].issues)),
+          less(T('Attention a day', 'Günlük ilgi'), plain[0].attention, plain[1].attention, minutes),
+          row(T('Issues done right with it', 'Bu ilgiyle biten doğru iş'), daily(plain[0].issues - unseen[0]), daily(plain[1].issues - unseen[1])),
+          less(T('Left wrong that day when nobody tries the results', 'Kimse denemezse o günden yanlış kalan iş'), unseen[0], unseen[1], daily, T(`at the share right in every delivery under its rule: ${pooled[0].right} of ${pooled[0].n}, and ${pooled[1].right} of ${pooled[1].n}`, `aynı kuralla yapılan bütün teslimlerdeki doğruluk oranıyla: ${pooled[0].right} / ${pooled[0].n} ve ${pooled[1].right} / ${pooled[1].n}`)),
           less(T('Attention one issue takes', 'Bir işin istediği ilgi'), plain[0].each, plain[1].each, minutes),
           less(T('The same, the result tried', 'Aynısı, sonuç denenerek'), tried[0].each, tried[1].each, minutes),
           less(T('The same, the issue written by hand too', 'Aynısı, işin metni de elle yazılarak'), written[0].each, written[1].each, minutes),
-          less(T('Left wrong a day when nobody tries the results', 'Kimse denemezse o günden yanlış kalan iş'), unseen[0], unseen[1], daily, T(`at the share right in every delivery under its rule: ${pooled[0].right} of ${pooled[0].n}, and ${pooled[1].right} of ${pooled[1].n}`, `aynı kuralla yapılan bütün teslimlerdeki doğruluk oranıyla: ${pooled[0].right} / ${pooled[0].n} ve ${pooled[1].right} / ${pooled[1].n}`)),
-          row(T('Attention a day, minutes, from a slow to a quick person', 'Günlük ilgi, dakika, yavaş ve hızlı bir kişiyle'), upTo('attention', 0), upTo('attention', 1), { sub: between }),
-          row(T('Issues the day covers, from a slow to a quick person', 'O günde biten iş, yavaş ve hızlı bir kişiyle'), upTo('issues', 0), upTo('issues', 1)),
+          row(T('Issues done right in an hour of attention, from a slow to a quick person', 'Bir saatlik ilgiyle biten doğru iş, yavaş ve hızlı bir kişiyle'), upTo(0), upTo(1), { sub: between }),
         ] },
       { title: T('What it asks of the person', 'Kişiden ne istiyor'), note: T('Waiting is not counted: both sides can notify the person.', 'Beklemek sayılmaz: iki taraf da kişiye bildirim verebilir.'), measures: [
         measure('steps', times, T('Times they step in', 'Kaç kez devreye giriyor'), T('less often', 'daha az'), { what: T('Handing over, answering, trying the app.', 'İş vermek, cevaplamak, uygulamayı denemek.') }),
