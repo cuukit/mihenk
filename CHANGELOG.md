@@ -27,6 +27,12 @@ two runs made under different ones are not compared.
 - `mihenk cache prune` removes the cached dependency versions no task of the
   set needs any more, or with `--set`/`--task` all but those tasks'; until now
   the cache only grew. `--dry-run` lists them.
+- `mihenk regrade --merge-batch <name>` grades the recorded final `main` of
+  every delivery of a run again after a hidden test or a journey was corrected,
+  as `--task` does for single attempts
+  ([docs/merge-batch.md](docs/merge-batch.md), "Grading a delivery again").
+  The standing report counts the second grading. `regrade` now also refuses a
+  task whose title or repository is not the one the run was given.
 
 ## 0.9.0 (24 December 2026)
 

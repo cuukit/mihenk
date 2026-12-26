@@ -124,6 +124,36 @@ then, usually 0, and now reads infra. A Lonca record says how many calls
 failed at the provider and not when, so its repeat reads infra only where
 nothing was merged and no call was answered at all.
 
+### Grading a delivery again
+
+When a hidden test or a journey turns out to refuse a right answer, it is
+corrected in the task set, the batch is admitted again, and the recorded
+deliveries are graded once more; no tool works again and nothing is paid for:
+
+```bash
+mihenk regrade <run> --merge-batch <name> --was <the task repository's revision of the run> --why "…"
+```
+
+- **The same tree, graded the same way.** The final `main` comes from the
+  recorded repository (`world/remote.bundle`) and has to be the commit the
+  record names. Every task whose outcome its hidden tests decided and every
+  journey is graded, with main green, by the code a run uses.
+- **Every repeat of every arm**, whichever way it moves a result. A repeat
+  that is infra was never scored and stays out.
+- **What no hidden test decided stays**: a task that was not merged, not
+  delivered, asked about or voided by a leak is what it was, and a journey
+  that rests on a leaked task still does not count.
+- **Refused** when the issues, the repository, a budget or the batch's tasks
+  are not what the tools were given, when the run was made under other merge
+  rules, when one of its deliveries was stopped or has no record, and when the
+  recorded repository is not the one the record speaks of. A grader that fails
+  is no result: nothing is written.
+- **The record stays.** `merge-batch.json` and everything beside it are
+  untouched. `regrade.json` beside it has both results, the revision and the
+  reason, and `regrade/` the new logs. `mihenk report` shows the run as it was
+  recorded; the standing report counts the second grading
+  ([summary-report.md](summary-report.md)).
+
 ## Figures
 
 Per arm and repeat, never blended into one number:
@@ -481,7 +511,8 @@ and says why.
 **Records** are under `runs/<run>/merge-batches/<name>/<arm>/<repeat>/`:
 `merge-batch.json`, each task's `tasks/<id>/task.json`, `grader.log` and
 `diff.patch`, each journey's `journeys/<id>/journey.json` and `grader.log`
-where the batch has any, the transcripts, the world and the runner's ledger. Whatever
+where the batch has any, the transcripts, the world and the runner's ledger;
+`regrade.json` and `regrade/` only where it was graded again. Whatever
 fails after the arm stopped, `merge-batch.json` is written (every task
 `infra`, with why), the world's files are kept and the clones removed. A merge batch run is recorded
 as a pilot; `report` shows its own figures; `compare`, `--history`,

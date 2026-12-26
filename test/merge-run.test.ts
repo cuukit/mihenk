@@ -79,7 +79,7 @@ describe('what a merge batch is', () => {
       await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'tiny-merge', '--tier', 'full'])).rejects.toThrow(/--tier does not go with merge-batch/);
       await expect(main(['merge-batch', '--arm', 'claude-code/prompted', '--models', 'low', '--merge-batch', 'tiny-merge'])).rejects.toThrow(UsageError);
       await expect(main(['merge-batch', '--arm', 'lonca', '--models', 'low', '--merge-batch', 'nope'])).rejects.toThrow(/nope/);
-      await expect(main(['report', 'x', '--merge-batch', 'tiny-merge'])).rejects.toThrow(/--merge-batch goes with merge-batch or validate/);
+      await expect(main(['report', 'x', '--merge-batch', 'tiny-merge'])).rejects.toThrow(/--merge-batch goes with merge-batch, validate or regrade/);
     } finally {
       delete process.env.MIHENK_TASKS;
     }
