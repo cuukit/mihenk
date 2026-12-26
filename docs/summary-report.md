@@ -69,7 +69,10 @@ What it holds to:
   command names every finished delivery of the same batch that the file leaves out.
 - **A corrected check is said out loud.** A result graded again (`mihenk regrade`,
   docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
-  time, and a note names every result that changed, on whichever side.
+  time, and a note says how many changed on each side and which way. The command names
+  them by task; the page does not, since its reader knows no task by its id.
+- **A note explains a figure on the page.** What a reader cannot see there, such as task
+  ids, versions of a command line or how the benchmark came to a rule, stays out of it.
 - **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be

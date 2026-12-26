@@ -1,5 +1,6 @@
 export function build(spec: Record<string, any>, root: string): any;
 export function leftOut(spec: Record<string, any>, root: string): string[];
+export function regradedResults(spec: Record<string, any>, root: string): string[];
 export const DAY_HOURS: number;
 type Person = { hours: number; stepSeconds: number; reads: number; recalls: number };
 export const HUMAN: Readonly<{ readWpm: number; writeWpm: number; cardWords: number; typical: Person; slow: Person; quick: Person }>;

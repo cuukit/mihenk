@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { gapOf, problems, render } from '../scripts/render-summary.mjs';
-import { asks, attention, build, HUMAN, leftOut, workingDay } from '../scripts/standing-report.mjs';
+import { asks, attention, build, HUMAN, leftOut, regradedResults, workingDay } from '../scripts/standing-report.mjs';
 
 const VIBE = 'claude-code/vibe';
 let root: string;
@@ -197,7 +197,7 @@ describe('the standing report', () => {
     expect(row.values.tool).toMatchObject({ v: 100, note: { en: '1 of 1; 1 tasks still to run' } });
   });
 
-  it('counts a result graded again after its check was corrected, and names what changed on each side', () => {
+  it('counts a result graded again after its check was corrected, and says how many changed on each side', () => {
     attemptsRun('app', { 'app-1': APP, 'app-2': APP }, [
       { task: 'app-1', arm: 'tool-x' }, { task: 'app-1', arm: VIBE, outcome: 'broke-existing' },
       { task: 'app-2', arm: 'tool-x', outcome: 'false-done' }, { task: 'app-2', arm: VIBE },
@@ -210,10 +210,16 @@ describe('the standing report', () => {
     const d = build(spec(), root);
 
     expect(rowOf(d, 'One issue at a time, right').values).toMatchObject({ tool: { en: '2 of 2' }, vibe: { en: '1 of 2' } });
-    const note = d.notes.map((n: any) => n.en).find((n: string) => n.includes('graded a second time'));
-    expect(note).toContain('4 recorded result(s)');
-    expect(note).toContain('app-2, Tool X 1.0: wrong → right; app-1, vibe coding: wrong → right; app-2, vibe coding: right → wrong.');
-    expect(note).not.toContain('app-1, Tool X');
+    const note = d.notes.map((n: any) => n.en).find((n: string) => n.includes('were corrected'));
+    expect(note).toContain('changed 3 results. Tool X 1.0: 1 from wrong to right; vibe coding: 1 from wrong to right and 1 from right to wrong.');
+    expect(regradedResults(spec(), root)).toEqual(['app-2, tool-x #1: false-done, now solved', `app-1, ${VIBE} #1: broke-existing, now solved`, `app-2, ${VIBE} #1: solved, now false-done`]);
+  });
+
+  it('names no task by its id anywhere on the page', () => {
+    regrade('app-1', VIBE, 'false-done', 'solved');
+    put(`app/attempts/app-1/${VIBE}/1/attempt.json`, { status: 'finished', task: 'app-1', arm: VIBE, n: 1, outcome: 'false-done', branch: 'work', wallMs: 1, costUsd: 1, person: { rules: 2, ms: 1, log: looks(1) } });
+
+    expect(JSON.stringify(build(spec(), root))).not.toMatch(/app-1|trap-1/);
   });
 
   it('abuse: a second grading that is not of the attempt beside it is refused', () => {

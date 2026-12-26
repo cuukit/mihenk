@@ -139,16 +139,22 @@ function pairs(root, ids, arm, what, wanted) {
   return { tasks, waiting: [...planned].filter((t) => !tasks.includes(t)).length, tool: tasks.flatMap((t) => at(t, arm)), vibe: tasks.flatMap((t) => at(t, VIBE)), at };
 }
 
-/** What a corrected check changed, by name: a result never changes without the report saying it. */
+const isRight = (o) => o === 'solved' || o === 'asked';
+/** What a corrected check changed. The reader knows no task by its id: how many on each side, and which way. */
 function corrected(as, arm, tool) {
-  const moved = as.filter((a) => a.regraded && a.regraded !== a.outcome);
-  if (!as.some((a) => a.regraded)) return [];
-  const word = (o) => ({ solved: T('right', 'doğru'), asked: T('asked', 'sordu') })[o] ?? T('wrong', 'yanlış');
-  const one = (a, lang) => `${a.task}, ${a.arm === arm ? say(tool, lang) : say(T('vibe coding', 'vibe coding'), lang)}: ${say(word(a.regraded), lang)} → ${say(word(a.outcome), lang)}`;
-  const many = as.filter((a) => a.regraded).length;
+  const moved = as.filter((a) => a.regraded && isRight(a.regraded) !== isRight(a.outcome));
+  if (!moved.length) return [];
+  const side = (mine, name) => {
+    const of = moved.filter((a) => (a.arm === arm) === mine);
+    const [up, down] = [of.filter((a) => isRight(a.outcome)).length, of.filter((a) => !isRight(a.outcome)).length];
+    const parts = [...(up ? [T(`${up} from wrong to right`, `${up} sonuç yanlıştan doğruya`)] : []), ...(down ? [T(`${down} from right to wrong`, `${down} sonuç doğrudan yanlışa`)] : [])];
+    return parts.length ? [T(`${say(name, 'en')}: ${parts.map((x) => x.en).join(' and ')}`, `${say(name, 'tr')}: ${parts.map((x) => x.tr).join(' ve ')}`)] : [];
+  };
+  const sides = join2([...side(true, tool), ...side(false, 'vibe coding')]);
+  const n = moved.length;
   return [T(
-    `${many} recorded result(s) were graded a second time, on both sides, after a check of their task was corrected; no tool worked again. ${moved.length ? `Changed: ${moved.map((a) => one(a, 'en')).join('; ')}.` : 'None changed.'}`,
-    `${many} kayıtlı sonuç, görevlerindeki bir kontrol düzeltildikten sonra iki taraf için de yeniden puanlandı; hiçbir araç yeniden çalışmadı. ${moved.length ? `Değişen: ${moved.map((a) => one(a, 'tr')).join('; ')}.` : 'Hiçbiri değişmedi.'}`,
+    `Some of our own tests were wrong and were corrected for both sides, which changed ${n} ${n === 1 ? 'result' : 'results'}. ${sides.en}.`,
+    `Kendi testlerimizden bazıları hatalıydı; iki taraf için de düzeltildi ve ${n} sonuç değişti. ${sides.tr}.`,
   )];
 }
 
@@ -220,6 +226,16 @@ export function workingDay(d, a, { h = HUMAN.typical, trying = 0, writing = fals
   return { each, issues, attention: issues * each };
 }
 
+const isGap = (t) => t.set === 'trap' || t.expect === 'asked';
+/** The issues given one at a time and the gaps, each with the attempts of both sides. */
+function singles(spec, root) {
+  const arm = spec.tool.arm;
+  return {
+    one: pairs(root, spec.app, arm, 'one issue in the running app', (t) => !isGap(t) && t.browser === true),
+    gap: pairs(root, spec.gaps, arm, 'the gaps', isGap),
+  };
+}
+
 /** The data of templates/summary-report.html, from the report file and the records it names. */
 export function build(spec, root) {
   for (const k of ['date', 'tool', 'taskset', 'delivery', 'app', 'gaps', 'verdict']) if (!spec[k]) throw new Error(`the report file has no "${k}"`);
@@ -228,9 +244,7 @@ export function build(spec, root) {
   const theirs = deliveries(root, spec.delivery.vibe, VIBE);
   const [l, v] = [mine[0].d, theirs[0].d];
   if (l.n !== v.n || mine[0].batch !== theirs[0].batch) throw new Error('the two sides did not deliver the same batch');
-  const isGap = (t) => t.set === 'trap' || t.expect === 'asked';
-  const one = pairs(root, spec.app, arm, 'one issue in the running app', (t) => !isGap(t) && t.browser === true);
-  const gap = pairs(root, spec.gaps, arm, 'the gaps', isGap);
+  const { one, gap } = singles(spec, root);
   const right = (as) => count(as, (a) => a.outcome === 'solved');
   const big = [tookDelivery(l), tookDelivery(v)];
   const small = [tookOne(one.tool), tookOne(one.vibe)];
@@ -327,13 +341,19 @@ export function build(spec, root) {
       }) },
     ],
     notes: [
-      T('The person is played by a model that tries an app much faster than anyone would, so how often they step in says more than how long they work. Writing the issues is not counted on either side.', 'Kişiyi, uygulamayı bir insandan çok daha hızlı deneyen bir model oynuyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. İş metinlerini yazmak iki tarafta da sayılmadı.'),
-      T('The model that plays the person is left out of the cost.', 'Kişiyi oynatan model maliyete dahil değil.'),
+      T('A model plays the person and tries an app much faster than anyone would, so how often they step in says more than how long they work. Its own cost is left out.', 'Kişiyi bir model oynuyor ve uygulamayı bir insandan çok daha hızlı deniyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. Bu modelin kendi maliyeti sayılmadı.'),
+      T('Writing the text of an issue is counted only in the row that says so.', 'İşin metnini yazmak yalnızca bunu söyleyen satırda sayıldı.'),
       ...corrected([...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe], arm, spec.tool.name),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),
   };
+}
+
+/** The results a corrected check changed, by task: for whoever makes the report, not for its page. */
+export function regradedResults(spec, root) {
+  const { one, gap } = singles(spec, root);
+  return [...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe].filter((a) => a.regraded && a.regraded !== a.outcome).map((a) => `${a.task}, ${a.arm} #${a.n}: ${a.regraded}, now ${a.outcome}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -348,6 +368,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const data = build(spec, root);
   writeFileSync(outPath, render(readFileSync(join(here, 'templates', 'summary-report.html'), 'utf8'), data));
   for (const r of data.stone.rows) console.log(`${r.name.en}: ${r.values.tool.v}% and ${r.values.vibe.v}%`);
+  for (const x of regradedResults(spec, root)) console.log(`graded again: ${x}`);
   for (const x of leftOut(spec, root)) console.warn(`not in the report: ${x}`);
   console.log(`wrote ${outPath}`);
 }
