@@ -36,24 +36,25 @@ node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
   "app": ["<run id>"],
   "gaps": ["<run id>"],
   "gapNames": { "<task id>": { "en": "What counts as a sale", "tr": "…" } },
-  "runNotes": { "<run id>": { "en": "what was different in this delivery", "tr": "…" } },
   "verdict": { "en": "One or two sentences, written after reading the figures.", "tr": "…" },
   "notes": [{ "en": "What a reader needs to know about these runs.", "tr": "…" }]
 }
 ```
 
 `runs` names the folder of the runs, from the file's own place; without it, the folder
-above (`runs/reports/` lies in `runs/`). `taskset`
+above (`runs/reports/` lies in `runs/`). `app` and `gaps` list runs that hold both sides;
+`{ "tool": [...], "vibe": [...] }` names each side's own runs instead, and is refused when a
+task differed between them. `taskset`
 is the task set the runs used, from the folder of the runs: the length of its issues is read there. `subtitle`, `tool.sub` and `footer` are optional.
 
 | Section | Rows |
 |---|---|
-| The scores | app delivery, one issue in the running app, asking about a gap |
-| What it asks of the person | how often they step in, how long they work; waiting is not counted |
-| Time and cost | until the work is done, what the tool spent |
-| A team of 7 over 6 months | work delivered right as far as a person's attention reaches, worked out from the newest delivery (below, "The team and its attention") |
-| Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
-| The gaps, one by one | attempts that asked before writing code |
+| The scores | the connected tasks of the app delivery, separate tasks in an app that already works, asking when a task is unclear |
+| Checks on the finished app | user journeys that work from start to finish, the connected tasks right over all runs, the tests the project already had |
+| What the same attention gets done | a line per side: minutes of the person's attention against tasks done right, through the delivery, with the tool's results unchecked and checked |
+| What it asks of the person | how often they step in, and their attention for the connected tasks at average human speed (below, "The person's attention"); waiting is not counted |
+| Time and cost | from giving the work to the finished result, what the model's use cost |
+| The unclear tasks, one by one | how many times the tool asked before writing code |
 
 What it holds to:
 
@@ -61,26 +62,56 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
-- **The team is a projection and says so.** A report file can change neither the team nor
-  what a person is taken to give, and the projection carries every weakness of the one
-  delivery it is worked out from.
+- **The person's attention is worked out, not measured, and says so.** A report file cannot
+  change what a person is taken to give, and the figure carries every weakness of the
+  deliveries it is worked out from.
+- **Time, cost and attention are averages, not the newest run's.** How often a tool asks
+  swings from run to run: one delivery that happened to ask nothing would make the person's
+  part look many times smaller than it is. So these figures average every named delivery
+  under the rule *and* the setting of the newest, and the page says how many runs that is.
+  Another setting is another thing to measure and is not averaged in.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
-- **The newest delivery is shown, not the best.** The earlier ones named in the file stand
-  below it, and the command names every finished delivery of the same batch that the
-  file leaves out.
+- **The score is the newest delivery's, not the best one's.** Name the earlier ones in the file as
+  well: they have no row of their own, but they count in the row of all runs together, and the
+  command names every finished delivery of the same batch that the file leaves out.
+- **A corrected check counts for both sides.** A result graded again (`mihenk regrade`,
+  docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
+  time. The command names every result that changed; the record beside the attempt and the
+  task set's history keep why.
+- **A note explains a figure on the page.** Its reader wants to know what the figures mean,
+  not how the benchmark was made: task ids, corrected checks, versions of a command line
+  and differences between runs stay out of it. A difference that would change how a figure
+  is read is not a note's job: measure again, so that there is none.
+- **Written for someone who knows neither tool.** The page calls a thing by one name
+  throughout: a *task*, never also an issue or a job; *attention* for the person's part (in
+  Turkish the person's time, "süre"); *check* for trying a result. That a model played the
+  person, and who makes the benchmark, stand at the top and not in a footnote. Each side says in one line what its person does. A whole
+  share has no decimals and stands beside its count (8 of 8). A figure worked out rather
+  than measured is rounded, with "~" before how many times apart the sides are. Before a new
+  wording is published, give the page to a reader who has seen neither it nor this file, ask
+  what each line says, and change the lines they misread.
 - **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be
   made from what is there, and it says how many tasks are still to run.
 
-### The team and its attention
+### The person's attention
 
-Seven people, six months of 21 working days, a machine each and work always waiting. At
-the bare pace of a delivery vibe coding would have its person step in every minute and a
-half for eight hours, which nobody can do. So the section asks how much attention one
-issue takes, and how far a day's attention reaches.
+A person's attention is what runs out first, and the two sides spend very different amounts
+of it on the same work: minutes for the connected tasks, side by side.
 
-**Counted from the record of the newest delivery:** the issues handed over, the steps of
+The `reach` chart sets the two sides beside each other over the same minutes, which end
+where the slower side's own delivery ends. It says it is the person's time and not the
+clock, and how long the tool itself would need on one computer.
+
+**It is not made into tasks a day or an hour.** Independent checks of an earlier version
+that did so found that no record here carries such a figure. It rests on the hours a person
+gives and on a queue of ready tasks that never empties, both assumed; the tool's side rests
+on how quick the few deliveries on record were; and the person a model plays tries each result briefly,
+where someone who tries everything the task asks needs several times as long. A figure for a
+day needs people, timed.
+
+**Counted from the record of every averaged delivery:** the issues handed over, the steps of
 every look at the app, the words of the agent's last message before each look, the words
 of the cards and of the person's answers, and the length of the issues.
 
@@ -90,31 +121,25 @@ of the cards and of the person's answers, and the length of the issues.
 |---|---|
 | reading at 238 words a minute | [Brysbaert 2019](https://www.gwern.net/doc/psychology/linguistics/2019-brysbaert.pdf), 190 studies |
 | writing one's own text at 19 words a minute | Karat et al. 1999, as cited in [Words per minute](https://en.wikipedia.org/wiki/Words_per_minute) |
-| at most 5.6 of 8 hours: work degrades above 70% utilization | [Cummings and Mitchell 2008](https://dttlab.edublogs.org/files/2014/04/Predicting-Controller-Capacity-in-Supervisory-Control-of-Mulitple-UAVs-25vk1sg.pdf) |
-| at least 2 of 8 hours: developers' hands-on share of the day is 25 to 30% | [Microsoft](https://commandline.microsoft.com/?p=40) |
-| 4 hours in the main figure | assumed, about halfway |
 | 12 seconds a step on the screen, tried from 5 to 25 | assumed; the bare hand and eye movements alone are about 3 |
 | half of the issue read again at each look | assumed |
 | 250 words a card, where the record does not hold its length | assumed |
 
-How many issues one person has going at once follows the operator fan-out of
-[Olsen and Goodrich](https://faculty.cs.byu.edu/~mike/mikeg/papers/OlsenGoodrichPERMIS2003.pdf):
-the time the agent works alone plus the attention it takes, over the attention it takes.
+**The figure is given twice.** As it was delivered, the tool's person hands the work over,
+answers its questions and tries nothing, which leaves the wrong results unseen: the row of all runs
+together says how often there are any. When the person tries every result, each costs what a look cost in the
+vibe coding delivery. Writing the issue's text by hand takes the same on both sides, and
+far more than the rest; a row says what it does to one issue.
 
-**The two sides are held by different things.** A tool that works on its own is also held
-by its machine, one delivery at a time. Vibe coding may open as many sessions as its
-person can follow, which is to its advantage. In the main figure the tool's person
-looks at every result once, at what a look cost in the vibe coding delivery; a row says
-what it would be without.
-
-**Left out, and why the figure is an upper end:** working memory holds [three to five
+**Left out:** working memory holds [three to five
 things](https://pmc.ncbi.nlm.nih.gov/articles/PMC2864034), attention sags after [20 to 30
 minutes](https://par.nsf.gov/servlets/purl/10577735) of the same watching, and work that is
 broken up costs [stress and effort](https://www.interruptions.net/literature/Mark-CHI08.pdf).
 Leave, illness, meetings and the difference between people are not in it either.
 
-The row from a slow to a quick person says how far the assumptions carry the figure. Where
-the two sides' ranges meet, the page writes "no clear difference" in place of a number.
+The note with a quick and a slow person says how far the assumptions carry the figure.
+Where the two sides do not differ the same way round with each of them, the page writes
+"no clear difference" in place of a number.
 
 ## The data
 
@@ -125,13 +150,14 @@ the two sides' ranges meet, the page writes "no clear difference" in place of a 
 | `title`, `subtitle` | The header. |
 | `labels` | Only to replace the page's own fixed words, which it has in English and Turkish: `theme`, `language`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
-| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
-| `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `note` (the counts behind it). `v: null` is drawn as not measured. |
+| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. `paint` names the colour instead: `claude` is Claude's orange, `lonca` Lonca's violet. |
+| `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `count` (shown under the share: "8 of 8"), `note` (in the tooltip). `v: null` is drawn as not measured. |
 | `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
 
 A measure is a figure with no reference of its own (time, cost, how often a person steps
-in). Less is better unless it has `more: true`; the measures of one section all go the
+in). `better` may hold `{name}` where the side's name belongs in it. `rough: true` marks an
+estimate: its gap is a whole number with "~", and none below one and a half times. Less is better unless it has `more: true`; the measures of one section all go the
 same way. It has `name`, `what`, `better` (what the better side is: "is faster"), `zero` (the word where the better side needed none) and `rows`, each `label`
 and `values` for exactly two series, `v` (a number from zero up) and `text` (how it reads).
 The page draws the two sides from one zero and writes how many times apart they are in
@@ -165,6 +191,11 @@ Every chart has `type`, `title`, `subtitle` and `data`; `max` fixes the scale an
 | `interval` | per series `v`, and `lo` and `hi` when an interval was measured | a task score with its interval |
 | `segments` | `kinds` (`id`, `name`, `tone`: `good`, `critical`, `warning`, `neutral`) and per series `parts` (`kind`, `v`) | how attempts ended |
 | `trend` | `series` (whose colour), and points `name`, `v`, `label` in order | one tool over its versions |
+| `reach` | `x` (the name of the horizontal axis), `unit`, and lines, each a series `id`, a `label` and `at`: the one point that was delivered, `[minutes, tasks]` | how much the same attention gets done |
+
+A `reach` line starts at nothing and goes through its point: solid up to it, dashed where the
+rate is carried on, to the point of the side that needed the most. A file gives the point
+only, so it cannot draw a line nobody delivered. One series may have several lines.
 
 A series with `v: null` is drawn as "—": it was not measured. Say in the subtitle
 which direction is better when it is the lower one.

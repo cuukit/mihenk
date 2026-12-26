@@ -50,6 +50,22 @@ describe('the summary report', () => {
     expect(() => render(template, row)).toThrow(/"nobody" is not a series/);
   });
 
+  it('abuse: a line of the reach chart goes through one delivered point above zero, and nothing else', () => {
+    const withLine = (d: object): string[] => problems({ title: 't', series: [{ id: 'a', name: 'A' }], sections: [{ title: 's', charts: [{ type: 'reach', title: 'Tasks', x: 'Minutes', unit: 'min', data: [{ id: 'a', label: 'A', at: [4, 8], ...d }] }] }] });
+
+    expect(withLine({})).toEqual([]);
+    for (const at of [[0, 8], [4, 0], [4], [4, 8, 12], [4, Infinity], ['4', 8], undefined]) expect(withLine({ at }).join()).toContain('goes through one point');
+    expect(withLine({ label: '' }).join()).toContain('needs a label');
+    expect(withLine({ id: 'nobody' }).join()).toContain('"nobody" is not a series');
+  });
+
+  it('abuse: a paint the page does not know is refused, so no file can put its own style in', () => {
+    const painted = (paint: unknown): string[] => problems({ title: 't', series: [{ id: 'a', name: 'A', paint }] });
+
+    for (const paint of ['lonca', 'claude']) expect(painted(paint)).toEqual([]);
+    for (const paint of ['', 'red', 'claude);}', ['claude'], null]) expect(painted(paint).join()).toContain('paint is one of');
+  });
+
   it('refuses a fifth series, which would repeat a colour', () => {
     const data = sample();
     data.series.push({ id: 'd', name: 'D' }, { id: 'e', name: 'E' });
