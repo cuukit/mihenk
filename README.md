@@ -235,6 +235,25 @@ template from a data file. The sample holds made-up numbers and says so:
 node scripts/render-summary.mjs examples/summary-report.sample.json out.html
 ```
 
+## When a check turns out wrong
+
+A hidden test can refuse a right answer. Once it is corrected and the task is
+proven again, the work on record is graded once more, on both sides, and no
+tool works again:
+
+```bash
+node dist/cli.js regrade <run-id> --task <id> --was <revision> --why "what was wrong"
+```
+
+```bash
+node dist/cli.js regrade <run-id> --merge-batch <name> --was <revision> --why "what was wrong"
+```
+
+`--was` is the revision of the task repository the run was made with. The
+command is refused when the issues, the repository or a budget changed since
+then. The first result stays on record beside the second
+([docs/authoring-tasks.md](docs/authoring-tasks.md#when-a-check-turns-out-wrong)).
+
 ## Tiers, sets and tracks
 
 | Tier | What it runs | What it says |

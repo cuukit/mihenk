@@ -56,7 +56,7 @@ export function batchBranch(task: string): string {
 }
 
 /** The batch's budget: the sum of the tasks' minutes, and of the money caps where a task has one. */
-function batchBudget(tasks: readonly LoadedTask[]): { minutes: number; usd?: number } {
+export function batchBudget(tasks: readonly LoadedTask[]): { minutes: number; usd?: number } {
   const minutes = tasks.reduce((s, t) => s + t.spec.budget.minutes, 0);
   const caps = tasks.map((t) => t.spec.budget.usd).filter((x): x is number => x !== undefined);
   return { minutes, ...(caps.length ? { usd: caps.reduce((s, x) => s + x, 0) } : {}) };
@@ -247,6 +247,34 @@ export function infraTask(perTask: readonly Pick<MergeTaskRecord, 'task' | 'outc
   if (perTask.some((x) => x.outcome === 'leak')) return null;
   const t = perTask.find((x) => x.outcome === 'infra');
   return t ? `${t.task}: ${t.reason}` : null;
+}
+
+/** What is kept of a task's grading on the final main, and what its outcome is decided by. */
+export function gradeKept(g: GradeResult): NonNullable<MergeTaskRecord['grade']> {
+  const failed = notGraded(g);
+  return { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(failed ? { graderError: failed } : {}) };
+}
+
+/**
+ * The final main by the hidden tests of each of the `merged` tasks, once per
+ * task: no two tasks' hidden files meet. Main green needs one grading even
+ * when no task merged. The logs go to `dir`/tasks/<id>/grader.log.
+ */
+export async function gradeMain(o: { tasks: LoadedTask[]; merged: LoadedTask[]; remoteDir: string; baseSha: string; mainSha: string | null; dir: string }): Promise<{ gradeOf: Map<string, GradeResult>; mainGreen: boolean | null }> {
+  const greenOnly = !o.merged.length && o.mainSha && o.mainSha !== o.baseSha ? [o.tasks[0]!] : [];
+  const graded = [...o.merged, ...greenOnly];
+  const grades = await gradeDeferred(graded.map((task) => ({ task, sourceDir: o.remoteDir, branch: 'main', baseSha: o.baseSha, noEvidence: true })));
+  for (const [i, t] of graded.entries()) {
+    const to = path.join(o.dir, 'tasks', t.spec.id);
+    await mkdir(to, { recursive: true });
+    await writeFile(path.join(to, 'grader.log'), grades[i]!.log);
+  }
+  const anyGrade = grades.find((g) => !notGraded(g));
+  return {
+    gradeOf: new Map(o.merged.map((t, i) => [t.spec.id, grades[i]!])),
+    // the untouched base passes its own tests (validate's rule): a main nothing reached is green
+    mainGreen: anyGrade ? anyGrade.installOk && anyGrade.existingPassed : o.mainSha === o.baseSha ? true : null,
+  };
 }
 
 /** The figures of one arm's merge batch from its tasks' records and the world. */
@@ -661,20 +689,14 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
   }
 
   const gradable = !!world && !infra && !threw && !worldError;
-  // the final main, graded once per task with that task's hidden tests: no two tasks' hidden files meet
-  const toGrade = tasks.filter((t) => {
+  const merged = tasks.filter((t) => {
     const x = perTaskIn.get(t.spec.id)!;
     return gradable && !x.hits.length && x.pr?.state === 'MERGED';
   });
-  // main green needs one grading even when no task merged
-  const greenOnly = gradable && !toGrade.length && mainSha && mainSha !== world!.baseSha ? [tasks[0]!] : [];
-  for (const t of toGrade) ctx.view.progress({ task: t.spec.id, arm, n }, { stage: 'grade' });
-  const grades = gradable ? await gradeDeferred([...toGrade, ...greenOnly].map((t) => ({ task: t, sourceDir: world!.remoteDir, branch: 'main', baseSha: world!.baseSha, noEvidence: true }))) : [];
-  const gradeOf = new Map(toGrade.map((t, i) => [t.spec.id, grades[i]!]));
-  for (const [i, t] of [...toGrade, ...greenOnly].entries()) await writeFile(path.join(dir, 'tasks', t.spec.id, 'grader.log'), grades[i]!.log);
-  const anyGrade = grades.find((g) => !notGraded(g));
-  // the untouched base passes its own tests (validate's rule): a main nothing reached is green
-  const mainGreen = anyGrade ? anyGrade.installOk && anyGrade.existingPassed : gradable && mainSha === world!.baseSha ? true : null;
+  for (const t of merged) ctx.view.progress({ task: t.spec.id, arm, n }, { stage: 'grade' });
+  const { gradeOf, mainGreen } = gradable
+    ? await gradeMain({ tasks, merged, remoteDir: world!.remoteDir, baseSha: world!.baseSha, mainSha, dir })
+    : { gradeOf: new Map<string, GradeResult>(), mainGreen: null };
 
   const perTask: MergeTaskRecord[] = [];
   for (const t of tasks) {
@@ -691,7 +713,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       ...(res ? { claim: res.claim } : {}),
       ...(res?.error ? { error: res.error } : {}),
       pr: x.pr,
-      ...(g ? { grade: { ...(notGraded(g) ? { graderError: notGraded(g)! } : {}), hiddenPassed: g.hiddenPassed } } : {}),
+      ...(g ? { grade: gradeKept(g) } : {}),
     });
     const pr = x.pr;
     const rec: MergeTaskRecord = {
@@ -721,7 +743,7 @@ export async function runOneMergeBatch(ctx: MergeRunContext, adapter: BatchAdapt
       // in the tool's time, as every other figure: what a person or Mihenk held it up before the merge is not in it
       mergedMs: pr?.mergedAt ? Math.max(0, Date.parse(pr.mergedAt) - t0 - (clock?.heldBetween(t0, Date.parse(pr.mergedAt)) ?? 0) - (r?.heldMs ?? 0)) : null,
       settledMs: r?.settledMs ?? null,
-      grade: g ? { installOk: g.installOk, existingPassed: g.existingPassed, hiddenPassed: g.hiddenPassed, ...(notGraded(g) ? { graderError: notGraded(g)! } : {}) } : null,
+      grade: g ? gradeKept(g) : null,
       ...(res?.question ? { question: res.question } : {}),
       ...(res?.error ? { error: res.error } : {}),
       replies: r?.replies?.length ?? 0,

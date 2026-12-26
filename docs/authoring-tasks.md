@@ -404,6 +404,12 @@ way would fail it. In particular, when it:
 - is a snapshot of output that legitimately differs between correct
   solutions;
 - is flaky, slow, or needs the network, a clock or a machine-specific path;
+- takes one way of writing the app's own words for the only one: straight or
+  typographic quotes and apostrophes say the same. What somebody typed is
+  another matter, and has to come back to the letter;
+- takes for granted that the app starts with nothing of what the issue adds,
+  where the issue only says that it doesn't need any. The check puts aside
+  what it finds and counts its own;
 - lies in the repository already and pins the exact form of a record the issue
   extends (`toEqual` on an order whose lines may now say what was paid): a
   right change updates it. Name that file in `unprotected`, and let one
@@ -432,6 +438,18 @@ mihenk regrade <run> --task <id> --was <the task repository's revision of the ru
   has both results, the revision and the reason. `mihenk report` shows the run
   as it was recorded; the standing report counts the second grading and names
   each result it changed.
+
+The checks of a merge batch, its tasks' hidden tests and its journeys, are
+corrected and proven the same way (`validate --merge-batch`). Its deliveries
+are then graded again whole:
+
+```bash
+mihenk regrade <run> --merge-batch <name> --was <the task repository's revision of the run> --why "…"
+```
+
+It takes the recorded final `main` of every repeat of every arm and grades it
+as the run did, by every task's hidden tests and every journey
+([merge-batch.md](merge-batch.md), "Grading a delivery again").
 
 ## Synthetic tasks
 
@@ -509,7 +527,7 @@ grade: { hidden: [node, --test, --test-concurrency=1, "hidden-tests/*.browser.mj
 They start the branch's app on a free port, wait until it answers, open it
 in headless Chromium and stop it, whatever happens. The open task set keeps
 one helper for that, `helpers/app.mjs`; copy it, unchanged, into the task's
-`hidden/hidden-tests/`. Give the files a name the repository's own test
+`hidden/hidden-tests/`, and any other file of `helpers/` a test needs with it. Give the files a name the repository's own test
 runner does not pick up.
 
 - **Nothing waits for a fixed time.** Expectations retry until they hold

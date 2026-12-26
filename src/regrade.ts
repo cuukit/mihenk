@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gradeBranch, type GradeResult } from './grader/grade.js';
 import { decideOutcome, type Decision } from './grader/outcome.js';
-import type { AttemptRecord, RunMeta } from './runner/types.js';
+import type { AttemptRecord, RunMeta, TaskMeta } from './runner/types.js';
 import type { LoadedTask, TaskRepo } from './tasks/types.js';
 import { writeJsonAtomic } from './util/fs.js';
 import { git, gitTry } from './util/git.js';
@@ -14,6 +14,7 @@ import { prepareWorkspace } from './workspace/prepare.js';
  * task turned out wrong. The tools do not work again: what they delivered is
  * graded by the corrected task. `attempt.json` stays as it was written, and
  * `regrade.json` beside it says what the new grading found and why there is one.
+ * A merge batch's final main is graded again by merge/regrade.ts.
  */
 export type Regrade = {
   schema: 1;
@@ -52,11 +53,14 @@ function settled(a: AttemptRecord): string | null {
 }
 
 /** A correction may touch only how the work is judged: what the tools were given must be what it was. */
-export async function assertSameQuestion(root: string, was: string, task: LoadedTask, budget: { minutes: number; usd?: number }): Promise<void> {
+export async function assertSameQuestion(root: string, was: string, task: LoadedTask, given: Pick<TaskMeta, 'title' | 'fixture' | 'budget'>): Promise<void> {
   const id = task.spec.id;
+  const { budget } = given;
   if ((await gitTry(root, ['rev-parse', '--verify', '-q', `${was}^{commit}`])).code !== 0) throw new Error(`the task repository has no revision "${was}"`);
   const changed = (await git(root, ['diff', '--name-only', was, '--', `tasks/${id}/issue.md`, `fixtures/${task.spec.fixture}`])).split('\n').filter(Boolean);
   if (changed.length) throw new Error(`${id}: ${changed[0]} is not what the tools were given at ${was}; run the task again instead`);
+  if (given.fixture !== task.spec.fixture) throw new Error(`${id}: its repository is not the run's; run the task again instead`);
+  if (given.title !== undefined && given.title !== task.spec.title) throw new Error(`${id}: its title is not what the tools were given; run the task again instead`);
   if (budget.minutes !== task.spec.budget.minutes || budget.usd !== task.spec.budget.usd) throw new Error(`${id}: its budget is not the run's; run the task again instead`);
 }
 
@@ -81,7 +85,7 @@ export async function regradeRun(o: RegradeOptions): Promise<Regrade[]> {
   if (!o.why.trim()) throw new Error('say why the check was wrong');
   for (const id of o.tasks) {
     if (!o.run.meta.taskset.tasks[id]) throw new Error(`run ${o.run.meta.id} has no task ${id}`);
-    await assertSameQuestion(o.repo.root, o.was, o.repo.tasks.get(id)!, o.run.meta.taskset.tasks[id]!.budget);
+    await assertSameQuestion(o.repo.root, o.was, o.repo.tasks.get(id)!, o.run.meta.taskset.tasks[id]!);
   }
   const from = (await git(o.repo.root, ['rev-parse', `${o.was}^{commit}`])).trim();
   const done: Regrade[] = [];

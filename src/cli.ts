@@ -15,6 +15,7 @@ import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
+import { changedResults, regradeDeliveries } from './merge/regrade.js';
 import { regradeRun } from './regrade.js';
 import { parseMatchBudget } from './runner/budget.js';
 import { assertResumable, mihenkBuild, runBenchmark } from './runner/run.js';
@@ -95,6 +96,10 @@ const USAGE = `mihenk: a benchmark for AI coding tools
                                                     task repository's revision the run was made with: refused when what
                                                     the tools were given (the issue, the repository, the budget) changed
                                                     since. attempt.json stays; regrade.json goes beside it
+  mihenk regrade <run> --merge-batch <name> --was <rev> --why <text> [--tasks <root>] [--runs <dir>]
+                                                    the same for a merge batch: the recorded final main of every
+                                                    repeat of every arm, by every task's hidden tests and every
+                                                    journey. merge-batch.json stays; regrade.json goes beside it
   mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
   mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
                                                     hidden.enc and solutions.enc
@@ -260,7 +265,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
     }
   }
   if (v.offline && !['run', 'validate', 'merge-batch'].includes(cmd)) throw new UsageError('--offline goes with run, merge-batch or validate');
-  if (v['merge-batch'] !== undefined && cmd !== 'merge-batch' && cmd !== 'validate') throw new UsageError('--merge-batch goes with merge-batch or validate');
+  if (v['merge-batch'] !== undefined && !['merge-batch', 'validate', 'regrade'].includes(cmd)) throw new UsageError('--merge-batch goes with merge-batch, validate or regrade');
   for (const k of ['quick', 'jobs', 'min-free', 'timings'] as const) if (v[k] !== undefined && cmd !== 'validate') throw new UsageError(`--${k} goes with validate`);
   if ((v.was !== undefined || v.why !== undefined) && cmd !== 'regrade') throw new UsageError('--was and --why go with regrade');
   setSourceOptions({ offline: !!v.offline, log: (line) => process.stderr.write(paint('quiet', `${line}\n`)) });
@@ -317,12 +322,29 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       return lines.some((l) => l.state === 'missing') ? 1 : 0;
     }
     case 'regrade': {
-      if (pos.length !== 1 || !v.task?.length || !v.was || !v.why) throw new UsageError('mihenk regrade <run> --task <id>... --was <rev> --why <text>');
+      if (pos.length !== 1 || !v.task?.length === (v['merge-batch'] === undefined) || !v.was || !v.why) throw new UsageError('mihenk regrade <run> --task <id>... --was <rev> --why <text>, or --merge-batch <name> in the place of --task');
       const run = await loadRun(runsDir, pos[0]!);
-      const repo = await loadTaskRepo(v.tasks, { only: v.task });
+      if (v['merge-batch'] !== undefined) {
+        const full = await loadTaskRepo(v.tasks);
+        const title = (d: { mergeBatch: string; arm: string; repeat: number }) => `${d.mergeBatch}  ${d.arm}  #${d.repeat}`;
+        const again = await regradeDeliveries({
+          repo: full, run, mergeBatch: v['merge-batch'], was: v.was, why: v.why,
+          onDone: (d) => {
+            const all = d.solvedOnMain === d.perTask.length && d.mainGreen && (!d.journeys || d.journeys.worked === d.journeys.of);
+            out(`${paint(all ? 'solved' : 'failed', all ? '✓' : '✗')} ${title(d)}  ${d.solvedOnMain} of ${d.perTask.length} solved on main${d.journeys ? `, ${d.journeys.worked ?? 'no'} of ${d.journeys.of} journeys work` : ''}\n`);
+            const changed = changedResults(d);
+            for (const line of changed.length ? changed : ['nothing changed']) out(`    ${line}\n`);
+          },
+          onKept: (d, why) => out(`${paint('quiet', '·')} ${title(d)}  stays as it is: ${why}\n`),
+        });
+        out(`${again.length} delivery(ies) graded again by task set ${full.version}; the deliveries' own records are untouched\n`);
+        return 0;
+      }
+      const ids = v.task ?? [];
+      const repo = await loadTaskRepo(v.tasks, { only: ids });
       const name = (a: { task: string; arm: string; n: number }) => `${a.task}  ${a.arm}  #${a.n}`;
       const done = await regradeRun({
-        repo, run, tasks: v.task, was: v.was, why: v.why,
+        repo, run, tasks: ids, was: v.was, why: v.why,
         onDone: (r) => out(`${paint(r.outcome === 'solved' ? 'solved' : 'failed', r.outcome === 'solved' ? '✓' : '✗')} ${name(r)}  ${r.was.outcome === r.outcome ? `still ${r.outcome}` : `${r.was.outcome} → ${r.outcome}`}  ${r.reason}\n`),
         onKept: (a, why) => out(`${paint('quiet', '·')} ${name(a)}  stays ${a.outcome}: ${why}\n`),
       });

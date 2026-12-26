@@ -76,8 +76,10 @@ What it holds to:
   command names every finished delivery of the same batch that the file leaves out.
 - **A corrected check counts for both sides.** A result graded again (`mihenk regrade`,
   docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
-  time. The command names every result that changed; the record beside the attempt and the
-  task set's history keep why.
+  time. For a delivery that is what was solved, the journeys, the project's own tests and
+  its part in the row of all runs together. The command names every result that changed, a
+  delivery's tasks and journeys one by one; the record beside the attempt or the delivery
+  and the task set's history keep why.
 - **A note explains a figure on the page.** Its reader wants to know what the figures mean,
   not how the benchmark was made: task ids, corrected checks, versions of a command line
   and differences between runs stay out of it. A difference that would change how a figure

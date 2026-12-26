@@ -46,7 +46,7 @@ beforeEach(async () => {
   const repo = await loadTaskRepo(set, { only: [ID] });
   const task = repo.tasks.get(ID)!;
   const meta = fakeMeta({ id: 'run-1', status: 'finished' });
-  meta.taskset = { ...meta.taskset, tasks: { [ID]: { hash: 'old', title: ID, set: 'dev', expect: 'solved', fixture: task.spec.fixture, tags: task.spec.tags, budget: task.spec.budget } } };
+  meta.taskset = { ...meta.taskset, tasks: { [ID]: { hash: 'old', title: task.spec.title, set: 'dev', expect: 'solved', fixture: task.spec.fixture, tags: task.spec.tags, budget: task.spec.budget } } };
   await mkdir(path.join(runs, 'run-1'), { recursive: true });
   await writeFile(path.join(runs, 'run-1', 'run.json'), JSON.stringify(meta));
 });
@@ -97,6 +97,19 @@ describe('grading recorded work again', () => {
     expect(kept.sort()).toEqual(['asked: its work was never graded', 'leak: it is a leak, whatever its tests say']);
   });
 
+  it('refuses when the title or the repository named is not the run\'s (abuse case)', async () => {
+    const was = await commit('as the run had it');
+    await delivered('lonca', 'reference.patch');
+    const given = async (over: object) => {
+      const run = await loadRun(runs, 'run-1');
+      Object.assign(run.meta.taskset.tasks[ID]!, over);
+      return again(was, { run });
+    };
+
+    await expect(given({ title: 'Something else' })).rejects.toThrow(/title is not what the tools were given/);
+    await expect(given({ fixture: 'another' })).rejects.toThrow(/repository is not the run's/);
+  });
+
   it('wants a reason, a finished run and a task of that run', async () => {
     const was = await commit('as the run had it');
     const run = await loadRun(runs, 'run-1');
@@ -113,6 +126,9 @@ describe('the regrade command line', () => {
     [['regrade', 'run-1', '--was', 'main', '--why', 'x']],
     [['regrade', '--task', ID, '--was', 'main', '--why', 'x']],
     [['validate', ID, '--why', 'x']],
+    [['regrade', 'run-1', '--merge-batch', 'tiny-merge', '--was', 'main']],
+    [['regrade', 'run-1', '--merge-batch', 'tiny-merge', '--why', 'x']],
+    [['regrade', 'run-1', '--merge-batch', 'tiny-merge', '--task', ID, '--was', 'main', '--why', 'x']],
   ])('refuses %j', async (argv) => {
     await expect(main(argv, () => undefined)).rejects.toThrow(UsageError);
   });

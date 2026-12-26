@@ -657,6 +657,8 @@ mihenk run --tier integrity|pilot|full --arm lonca[,...] --models <name>
 mihenk merge-batch --arm lonca[,...] --models <name> --merge-batch <name>
 mihenk report <run>                  the terminal summary and an HTML report
 mihenk compare <run> <run>           paired, with the declared margin
+mihenk regrade <run> --task <id> | --merge-batch <name> --was <rev> --why <text>
+                                     grade recorded work again after a check was corrected
 mihenk stamp | seal | unseal         the canary header; encrypt and decrypt
 ```
 
