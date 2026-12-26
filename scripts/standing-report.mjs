@@ -29,13 +29,26 @@ function run(root, id) {
   return read(p);
 }
 
+/**
+ * An attempt as it counts. When a check of its task was corrected later, `mihenk regrade`
+ * put the second grading beside the record; it is the one that counts, and the report says so.
+ */
+function attempt(dir) {
+  const a = read(join(dir, 'attempt.json'));
+  const p = join(dir, 'regrade.json');
+  if (!existsSync(p)) return a;
+  const r = read(p);
+  if (r.was.taskHash !== a.taskHash || r.was.outcome !== a.outcome) throw new Error(`${p}: it is not a second grading of the attempt beside it`);
+  return { ...a, outcome: r.outcome, reason: r.reason, regraded: a.outcome };
+}
+
 /** The attempts of a run, one per task, arm and repeat. */
 function attempts(root, id) {
   const out = [];
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       if (e.isDirectory()) walk(join(dir, e.name));
-      else if (e.name === 'attempt.json') out.push(read(join(dir, e.name)));
+      else if (e.name === 'attempt.json') out.push(attempt(dir));
     }
   };
   const dir = join(root, id, 'attempts');
@@ -127,6 +140,19 @@ function pairs(root, ids, arm, what, wanted) {
   if (!tasks.length) throw new Error(`${what}: no task was finished on both sides`);
   const planned = new Set(ids.flatMap((id) => { const m = run(root, id); return m.plan.map((p) => p.task).filter((t) => wanted(m.taskset.tasks[t])); }));
   return { tasks, waiting: [...planned].filter((t) => !tasks.includes(t)).length, tool: tasks.flatMap((t) => at(t, arm)), vibe: tasks.flatMap((t) => at(t, VIBE)), at };
+}
+
+/** What a corrected check changed, by name: a result never changes without the report saying it. */
+function corrected(as, arm, tool) {
+  const moved = as.filter((a) => a.regraded && a.regraded !== a.outcome);
+  if (!as.some((a) => a.regraded)) return [];
+  const word = (o) => ({ solved: T('right', 'doğru'), asked: T('asked', 'sordu') })[o] ?? T('wrong', 'yanlış');
+  const one = (a, lang) => `${a.task}, ${a.arm === arm ? say(tool, lang) : say(T('vibe coding', 'vibe coding'), lang)}: ${say(word(a.regraded), lang)} → ${say(word(a.outcome), lang)}`;
+  const many = as.filter((a) => a.regraded).length;
+  return [T(
+    `${many} recorded result(s) were graded a second time, on both sides, after a check of their task was corrected; no tool worked again. ${moved.length ? `Changed: ${moved.map((a) => one(a, 'en')).join('; ')}.` : 'None changed.'}`,
+    `${many} kayıtlı sonuç, görevlerindeki bir kontrol düzeltildikten sonra iki taraf için de yeniden puanlandı; hiçbir araç yeniden çalışmadı. ${moved.length ? `Değişen: ${moved.map((a) => one(a, 'tr')).join('; ')}.` : 'Hiçbiri değişmedi.'}`,
+  )];
 }
 
 /** On a gap, only a question put before any work of the tool's own is asking. */
@@ -317,6 +343,7 @@ export function build(spec, root) {
     notes: [
       T('The person is played by a model that tries an app much faster than anyone would, so how often they step in says more than how long they work. Writing the issues is not counted on either side.', 'Kişiyi, uygulamayı bir insandan çok daha hızlı deneyen bir model oynuyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. İş metinlerini yazmak iki tarafta da sayılmadı.'),
       T('The model that plays the person is left out of the cost.', 'Kişiyi oynatan model maliyete dahil değil.'),
+      ...corrected([...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe], arm, spec.tool.name),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),

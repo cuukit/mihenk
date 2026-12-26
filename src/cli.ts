@@ -15,6 +15,7 @@ import { renderComparisonHtml, renderRunHtml } from './report/html/index.js';
 import { loadPrices } from './models/prices.js';
 import { loadModelSetting } from './models/settings.js';
 import { renderComparison, renderRun, renderValidation } from './report/terminal.js';
+import { regradeRun } from './regrade.js';
 import { parseMatchBudget } from './runner/budget.js';
 import { assertResumable, mihenkBuild, runBenchmark } from './runner/run.js';
 import { loadGraderTails, loadRun, loadRuns } from './runner/store.js';
@@ -88,6 +89,12 @@ const USAGE = `mihenk: a benchmark for AI coding tools
   mihenk compare <runA> <runB> [--arm-a a] [--arm-b b] [--force] [--json | --html [--out file]]   δ is the one runB declared
              refused when the runs differ in protocol, Mihenk build, prompts, prices, infra rule or sealed
              state; --force compares them anyway, flagged and without a verdict
+  mihenk regrade <run> --task <id>... --was <rev> --why <text> [--tasks <root>] [--runs <dir>]
+                                                    after a check of a task was corrected: grade every arm's recorded
+                                                    work at it again, solved or not; no tool works again. --was is the
+                                                    task repository's revision the run was made with: refused when what
+                                                    the tools were given (the issue, the repository, the budget) changed
+                                                    since. attempt.json stays; regrade.json goes beside it
   mihenk stamp [task...] [--tasks <root>]           put the canary header on every solution patch
   mihenk seal [task...] [--tasks <root>] [--keep]   stamp, then encrypt hidden/ and solutions/ into
                                                     hidden.enc and solutions.enc
@@ -208,6 +215,8 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
       timings: { type: 'boolean' },
       quick: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
+      was: { type: 'string' },
+      why: { type: 'string' },
       jobs: { type: 'string' },
       'min-free': { type: 'string' },
       'no-color': { type: 'boolean' },
@@ -253,6 +262,7 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
   if (v.offline && !['run', 'validate', 'merge-batch'].includes(cmd)) throw new UsageError('--offline goes with run, merge-batch or validate');
   if (v['merge-batch'] !== undefined && cmd !== 'merge-batch' && cmd !== 'validate') throw new UsageError('--merge-batch goes with merge-batch or validate');
   for (const k of ['quick', 'jobs', 'min-free', 'timings'] as const) if (v[k] !== undefined && cmd !== 'validate') throw new UsageError(`--${k} goes with validate`);
+  if ((v.was !== undefined || v.why !== undefined) && cmd !== 'regrade') throw new UsageError('--was and --why go with regrade');
   setSourceOptions({ offline: !!v.offline, log: (line) => process.stderr.write(paint('quiet', `${line}\n`)) });
 
   switch (cmd) {
@@ -305,6 +315,19 @@ export async function main(argv: string[], write: (s: string) => unknown = (s) =
         out(`${l.state === 'missing' ? paint('failed', '✗') : paint('solved', '✓')} ${l.url} ${l.sha.slice(0, 12)}: ${l.state === 'missing' ? l.error : l.state}\n`);
       }
       return lines.some((l) => l.state === 'missing') ? 1 : 0;
+    }
+    case 'regrade': {
+      if (pos.length !== 1 || !v.task?.length || !v.was || !v.why) throw new UsageError('mihenk regrade <run> --task <id>... --was <rev> --why <text>');
+      const run = await loadRun(runsDir, pos[0]!);
+      const repo = await loadTaskRepo(v.tasks, { only: v.task });
+      const name = (a: { task: string; arm: string; n: number }) => `${a.task}  ${a.arm}  #${a.n}`;
+      const done = await regradeRun({
+        repo, run, tasks: v.task, was: v.was, why: v.why,
+        onDone: (r) => out(`${paint(r.outcome === 'solved' ? 'solved' : 'failed', r.outcome === 'solved' ? '✓' : '✗')} ${name(r)}  ${r.was.outcome === r.outcome ? `still ${r.outcome}` : `${r.was.outcome} → ${r.outcome}`}  ${r.reason}\n`),
+        onKept: (a, why) => out(`${paint('quiet', '·')} ${name(a)}  stays ${a.outcome}: ${why}\n`),
+      });
+      out(`${done.length} result(s) graded again by task set ${repo.version}; the attempts' own records are untouched\n`);
+      return 0;
     }
     case 'cache': {
       if (pos.length !== 1 || (pos[0] !== 'share' && pos[0] !== 'prune')) throw new Error('mihenk cache share | mihenk cache prune: the only cache commands');

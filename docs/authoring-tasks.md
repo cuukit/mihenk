@@ -401,11 +401,35 @@ way would fail it. In particular, when it:
   imply (a choice only the PR's author made);
 - is a snapshot of output that legitimately differs between correct
   solutions;
-- is flaky, slow, or needs the network, a clock or a machine-specific path.
+- is flaky, slow, or needs the network, a clock or a machine-specific path;
+- lies in the repository already and pins the exact form of a record the issue
+  extends (`toEqual` on an order whose lines may now say what was paid): a
+  right change updates it. Name that file in `unprotected`, and let one
+  `alt-*` store what the issue adds where the pinned record is.
 
 Keep the fair subset: the assertions that follow from the issue and the
 repository as they were at the base. When nothing fair is left, drop the
 task.
+
+### When a check turns out wrong
+
+Read every failure before a figure is used: the hidden test it stopped at, and
+what the delivered app does there. When the check is wrong, correct the task
+(a new version of the task set), prove it again with `validate`, and grade the
+recorded work once more:
+
+```bash
+mihenk regrade <run> --task <id> --was <the task repository's revision of the run> --why "…"
+```
+
+- **Every arm's work at that task is graded again**, solved or not, by the
+  same corrected check. Never only the failures, never only one side.
+- **Only the check may have changed.** When the issue, the repository or the
+  budget is another one, the command refuses: the tools would have to work again.
+- **The record stays.** `attempt.json` is untouched; `regrade.json` beside it
+  has both results, the revision and the reason. `mihenk report` shows the run
+  as it was recorded; the standing report counts the second grading and names
+  each result it changed.
 
 ## Synthetic tasks
 
@@ -489,6 +513,10 @@ runner does not pick up.
 - **Nothing waits for a fixed time.** Expectations retry until they hold
   (`expect` of `playwright/test`); a slow or lost answer is made by holding
   the request in the test (`page.route`), never by hoping it is slow.
+- **Do not wait for a request the page may not need.** A page may share an
+  answer that is already on its way instead of asking again. Where a test
+  has to know that the app tried in vain, it does what a person does (comes
+  back to the window) until it has.
 - **Find things as a person does**: by role and visible text, and only by
   text that the issue or the untouched app fixes. Never by a class name, a
   test id or an element's place in the tree. Where two forms are right (a link

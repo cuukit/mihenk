@@ -68,6 +68,9 @@ What it holds to:
 - **The newest delivery is shown, not the best.** The earlier ones named in the file stand
   below it, and the command names every finished delivery of the same batch that the
   file leaves out.
+- **A corrected check is said out loud.** A result graded again (`mihenk regrade`,
+  docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
+  time, and a note names every result that changed, on whichever side.
 - **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be

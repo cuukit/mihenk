@@ -45,6 +45,11 @@ const rows = (d: any): any[] => d.sections.flatMap((s: any) => s.rows ?? []);
 const measureOf = (d: any, name: string): any => d.sections.flatMap((s: any) => s.measures ?? []).find((m: any) => m.name.en === name);
 const rowOf = (d: any, label: string): any => rows(d).find((r) => (r.label.en ?? r.label) === label);
 
+/** A second grading beside the recorded attempt. */
+function regrade(task: string, arm: string, from: string, outcome: string): void {
+  put(`app/attempts/${task}/${arm}/1/regrade.json`, { schema: 1, task, arm, n: 1, was: { outcome: from, reason: '' }, outcome, reason: 'graded again' });
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mihenk-standing-'));
   delivery('20260102-new', 'tool-x');
@@ -189,6 +194,31 @@ describe('the standing report', () => {
     const row = build(spec(), root).stone.rows[1];
 
     expect(row.values.tool).toMatchObject({ v: 100, note: { en: '1 of 1; 1 tasks still to run' } });
+  });
+
+  it('counts a result graded again after its check was corrected, and names what changed on each side', () => {
+    attemptsRun('app', { 'app-1': APP, 'app-2': APP }, [
+      { task: 'app-1', arm: 'tool-x' }, { task: 'app-1', arm: VIBE, outcome: 'broke-existing' },
+      { task: 'app-2', arm: 'tool-x', outcome: 'false-done' }, { task: 'app-2', arm: VIBE },
+    ]);
+    regrade('app-1', 'tool-x', 'solved', 'solved');
+    regrade('app-1', VIBE, 'broke-existing', 'solved');
+    regrade('app-2', 'tool-x', 'false-done', 'solved');
+    regrade('app-2', VIBE, 'solved', 'false-done');
+
+    const d = build(spec(), root);
+
+    expect(rowOf(d, 'One issue at a time, right').values).toMatchObject({ tool: { en: '2 of 2' }, vibe: { en: '1 of 2' } });
+    const note = d.notes.map((n: any) => n.en).find((n: string) => n.includes('graded a second time'));
+    expect(note).toContain('4 recorded result(s)');
+    expect(note).toContain('app-2, Tool X 1.0: wrong → right; app-1, vibe coding: wrong → right; app-2, vibe coding: right → wrong.');
+    expect(note).not.toContain('app-1, Tool X');
+  });
+
+  it('abuse: a second grading that is not of the attempt beside it is refused', () => {
+    regrade('app-1', VIBE, 'false-done', 'solved');
+
+    expect(() => build(spec(), root)).toThrow(/not a second grading of the attempt/);
   });
 
   it('marks the side that got more right, and neither side on a tie', () => {
