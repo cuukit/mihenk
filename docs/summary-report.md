@@ -107,11 +107,11 @@ clock, and how long the tool itself would need on one computer.
 **It is not made into tasks a day or an hour.** Independent checks of an earlier version
 that did so found that no record here carries such a figure. It rests on the hours a person
 gives and on a queue of ready tasks that never empties, both assumed; the tool's side rests
-on how quick its one delivery was; and the person a model plays tries each result briefly,
+on how quick the few deliveries on record were; and the person a model plays tries each result briefly,
 where someone who tries everything the task asks needs several times as long. A figure for a
 day needs people, timed.
 
-**Counted from the record of the newest delivery:** the issues handed over, the steps of
+**Counted from the record of every averaged delivery:** the issues handed over, the steps of
 every look at the app, the words of the agent's last message before each look, the words
 of the cards and of the person's answers, and the length of the issues.
 
