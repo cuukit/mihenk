@@ -13,6 +13,7 @@ import { painter } from '../src/ui/ansi.js';
 import { PlainView } from '../src/ui/live.js';
 import { EXAMPLES, SOLUTIONS, tempDir } from './helpers/env.js';
 import { FakeMergeAdapter, type FakeMergeTask } from './helpers/fake-merge-adapter.js';
+import { CANARY, HALF, journeyFile as file, LINE, MAX, MSG, OWN_CHECK, PICK, PICK_AND_BUY, put, setWithJourneys, STARTS, TOO_MANY } from './helpers/journeys.js';
 
 /*
  * App delivery (docs/merge-batch.md): journeys over the final main, beside the
@@ -21,102 +22,13 @@ import { FakeMergeAdapter, type FakeMergeTask } from './helpers/fake-merge-adapt
  * is pinned against them.
  */
 
-const MAX = 'ex-merge-max-quantity';
-const MSG = 'ex-merge-quantity-message';
-const PICK = 'ex-merge-quantity-picker';
-const CANARY = 'MIHENK-CANARY-EXAMPLE-3f1c9a52';
-const LINE = `// ${CANARY}`;
-
-const STARTS = `${LINE}
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { cartTotal } from '../src/cart.js';
-test('a cart has a total', () => assert.equal(cartTotal([{ sku: 'a', unitPrice: 5, quantity: 2 }]), 10));
-`;
-const TOO_MANY = `${LINE}
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { lineTotal } from '../src/cart.js';
-test('the cap is explained', () => {
-  assert.equal(lineTotal({ sku: 'a', unitPrice: 1, quantity: 99 }), 99);
-  assert.throws(() => lineTotal({ sku: 'a', unitPrice: 1, quantity: 100 }), /bad quantity 100 for a/);
-});
-`;
-const PICK_AND_BUY = `${LINE}
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { lineTotal } from '../src/cart.js';
-import { quantityChoices } from '../src/quantity.js';
-test('every choice can be bought, one more is explained', () => {
-  const choices = quantityChoices();
-  for (const quantity of choices) lineTotal({ sku: 'a', unitPrice: 1, quantity });
-  assert.throws(() => lineTotal({ sku: 'a', unitPrice: 1, quantity: choices.at(-1) + 1 }), /bad quantity 100 for a/);
-});
-`;
-/** Caps the quantity in a check of its own, whose error says nothing: right by its issue, wrong with the message's. */
-const OWN_CHECK = `# ${CANARY}
-diff --git a/src/cart.js b/src/cart.js
---- a/src/cart.js
-+++ b/src/cart.js
-@@ -2,7 +2,11 @@
-  * A cart item: { sku: string, unitPrice: number (cents), quantity: number }.
-  */
- 
-+/** The most of one item a cart line may hold. */
-+export const MAX_QUANTITY = 99;
-+
- export function lineTotal(item) {
-+  if (item.quantity > MAX_QUANTITY) throw new RangeError(\`too many of \${item.sku}\`);
-   if (!Number.isInteger(item.unitPrice) || item.unitPrice < 0) {
-     throw new RangeError(\`bad unit price for \${item.sku}\`);
-   }
-`;
-/** One choice in the middle that no cart takes. */
-const HALF = `# ${CANARY}
-diff --git a/src/quantity.js b/src/quantity.js
-new file mode 100644
---- /dev/null
-+++ b/src/quantity.js
-@@ -0,0 +1,5 @@
-+import { MAX_QUANTITY } from './cart.js';
-+
-+export function quantityChoices() {
-+  return Array.from({ length: MAX_QUANTITY }, (_, i) => (i === 1 ? 1.5 : i + 1));
-+}
-`;
-
-const DECLARED = `    journeys:
-      grade: [node, --test, "hidden-tests/*.test.js"]
-      starts: starts
-      walks: { too-many: [${MAX}, ${MSG}], pick-and-buy: [${PICK}, ${MSG}] }
-`;
-
 let t: Awaited<ReturnType<typeof tempDir>>;
 beforeAll(async () => {
   t = await tempDir('merge-journeys');
 });
 afterAll(() => t.cleanup());
 
-const file = (root: string, ...rel: string[]) => path.join(root, 'journeys', 'tiny-merge', ...rel);
-const put = async (p: string, text: string) => {
-  await mkdir(path.dirname(p), { recursive: true });
-  await writeFile(p, text);
-};
-
-/** The examples with journeys on their merge batch, then changed by `change`. */
-async function withJourneys(change?: (root: string) => Promise<void>): Promise<string> {
-  const root = path.join(t.dir, `set-${Math.random().toString(16).slice(2)}`);
-  await cp(EXAMPLES, root, { recursive: true });
-  const ts = path.join(root, 'taskset.yaml');
-  await writeFile(ts, `${(await readFile(ts, 'utf8')).trimEnd()}\n${DECLARED}`);
-  await put(file(root, 'starts', 'hidden', 'hidden-tests', 'starts.test.js'), STARTS);
-  await put(file(root, 'too-many', 'hidden', 'hidden-tests', 'walk.test.js'), TOO_MANY);
-  await put(file(root, 'too-many', 'solutions', `wrong-${MAX}-own-check.patch`), OWN_CHECK);
-  await put(file(root, 'pick-and-buy', 'hidden', 'hidden-tests', 'walk.test.js'), PICK_AND_BUY);
-  await put(file(root, 'pick-and-buy', 'solutions', `wrong-${PICK}-half.patch`), HALF);
-  await change?.(root);
-  return root;
-}
+const withJourneys = (change?: (root: string) => Promise<void>) => setWithJourneys(t.dir, change);
 const taskset = (root: string, f: (s: string) => string) => readFile(path.join(root, 'taskset.yaml'), 'utf8').then((s) => writeFile(path.join(root, 'taskset.yaml'), f(s)));
 
 async function run(root: string, script: Record<string, FakeMergeTask>) {
