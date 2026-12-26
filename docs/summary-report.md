@@ -49,9 +49,9 @@ is the task set the runs used, from the folder of the runs: the length of its is
 | Section | Rows |
 |---|---|
 | The scores | app delivery, one issue in the running app, asking about a gap |
+| Attention a day, per person | how much of a person's attention one working day takes on each side, and the work it covers, worked out from the newest delivery (below, "Attention a day") |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
-| A team of 7 over 6 months | work delivered right as far as a person's attention reaches, worked out from the newest delivery (below, "The team and its attention") |
 | Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
 | The gaps, one by one | attempts that asked before writing code |
 
@@ -61,9 +61,9 @@ What it holds to:
   are such references, so those three rows are percentages. Time, cost and the person's
   part have none that does not depend on the other side: they stand in minutes, dollars
   and counts, with how many times apart the two sides are, and no score is made of them.
-- **The team is a projection and says so.** A report file can change neither the team nor
-  what a person is taken to give, and the projection carries every weakness of the one
-  delivery it is worked out from.
+- **Attention a day is worked out, not measured, and says so.** A report file can change
+  neither the day nor what a person is taken to give, and the figure carries every
+  weakness of the one delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
 - **The newest delivery is shown, not the best.** The earlier ones named in the file stand
   below it, and the command names every finished delivery of the same batch that the
@@ -73,12 +73,10 @@ What it holds to:
 - **Only tasks both sides finished are compared.** While a run is going the report can be
   made from what is there, and it says how many tasks are still to run.
 
-### The team and its attention
+### Attention a day
 
-Seven people, six months of 21 working days, a machine each and work always waiting. At
-the bare pace of a delivery vibe coding would have its person step in every minute and a
-half for eight hours, which nobody can do. So the section asks how much attention one
-issue takes, and how far a day's attention reaches.
+One person, one machine, eight hours, work always waiting. The section asks how much of
+the person's attention such a day takes, and how many issues it covers.
 
 **Counted from the record of the newest delivery:** the issues handed over, the steps of
 every look at the app, the words of the agent's last message before each look, the words
@@ -97,24 +95,28 @@ of the cards and of the person's answers, and the length of the issues.
 | half of the issue read again at each look | assumed |
 | 250 words a card, where the record does not hold its length | assumed |
 
-How many issues one person has going at once follows the operator fan-out of
-[Olsen and Goodrich](https://faculty.cs.byu.edu/~mike/mikeg/papers/OlsenGoodrichPERMIS2003.pdf):
-the time the agent works alone plus the attention it takes, over the attention it takes.
+**The two sides are held by different things.** A tool that works on its own is held by its
+machine, one delivery at a time: its day ends there, whatever attention is left. Vibe
+coding may open as many sessions as its person can follow, so its day ends when the
+person's attention does. That is why its figure is always the whole of what the person
+can give, and why the work each day covers stands right below: less attention for less
+work would say nothing.
 
-**The two sides are held by different things.** A tool that works on its own is also held
-by its machine, one delivery at a time. Vibe coding may open as many sessions as its
-person can follow, which is to its advantage. In the main figure the tool's person
-looks at every result once, at what a look cost in the vibe coding delivery; a row says
-what it would be without.
+**The figure is given twice.** As it was delivered, the tool's person hands the work over,
+answers its questions and tries nothing, which leaves the wrong results unseen; a row says
+how many that is. When the person tries every result, each costs what a look cost in the
+vibe coding delivery. Writing the issue's text by hand takes the same on both sides, and
+far more than the rest; a row says what it does to one issue.
 
-**Left out, and why the figure is an upper end:** working memory holds [three to five
+**Left out, and why a real day covers less:** working memory holds [three to five
 things](https://pmc.ncbi.nlm.nih.gov/articles/PMC2864034), attention sags after [20 to 30
 minutes](https://par.nsf.gov/servlets/purl/10577735) of the same watching, and work that is
 broken up costs [stress and effort](https://www.interruptions.net/literature/Mark-CHI08.pdf).
 Leave, illness, meetings and the difference between people are not in it either.
 
-The row from a slow to a quick person says how far the assumptions carry the figure. Where
-the two sides' ranges meet, the page writes "no clear difference" in place of a number.
+The two rows from a slow to a quick person say how far the assumptions carry the figures.
+Where the two sides do not differ the same way round with each of them, the page writes
+"no clear difference" in place of a number.
 
 ## The data
 
