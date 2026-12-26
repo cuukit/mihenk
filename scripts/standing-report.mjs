@@ -54,6 +54,19 @@ function attempts(root, id) {
   return out.filter((a) => a.status === 'finished' && a.outcome && a.outcome !== 'infra');
 }
 
+/** A delivery as it counts: by the second grading of its final main, when there is one, as an attempt does. */
+function delivery(dir) {
+  const d = read(join(dir, 'merge-batch.json'));
+  const p = join(dir, 'regrade.json');
+  if (!existsSync(p)) return d;
+  const r = read(p);
+  const recorded = (d.perTask ?? []).map((t) => `${t.task} ${t.taskHash} ${t.outcome}`).join();
+  if (r.mainSha !== d.mainSha || r.was.solvedOnMain !== d.solvedOnMain || r.was.mainGreen !== d.mainGreen || r.was.perTask.map((t) => `${t.task} ${t.taskHash} ${t.outcome}`).join() !== recorded) throw new Error(`${p}: it is not a second grading of the delivery beside it`);
+  const now = new Map(r.perTask.map((t) => [t.task, t]));
+  const { journeys: _asRecorded, ...rest } = d;
+  return { ...rest, solvedOnMain: r.solvedOnMain, mainGreen: r.mainGreen, perTask: d.perTask.map((t) => ({ ...t, ...now.get(t.task) })), ...(r.journeys ? { journeys: r.journeys } : {}), regraded: r.was };
+}
+
 /** Every delivery an arm made in these runs, the newest first: the newest is the one shown, never the best. */
 function deliveries(root, ids, arm) {
   const out = [];
@@ -65,9 +78,8 @@ function deliveries(root, ids, arm) {
     for (const batch of readdirSync(batches)) {
       const dir = join(batches, batch, arm);
       for (const n of existsSync(dir) ? readdirSync(dir) : []) {
-        const p = join(dir, n, 'merge-batch.json');
-        if (!existsSync(p)) continue;
-        const d = read(p);
+        if (!existsSync(join(dir, n, 'merge-batch.json'))) continue;
+        const d = delivery(join(dir, n));
         if (d.status !== 'finished') throw new Error(`run ${id}: this delivery was stopped and is not a result`);
         out.push({ id, batch, dir: join(dir, n), setting: meta.models?.setting?.description ?? meta.models?.name ?? '', d });
         found++;
@@ -361,10 +373,28 @@ export function build(spec, root) {
   };
 }
 
-/** The results a corrected check changed, by task: for whoever makes the report, not for its page. */
+/** What a second grading of a delivery changed: its tasks, its journeys and the project's own tests. */
+function changedIn({ id, d }, arm) {
+  if (!d.regraded) return [];
+  const works = (x) => (x === true ? 'works' : x === false ? 'fails' : 'not graded');
+  const tests = (x) => (x ? 'pass' : 'fail');
+  const was = d.regraded;
+  const before = (list, key, k) => list?.find((x) => x[key] === k);
+  return [
+    ...d.perTask.map((t) => [t.task, before(was.perTask, 'task', t.task)?.outcome, t.outcome]),
+    ['the app starts', works(was.journeys?.appStarts), works(d.journeys?.appStarts)],
+    ...(d.journeys?.each ?? []).map((j) => [`journey ${j.id}`, works(before(was.journeys?.each, 'id', j.id)?.works), works(j.works)]),
+    ["the project's own tests", tests(was.mainGreen), tests(d.mainGreen)],
+  ].filter(([, a, b]) => a !== b).map(([what, a, b]) => `${what}, ${arm} delivery ${id} #${d.repeat}: ${a}, now ${b}`);
+}
+
+/** The results a corrected check changed, by task, delivery and journey: for whoever makes the report, not for its page. */
 export function regradedResults(spec, root) {
   const { one, gap } = singles(spec, root);
-  return [...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe].filter((a) => a.regraded && a.regraded !== a.outcome).map((a) => `${a.task}, ${a.arm} #${a.n}: ${a.regraded}, now ${a.outcome}`);
+  return [
+    ...[...one.tool, ...one.vibe, ...gap.tool, ...gap.vibe].filter((a) => a.regraded && a.regraded !== a.outcome).map((a) => `${a.task}, ${a.arm} #${a.n}: ${a.regraded}, now ${a.outcome}`),
+    ...[[spec.delivery.tool, spec.tool.arm], [spec.delivery.vibe, VIBE]].flatMap(([ids, arm]) => deliveries(root, ids, arm).flatMap((x) => changedIn(x, arm))),
+  ];
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

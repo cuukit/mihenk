@@ -52,6 +52,14 @@ function regrade(task: string, arm: string, from: string, outcome: string): void
   put(`app/attempts/${task}/${arm}/1/regrade.json`, { schema: 1, task, arm, n: 1, was: { outcome: from, reason: '' }, outcome, reason: 'graded again' });
 }
 
+/** A delivery whose tasks and journeys are on record one by one, and a second grading of its final main beside it. */
+const perTask = (wrong: string[], taskHash = 'old'): object[] => ALL.map((task) => ({ task, taskHash, outcome: wrong.includes(task) ? 'false-done' : 'solved' }));
+const walks = (wrong: string[]): object => ({ appStarts: true, worked: 5 - wrong.length, of: 5, each: ['w1', 'w2', 'w3', 'w4', 'w5'].map((id) => ({ id, works: !wrong.includes(id) })) });
+const graded = (tasks: string[], journeys: string[], mainGreen: boolean, hash?: string): Record<string, unknown> => ({ solvedOnMain: 8 - tasks.length, mainGreen, perTask: perTask(tasks, hash), journeys: walks(journeys) });
+function regradeDelivery(id: string, arm: string, was: Record<string, unknown>, now: Record<string, unknown>, over: Record<string, unknown> = {}): void {
+  put(`${id}/merge-batches/desk/${arm}/1/regrade.json`, { schema: 1, mergeBatch: 'desk', arm, repeat: 1, mainSha: 'abc', was, ...now, ...over });
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mihenk-standing-'));
   delivery('20260102-new', 'tool-x');
@@ -283,6 +291,52 @@ describe('the standing report', () => {
 
     expect(d.stone.rows[1].values).toMatchObject({ tool: { v: 100, count: { en: '2 of 2' } }, vibe: { v: 50, count: { en: '1 of 2' } } });
     expect(regradedResults(spec(), root)).toEqual(['app-2, tool-x #1: false-done, now solved', `app-1, ${VIBE} #1: broke-existing, now solved`, `app-2, ${VIBE} #1: solved, now false-done`]);
+  });
+
+  it('counts a delivery graded again: its tasks, its journeys, its own tests and the share over all runs, and names each change', () => {
+    const [was, now] = [graded(['t1', 't2'], ['w1', 'w2'], false), graded(['t2'], ['w2'], true, 'new')];
+    delivery('20260101-vibe', VIBE, { ...was, repeat: 1, mainSha: 'abc' });
+    delivery('20260101-older', VIBE, { ...graded(['t3'], [], true), repeat: 1, mainSha: 'abc', startedAt: '2026-01-01T09:00:00.000Z' });
+    put(`20260101-older/merge-batches/desk/${VIBE}/1/transcripts/round-1.stream.jsonl`, { type: 'result', result: 'word' });
+    regradeDelivery('20260101-vibe', VIBE, was, now);
+    regradeDelivery('20260101-older', VIBE, graded(['t3'], [], true), graded([], [], true, 'new'));
+    const both = spec({ delivery: { tool: ['20260102-new'], vibe: ['20260101-vibe', '20260101-older'] } });
+
+    const d = build(both, root);
+
+    expect(d.stone.rows[0].values.vibe).toMatchObject({ count: { en: '7 of 8' } });
+    expect(rowOf(d, 'User journeys that work from start to finish').values.vibe.en).toBe('4 of 5');
+    expect(rowOf(d, 'Tests the project already had').values.vibe.en).toBe('all pass');
+    expect(JSON.stringify(rowOf(d, TOGETHER).values.vibe)).toContain('15 of 16');
+    expect(regradedResults(both, root)).toEqual([
+      `t1, ${VIBE} delivery 20260101-vibe #1: false-done, now solved`,
+      `journey w1, ${VIBE} delivery 20260101-vibe #1: fails, now works`,
+      `the project's own tests, ${VIBE} delivery 20260101-vibe #1: fail, now pass`,
+      `t3, ${VIBE} delivery 20260101-older #1: false-done, now solved`,
+    ]);
+  });
+
+  it('abuse: a second grading of another delivery, or of another record of it, is refused', () => {
+    const was = graded(['t1'], ['w1'], true);
+    const now = graded([], [], true, 'new');
+    delivery('20260101-vibe', VIBE, { ...was, repeat: 1, mainSha: 'abc' });
+
+    regradeDelivery('20260101-vibe', VIBE, was, now, { mainSha: 'other' });
+    expect(() => build(spec(), root)).toThrow(/not a second grading of the delivery beside it/);
+    regradeDelivery('20260101-vibe', VIBE, graded(['t2'], ['w1'], true), now);
+    expect(() => build(spec(), root)).toThrow(/not a second grading of the delivery beside it/);
+    regradeDelivery('20260101-vibe', VIBE, graded(['t1'], ['w1'], true, 'another'), now);
+    expect(() => build(spec(), root)).toThrow(/not a second grading of the delivery beside it/);
+    regradeDelivery('20260101-vibe', VIBE, was, now);
+    expect(() => build(spec(), root)).not.toThrow();
+  });
+
+  it('abuse: a delivery that was stopped is no result, whatever a second grading beside it says', () => {
+    const was = graded(['t1'], [], true);
+    delivery('20260101-vibe', VIBE, { ...was, repeat: 1, mainSha: 'abc', status: 'aborted' });
+    regradeDelivery('20260101-vibe', VIBE, was, graded([], [], true, 'new'));
+
+    expect(() => build(spec(), root)).toThrow(/this delivery was stopped/);
   });
 
   it('names no task by its id anywhere on the page', () => {
