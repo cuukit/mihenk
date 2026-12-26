@@ -49,12 +49,12 @@ is the task set the runs used, from the folder of the runs: the length of its is
 
 | Section | Rows |
 |---|---|
-| The scores | app delivery, one issue in the running app, asking about a gap |
-| What one person gets done | how many issues an hour of a person's attention gets done right on each side, and a whole day of it, worked out from the newest delivery (below, "What one person gets done") |
-| What it asks of the person | how often they step in, how long they work; waiting is not counted |
-| Time and cost | until the work is done, what the tool spent |
-| Delivered right | issues right, ways through the app, the project's old tests, single issues right |
-| The gaps, one by one | attempts that asked before writing code |
+| The scores | the connected tasks of the app delivery, separate tasks in an app that already works, asking when a task is unclear |
+| Checks on the finished app | user journeys that work from start to finish, the tests the project already had |
+| What one person gets done | how many tasks an hour of a person's attention gets done right on each side, and a whole day of it, worked out from the newest delivery (below, "What one person gets done") |
+| What it asks of the person | how often they step in, and their attention for the connected tasks at average human speed; waiting is not counted |
+| Time and cost | from giving the work to the finished result, what the model's use cost |
+| The unclear tasks, one by one | how many times the tool asked before writing code |
 
 What it holds to:
 
@@ -77,6 +77,14 @@ What it holds to:
   not how the benchmark was made: task ids, corrected checks, versions of a command line
   and differences between runs stay out of it. A difference that would change how a figure
   is read is not a note's job: measure again, so that there is none.
+- **Written for someone who knows neither tool.** The page calls a thing by one name
+  throughout: a *task*, never also an issue or a job; *attention* for the person's part (in
+  Turkish the person's time, "süre"); *check* for trying a result. That a model played the
+  person, and who makes the benchmark, stand at the top and not in a footnote. Each side says in one line what its person does. A whole
+  share has no decimals and stands beside its count (8 of 8). A figure worked out rather
+  than measured is rounded, with "~" before how many times apart the sides are. Before a new
+  wording is published, give the page to a reader who has seen neither it nor this file, ask
+  what each line says, and change the lines they misread.
 - **Vibe coding only.** A run whose other side is one hand-over is refused, as are a
   stopped run and vibe coding played under two versions of the person's rules.
 - **Only tasks both sides finished are compared.** While a run is going the report can be
@@ -86,8 +94,8 @@ What it holds to:
 
 A person's attention is what runs out first, and the two sides spend very different
 amounts of it on the same work. So the section divides one by the other: **how many
-issues an hour of one person's attention gets done right.** Right, because an issue that has
-to be done again is not work done: the issues are counted at the share that came out
+tasks an hour of one person's attention gets done right.** Right, because a task that has
+to be done again is not work done: the tasks are counted at the share that came out
 right in every delivery the file names under the newest one's rule.
 
 The hour is a rate. Neither the length of the day nor the number of machines is in it, and

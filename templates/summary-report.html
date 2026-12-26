@@ -48,7 +48,8 @@ h1{font-size:30px;font-weight:600;letter-spacing:-.015em;line-height:1.15;margin
 
 .stone{background:var(--stone);color:var(--stone-ink);border-radius:18px;padding:10px 28px 14px}
 .stone .key{display:flex;flex-wrap:wrap;gap:4px 22px;font-size:13.5px;color:var(--stone-ink2);padding:14px 0 6px}
-.stone .key span{display:inline-flex;align-items:center;gap:8px}
+.stone .key>span{display:inline-flex;align-items:baseline;gap:8px}
+.stone .key b{font-weight:600;color:var(--stone-ink)}
 .dot{width:10px;height:10px;border-radius:50%;flex:none}
 .m{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:6px 30px;padding:20px 0;border-top:1px solid var(--stone-rule)}
 .m:first-of-type{border-top:0}
@@ -60,6 +61,7 @@ h1{font-size:30px;font-weight:600;letter-spacing:-.015em;line-height:1.15;margin
 .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px 7px 7px 2px}
 .track b{position:absolute;top:5px;height:2px;border-radius:1px;opacity:.6}
 .streak output{font-size:21px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;text-align:right}
+.streak output small{display:block;font-size:12.5px;font-weight:400;line-height:1.2;margin-top:3px;color:var(--stone-ink2)}
 .streak output.none{color:var(--stone-ink2);font-weight:400}
 @media (prefers-reduced-motion:no-preference){main:not(.settled) .track i{animation:rub .7s cubic-bezier(.2,.7,.2,1) both}@keyframes rub{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}}
 @media (max-width:640px){.m{grid-template-columns:1fr}.stone{padding:8px 18px 10px}h1{font-size:25px}header{flex-wrap:wrap}header .t{flex-basis:calc(100% - 62px)}.switches{margin-left:-7px}}
@@ -141,7 +143,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
      { en: '…', tr: '…' }. The first language of `langs` is the one a reader starts in. */
   const WORDS = {
     en: { theme: 'Theme', language: 'Language', system: 'System', light: 'Light', dark: 'Dark', repeats: 'repeats', interval: '95% interval', none: 'not measured', level: 'level', zero: 'none', shorter: 'Shorter is better; each pair has its own scale.', longer: 'Longer is better.', only: 'only', open: 'no clear difference' },
-    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa olan daha iyi; her çiftin ölçeği kendine ait.', longer: 'Uzun olan daha iyi.', only: 'yalnızca', open: 'kesin fark yok' }
+    tr: { theme: 'Tema', language: 'Dil', system: 'Sistem', light: 'Açık', dark: 'Koyu', repeats: 'tekrarlar', interval: '%95 aralık', none: 'ölçülmedi', level: 'eşit', zero: 'hiç', shorter: 'Kısa çubuk daha iyi; her karşılaştırmanın kendi ölçeği var.', longer: 'Uzun çubuk daha iyi.', only: 'yalnızca', open: 'belirgin fark yok' }
   };
   const LANGS = Array.isArray(DATA.langs) && DATA.langs.length ? DATA.langs : [DATA.lang || 'en'];
   let lang = LANGS[0];
@@ -160,11 +162,11 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
     const s = n.toLocaleString(lang, { minimumFractionDigits: d, maximumFractionDigits: d });
     return unit ? (unit === '%' ? (lang === 'tr' ? '%' + s : s + '%') : s + ' ' + unit) : s;
   };
-  const score = (n) => Number(n).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const score = (n) => Number(n).toLocaleString(lang, { minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 1, maximumFractionDigits: 1 });
   /* A score is a share out of 100, so it reads as a percentage; the sign sits where the language puts it. */
   const percent = (n) => (lang === 'tr' ? '%' + score(n) : score(n) + '%');
   const pct = (n) => Math.max(0, Math.min(100, Number(n) || 0));
-  const full = (s) => s.name + (s.sub ? ' ' + s.sub : '');
+  const full = (s) => s.name + (s.sub ? ': ' + s.sub : '');
   const TONE = { good: ['var(--good)', '#ffffff'], critical: ['var(--critical)', '#ffffff'], warning: ['var(--warning)', '#0b0b0b'], neutral: ['var(--neutral)', 'var(--neutral-ink)'] };
   const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
   const vals = (e) => (e == null ? null : Array.isArray(e.v) ? e.v : [e.v]);
@@ -182,7 +184,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   /* ---------- the stone: one streak per score ---------- */
   function stone(st) {
     const ids = (st.series || series.map((s) => s.id)).filter((id) => byId[id]);
-    let h = '<div class="stone"><div class="key">' + ids.map((id) => '<span><i class="dot" style="background:' + slot[id] + '"></i>' + esc(full(byId[id])) + '</span>').join('') + '</div>';
+    let h = '<div class="stone"><div class="key">' + ids.map((id) => '<span><i class="dot" style="background:' + slot[id] + '"></i><span><b>' + esc(byId[id].name) + '</b>' + (byId[id].sub ? ': ' + esc(byId[id].sub) : '') + '</span></span>').join('') + '</div>';
     (st.rows || []).forEach((r) => {
       h += '<div class="m"><div><h2>' + esc(r.name) + '</h2><p>' + esc(r.what || '') + '</p></div><div class="streaks">';
       ids.forEach((id) => {
@@ -191,7 +193,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         let t = full(byId[id]) + '\n' + r.name + ': ' + percent(e.v) + (e.note ? '\n' + e.note : '');
         let bar = '<i style="width:' + pct(e.v) + '%;background:linear-gradient(90deg,color-mix(in srgb,' + slot[id] + ' 45%,transparent),' + slot[id] + ' 30%)"></i>';
         if (e.lo != null && e.hi != null && e.hi > e.lo) { bar += '<b style="left:' + pct(e.lo) + '%;width:' + (pct(e.hi) - pct(e.lo)) + '%;background:var(--stone-ink)"></b>'; t += '\n' + (e.range || L.interval) + ': ' + percent(e.lo) + ' – ' + percent(e.hi); }
-        h += '<div class="streak row"' + tipAttr(t) + '><div class="track">' + bar + '</div><output>' + percent(e.v) + '</output></div>';
+        h += '<div class="streak row"' + tipAttr(t) + '><div class="track">' + bar + '</div><output>' + percent(e.v) + (e.count ? '<small>' + esc(e.count) + '</small>' : '') + '</output></div>';
       });
       h += '</div></div>';
     });
@@ -200,6 +202,8 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
 
   /* ---------- measurements without a score: two sides from one zero, and how far apart ---------- */
   const times = (n) => { const x = n >= 10 ? Math.round(n) : Math.round(n * 10) / 10; return lang === 'tr' ? x.toLocaleString('tr') + ' kat' : x.toLocaleString(lang) + '×'; };
+  /* "{name}" in the words says where the side's name goes; without it the name comes first. */
+  const gapWords = (m, name, alone) => (alone ? name : m.better.indexOf('{name}') >= 0 ? m.better.replace('{name}', name) : name + ' ' + m.better);
   function measures(list) {
     const used = series.filter((s) => list.some((m) => m.rows.some((r) => r.values[s.id])));
     let h = '<div class="legend">' + used.map((s) => '<span><i class="sw" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + '</span>').join('') + '<span>' + esc(list[0].more ? L.longer : L.shorter) + '</span></div><div class="pairs">';
@@ -211,7 +215,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         ids.forEach((id) => {
           h += '<div class="side' + (g && g.id === id ? ' best' : '') + '"><i style="--w:' + (r.values[id].v / max) + ';' + (r.values[id].v > 0 ? 'min-width:2px;' : '') + 'background:' + slot[id] + '"></i><span><span class="vh">' + esc(byId[id].name) + ': </span>' + esc(r.values[id].text) + '</span></div>';
         });
-        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.more ? L.only : m.zero || L.zero) + '</b>' : '<b>' + esc(times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc((byId[g.id].short || byId[g.id].name) + (g.times == null ? '' : ' ' + m.better)) + '</small></div>' : '<div class="gap level">' + esc(r.open ? L.open : L.level) + '</div>') + '</div>';
+        h += '</div>' + (g ? '<div class="gap">' + (g.times == null ? '<b class="word">' + esc(m.more ? L.only : m.zero || L.zero) + '</b>' : '<b>' + esc(m.rough ? '~' + times(Math.round(g.times)) : times(g.times)) + '</b>') + '<small><i class="dot" style="background:' + slot[g.id] + '"></i>' + esc(gapWords(m, byId[g.id].short || byId[g.id].name, g.times == null)) + '</small></div>' : '<div class="gap level">' + esc(r.open ? L.open : L.level) + '</div>') + '</div>';
       });
       h += '</div></div>';
     });
@@ -317,6 +321,7 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
   }
 
   /* ---------- page ---------- */
+  const linked = (t) => t.replace(/https:\/\/[\w./-]*[\w/]/g, (u) => '<a href="' + u + '">' + u.slice(8) + '</a>');
   function build() {
     D = inLang(DATA);
     L = Object.assign({}, WORDS[lang] || WORDS.en, D.labels || {});
@@ -338,13 +343,13 @@ const DATA = /*MIHENK_REPORT_DATA*/null;
         h += '<div class="charts">' + sec.charts.map((c) => { charts.push(c); return '<figure class="chart"><h3>' + esc(c.title) + '</h3><p>' + esc(c.subtitle || '') + '</p><div class="plot"></div></figure>'; }).join('') + '</div>';
       }
       if (sec.rows && sec.rows.length) {
-        h += '<div class="tw"><table><thead><tr><th></th>' + series.map((s) => '<th><i class="dot" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + (s.sub ? '<small>' + esc(s.sub) + '</small>' : '') + '</th>').join('') + '</tr></thead><tbody>' +
+        h += '<div class="tw"><table><thead><tr><th></th>' + series.map((s) => '<th><i class="dot" style="background:' + slot[s.id] + '"></i>' + esc(s.name) + (s.sub && !D.stone ? '<small>' + esc(s.sub) + '</small>' : '') + '</th>').join('') + '</tr></thead><tbody>' +
           sec.rows.map((r) => '<tr><td>' + esc(r.label) + (r.sub ? '<small>' + esc(r.sub) + '</small>' : '') + '</td>' + series.map((s) => '<td>' + cell((r.values || {})[s.id], (r.best || []).indexOf(s.id) >= 0) + '</td>').join('') + '</tr>').join('') +
           '</tbody></table></div>';
       }
       h += '</section>';
     });
-    if (D.notes) h += '<ul class="notes">' + D.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul>';
+    if (D.notes) h += '<ul class="notes">' + D.notes.map((n) => '<li>' + linked(esc(n)) + '</li>').join('') + '</ul>';
     if (D.footer) h += '<footer>' + esc(D.footer) + '</footer>';
     app.innerHTML = h;
     document.querySelectorAll('.chart').forEach((el, i) => { el.__chart = charts[i]; });

@@ -96,9 +96,13 @@ export function gapOf(values, more = false) {
   return { id: (more ? high : low)[0], times: low[1] === 0 ? null : high[1] / low[1] };
 }
 
-/** The data with each measure's gap worked out here, so that no report file states one. A row marked `open` has none: what it is worked out from does not carry a difference. */
+/** The data with each measure's gap worked out here, so that no report file states one. A row marked `open` has none: what it is worked out from does not carry a difference. Nor has a `rough` measure whose sides are less than one and a half times apart, which in whole numbers is once. */
 function withGaps(data) {
-  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, gap: r.open === true ? null : gapOf(r.values, m.more === true) })) })) }));
+  const gapIn = (m, r) => {
+    const gap = r.open === true ? null : gapOf(r.values, m.more === true);
+    return gap && m.rough === true && gap.times !== null && gap.times < 1.5 ? { open: true, gap: null } : { gap };
+  };
+  const sections = data.sections?.map((s) => (!s.measures ? s : { ...s, measures: s.measures.map((m) => ({ ...m, rows: m.rows.map((r) => ({ ...r, ...gapIn(m, r) })) })) }));
   return sections ? { ...data, sections } : data;
 }
 

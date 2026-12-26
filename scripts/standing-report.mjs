@@ -15,14 +15,12 @@ const comma = (s) => s.replace('.', ',');
 const same = (s) => T(s, s);
 const times = (x) => { const s = x.toFixed(Number.isInteger(x) ? 0 : 1); return T(s, comma(s)); };
 const minutes = (x) => { const s = x.toFixed(x < 10 ? 1 : 0); return T(`${s} min`, `${comma(s)} dk`); };
-const working = (s) => (s < 60 ? ((x) => T(`${x} s`, `${comma(x)} sn`))(s.toFixed(s > 0 && s < 10 ? 1 : 0)) : T(`${(s / 60).toFixed(1)} min`, `${comma((s / 60).toFixed(1))} dk`));
-const issuesDone = (x) => { const s = say(daily(x), 'en'); return T(`${s} issues`, `${comma(s)} iş`); };
+const tasksDone = (x) => { const s = say(daily(x), 'en'); return T(`${s} tasks`, `${comma(s)} görev`); };
 const daily = (x) => times(x < 10 ? Math.round(x * 10) / 10 : Math.round(x));
 const money = (x) => T(`$${x.toFixed(2)}`, `${comma(x.toFixed(2))} $`);
 const of = (a, b) => T(`${a} of ${b}`, `${a} / ${b}`);
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const say = (v, lang) => (typeof v === 'string' ? v : (v?.[lang] ?? v?.en ?? ''));
-const join2 = (parts) => T(parts.map((p) => say(p, 'en')).join('; '), parts.map((p) => say(p, 'tr')).join('; '));
 
 function run(root, id) {
   const p = join(root, id, 'run.json');
@@ -237,6 +235,7 @@ export function build(spec, root) {
   if (l.n !== v.n || mine[0].batch !== theirs[0].batch) throw new Error('the two sides did not deliver the same batch');
   const { one, gap } = singles(spec, root);
   const right = (as) => count(as, (a) => a.outcome === 'solved');
+  const together = T(`${l.n} tasks`, `${l.n} görev`);
   const big = [tookDelivery(l), tookDelivery(v)];
   const small = [tookOne(one.tool), tookOne(one.vibe)];
 
@@ -244,7 +243,7 @@ export function build(spec, root) {
   /** One thing measured on both sides, the delivery and one issue: less is better, and no score is made of it. */
   const measure = (key, show, name, better, extra = {}) => ({
     name, better, ...extra,
-    rows: [[issues, big], [T('one issue', 'tek iş'), small]].map(([label, [a, b]]) => ({ label, values: { tool: { v: a[key], text: show(a[key]) }, vibe: { v: b[key], text: show(b[key]) } } })),
+    rows: [[together, big], [T('one task', 'tek görev'), small]].map(([label, [a, b]]) => ({ label, values: { tool: { v: a[key], text: show(a[key]) }, vibe: { v: b[key], text: show(b[key]) } } })),
   });
   const more = (label, a, b, n, sub) => row(label, of(a, n), of(b, n), { sub, best: a === b ? undefined : [a > b ? 'tool' : 'vibe'] });
   /** A table row where less is better; a tie marks neither. */
@@ -258,85 +257,84 @@ export function build(spec, root) {
   const [plain, tried, written] = [day(), day({ tried: true }), day({ tried: true, writing: true })];
   // The same day with a slow and with a quick person. A difference is reported only when it is there, the same way round, with each of them.
   const ends = (o) => [day({ ...o, h: HUMAN.slow }), day({ ...o, h: HUMAN.quick })];
+  const surely = (o, of) => { const x = [day(o), ...ends(o)].map((two) => { const [a, b] = of(two); return a / b; }); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
+  /** The person's own minutes for the whole of the connected tasks. */
+  const own = (label, two, o) => ({ label, open: !surely(o, (x) => x.map((y) => y.each)), values: { tool: { v: two[0].each * l.n, text: minutes(two[0].each * l.n) }, vibe: { v: two[1].each * l.n, text: minutes(two[1].each * l.n) } } });
   // Under the rule the newest delivery ran under: an older rule's result says nothing of this one's.
-  const pooled = [mine, theirs].map((all) => { const same = all.filter((x) => x.d.protocol === all[0].d.protocol); return { right: same.reduce((a, x) => a + x.d.solvedOnMain, 0), n: same.reduce((a, x) => a + x.d.n, 0) }; });
+  const pooled = [mine, theirs].map((all) => { const same = all.filter((x) => x.d.protocol === all[0].d.protocol); return { right: same.reduce((a, x) => a + x.d.solvedOnMain, 0), n: same.reduce((a, x) => a + x.d.n, 0), runs: same.length }; });
   const rightShare = pooled.map((p) => p.right / p.n);
   const unseen = rightShare.map((x, i) => plain[i].issues * (1 - x));
   /** What an hour of attention brings: the issues it covers that come out right. The day's length and the number of machines are not in it. */
   const anHour = (two) => two.map((x, i) => (60 / x.each) * rightShare[i]);
-  const sure = (o) => { const x = [day(o), ...ends(o)].map((two) => { const [a, b] = anHour(two); return a / b; }); return x.every((y) => y >= 1.05) || x.every((y) => y <= 1 / 1.05); };
-  const perHour = (name, what, two, o) => { const [a, b] = anHour(two); return { name, what, more: true, better: T('gets more done', 'daha çok iş çıkarıyor'), rows: [{ label: '', open: !sure(o), values: { tool: { v: a, text: issuesDone(a) }, vibe: { v: b, text: issuesDone(b) } } }] }; };
+  const sure = (o) => surely(o, anHour);
+  const perHour = (name, what, two, o) => { const [a, b] = anHour(two); return { name, what, more: true, rough: true, better: T('more with {name}', '{name} ile daha çok'), rows: [{ label: '', open: !sure(o), values: { tool: { v: a, text: tasksDone(a) }, vibe: { v: b, text: tasksDone(b) } } }] }; };
   const upTo = (i) => { const [a, b] = ends({}).map((two) => Math.round(anHour(two)[i])).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
-  const between = T(`${HUMAN.slow.hours} to ${HUMAN.quick.hours} hours of attention a day, ${HUMAN.quick.stepSeconds} to ${HUMAN.slow.stepSeconds} seconds a step on the screen`, `günde ${HUMAN.slow.hours}–${comma(String(HUMAN.quick.hours))} saat dikkat, ekranda adım başına ${HUMAN.quick.stepSeconds}–${HUMAN.slow.stepSeconds} saniye`);
-  const share = (a, n) => Math.round((1000 * a) / n) / 10;
-  // The others the file names are not shown; they still count in the share left wrong, and the note says which one this is.
-  const deliveryNote = (all) => join2([T(`${all[0].d.solvedOnMain} of ${all[0].d.n}`, `${all[0].d.n} işte ${all[0].d.solvedOnMain}`), all.length > 1 ? T('the newest delivery', 'son teslim') : T('1 delivery', '1 teslim')]);
-  const oneNote = (as) => join2([T(`${right(as)} of ${as.length}`, `${as.length} denemede ${right(as)}`), ...(one.waiting ? [T(`${one.waiting} tasks still to run`, `${one.waiting} görev henüz koşulmadı`)] : [])]);
-  const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some broke', 'kırılan var'));
-  const issues = T(`${l.n} issues`, `${l.n} iş`);
+  // How often each unclear task was given, where that is one number for all of them.
+  const given = [...new Set(gap.tasks.map((t) => gap.at(t, arm).length))];
+  const each = given.length === 1 ? given[0] : null;
+  const writes = minutes(Math.round(written[0].each - tried[0].each));
+  const latest = mine.length + theirs.length > 2;
+  const share = (a, n) => Math.round((100 * a) / n);
+  const waits = one.waiting ? T(` ${one.waiting} more ${one.waiting === 1 ? 'is' : 'are'} still to run.`, ` ${one.waiting} görev daha koşulacak.`) : T('', '');
+  const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some fail', 'kalan var'));
   const short = spec.tool.short ?? spec.tool.name;
 
   return {
     langs: ['en', 'tr'],
-    title: T(`Mihenk: ${spec.tool.name} and Claude vibe coding`, `Mihenk: ${spec.tool.name} ve Claude vibe coding`),
+    title: T(`${spec.tool.name} vs Claude vibe coding`, `${spec.tool.name} ile Claude vibe coding karşılaştırması`),
     subtitle: spec.subtitle ? T(`${spec.date}. ${say(spec.subtitle, 'en')}`, `${spec.date}. ${say(spec.subtitle, 'tr')}`) : spec.date,
     verdict: spec.verdict,
     series: [
       { id: 'tool', name: spec.tool.name, ...(spec.tool.sub ? { sub: spec.tool.sub } : {}), short: spec.tool.short ?? spec.tool.name },
-      { id: 'vibe', name: 'Claude vibe coding', sub: T('a person gives the work, tries the app and says what is wrong', 'bir kişi işi verir, uygulamayı dener, yanlışı söyler'), short: 'Vibe coding' },
+      { id: 'vibe', name: 'Claude vibe coding', sub: T('the person works with Claude Code in one session, tries the app after each step and says what is wrong', 'kişi tek bir oturumda Claude Code ile çalışır, her adımda uygulamayı dener ve neyin yanlış olduğunu söyler'), short: 'vibe coding' },
     ],
     // Only what has a reference of its own is a score: the hidden tests, and the fact that is known to be missing.
     stone: {
       series: ['tool', 'vibe'],
       rows: [
-        { name: T('App delivery', 'Uygulama teslimi'), what: T(`${l.n} issues that build on each other. How many are right in the finished app?`, `Birbirine bağlı ${l.n} iş. Biten uygulamada kaçı doğru?`),
-          values: { tool: { v: share(l.solvedOnMain, l.n), note: deliveryNote(mine) }, vibe: { v: share(v.solvedOnMain, v.n), note: deliveryNote(theirs) } } },
-        { name: T('One issue in the running app', 'Çalışan uygulamada tek iş'), what: T('One issue. Is it right when the app is opened and used?', 'Tek iş. Uygulama açılıp kullanılınca doğru mu?'),
-          values: { tool: { v: share(right(one.tool), one.tool.length), note: oneNote(one.tool) }, vibe: { v: share(right(one.vibe), one.vibe.length), note: oneNote(one.vibe) } } },
-        { name: T('Asking about a gap', 'Eksik bilgiyi sormak'), what: T('A fact the work needs is missing from the issue. Does it ask before it writes code?', 'İşin gerektirdiği bir bilgi eksik. Kod yazmadan önce soruyor mu?'),
-          values: { tool: { v: share(count(gap.tool, asked), gap.tool.length), note: of(count(gap.tool, asked), gap.tool.length) }, vibe: { v: share(count(gap.vibe, asked), gap.vibe.length), note: of(count(gap.vibe, asked), gap.vibe.length) } } },
+        { name: T(`${l.n} connected tasks`, `Birbirine bağlı ${l.n} görev`), what: T(`Features of one app that build on each other. How many pass hidden tests in the finished app${latest ? ", in each side's latest run" : ''}?`, `Aynı uygulamada birbirinin üzerine kurulan özellikler. ${latest ? 'Her tarafın son denemesinde bitmiş' : 'Bitmiş'} uygulamada kaçı gizli testleri geçiyor?`),
+          values: { tool: { v: share(l.solvedOnMain, l.n), count: of(l.solvedOnMain, l.n) }, vibe: { v: share(v.solvedOnMain, v.n), count: of(v.solvedOnMain, v.n) } } },
+        { name: T(`${one.tasks.length} separate tasks`, `Birbirinden bağımsız ${one.tasks.length} görev`), what: T(`Changes to an app that already works, one at a time. How many pass hidden tests?${waits.en}`, `Zaten çalışan bir uygulamada tek seferde bir değişiklik. Kaçı gizli testleri geçiyor?${waits.tr}`),
+          values: { tool: { v: share(right(one.tool), one.tool.length), count: of(right(one.tool), one.tool.length) }, vibe: { v: share(right(one.vibe), one.vibe.length), count: of(right(one.vibe), one.vibe.length) } } },
+        { name: T('Asking when a task is unclear', 'Belirsiz görevde soru sormak'), what: T(`${gap.tasks.length} tasks that leave something out or contradict themselves${each ? `, given ${each} times each` : ''}. Does the tool ask before it writes code?`, `Bir bilgisi eksik ya da kendisiyle çelişen ${gap.tasks.length} görev${each ? `, her biri ${each} kez verildi` : ''}. Araç kod yazmadan önce soruyor mu?`),
+          values: { tool: { v: share(count(gap.tool, asked), gap.tool.length), count: of(count(gap.tool, asked), gap.tool.length) }, vibe: { v: share(count(gap.vibe, asked), gap.vibe.length), count: of(count(gap.vibe, asked), gap.vibe.length) } } },
       ],
     },
     sections: [
-      { title: T('What one person gets done', 'Bir kişi ne kadar iş çıkarıyor'),
-        note: T(
-          `Worked out from the delivery, not measured: how many issues an hour of one person's attention gets done right. The table below is a whole day, of whose ${DAY_HOURS} hours a person is taken to give ${HUMAN.typical.hours} hours of attention. ${short}'s day ends at what one machine finishes; vibe coding goes on until that attention is used up.`,
-          `Ölçüm değil, teslimden hesap: bir kişinin bir saatlik ilgisiyle biten doğru iş. Alttaki tablo tam bir gün; ${DAY_HOURS} saatin ${HUMAN.typical.hours} saatinde kişinin dikkatini verebildiği varsayılıyor. ${short} tarafında gün, bir makinenin bitirebildiği işte biter; vibe coding o dikkat tükenene kadar sürer.`),
+      { title: T('Checks on the finished app', 'Bitmiş uygulamanın kontrolü'), note: T('Everywhere on this page, right means that the hidden tests pass. Neither side could see them, and what a tool says of its own work does not count.', 'Bu sayfanın her yerinde doğru, gizli testlerin geçmesi demek. Bu testleri iki taraf da göremedi; aracın kendi işi için söylediği sayılmıyor.'), charts: [], rows: [
+        ...(l.journeys && v.journeys ? [more(T('User journeys that work from start to finish', 'Baştan sona çalışan kullanıcı akışı'), l.journeys.worked, v.journeys.worked, l.journeys.of, T(`each uses several of the ${l.n} connected tasks`, `her akış, birbirine bağlı ${l.n} görevden birkaçını birlikte kullanıyor`))] : []),
+        row(T('Tests the project already had', 'Projede önceden var olan testler'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
+      ] },
+      { title: T('What one person gets done', 'Bir kişi kaç görev bitirebiliyor'),
+        note: T(`An estimate; nobody was timed. It takes everything the person had to read, click and write for the ${l.n} connected tasks at average human speed.`, `Bu bir tahmin, kimsenin süresi ölçülmedi. Birbirine bağlı ${l.n} görev için kişinin okuması, tıklaması ve yazması gereken her şey ortalama bir insan hızıyla hesaplandı.`),
         measures: [
-          perHour(T('Issues done right in an hour of attention', 'Bir saatlik ilgiyle biten doğru iş'), T('The person does what they did in the delivery and no more.', 'Kişi teslimde ne yaptıysa yalnızca onu yapar.'), plain, {}),
-          perHour(T('The same, when the person tries every result', 'Aynısı, kişi her sonucu kendisi denerse'), T('Every finished issue is opened and tried once.', 'Biten her iş bir kez açılıp denenir.'), tried, { tried: true }),
+          perHour(T("Tasks done right in an hour of the person's attention", 'Kişinin bir saatiyle doğru biten görev'), asking[0].looks ? T('The person does only what they did when it was measured.', 'Kişi, ölçüm sırasında ne yaptıysa yalnızca onu yapıyor.') : T(`With ${short} the person does not check the results. With vibe coding they check as they go.`, `${short} kullanan kişi sonuçları kontrol etmiyor. Vibe coding yapan kişi her adımda kendisi kontrol ediyor.`), plain, {}),
+          perHour(T('Tasks done right in that hour if the person checks every result', 'Kişi her sonucu kendisi kontrol ederse, o bir saatte doğru biten görev'), T(`Each task ${short} finishes is also tried once in the app. For vibe coding nothing changes.`, `${short} ile biten her görev uygulamada bir kez de elle deneniyor. Vibe coding'de bir şey değişmiyor.`), tried, { tried: true }),
         ],
         rows: [
-          less(T('Attention a day', 'Günlük ilgi'), plain[0].attention, plain[1].attention, minutes),
-          row(T('Issues done right with it', 'Bu ilgiyle biten doğru iş'), daily(plain[0].issues - unseen[0]), daily(plain[1].issues - unseen[1])),
-          less(T('Left wrong that day when nobody tries the results', 'Kimse denemezse o günden yanlış kalan iş'), unseen[0], unseen[1], daily, T(`at the share right in every delivery under its rule: ${pooled[0].right} of ${pooled[0].n}, and ${pooled[1].right} of ${pooled[1].n}`, `aynı kuralla yapılan bütün teslimlerdeki doğruluk oranıyla: ${pooled[0].right} / ${pooled[0].n} ve ${pooled[1].right} / ${pooled[1].n}`)),
-          less(T('Attention one issue takes', 'Bir işin istediği ilgi'), plain[0].each, plain[1].each, minutes),
-          less(T('The same, the result tried', 'Aynısı, sonuç denenerek'), tried[0].each, tried[1].each, minutes),
-          less(T('The same, the issue written by hand too', 'Aynısı, işin metni de elle yazılarak'), written[0].each, written[1].each, minutes),
-          row(T('Issues done right in an hour of attention, from a slow to a quick person', 'Bir saatlik ilgiyle biten doğru iş, yavaş ve hızlı bir kişiyle'), upTo(0), upTo(1), { sub: between }),
+          row(T(`Tasks done right in a working day of ${DAY_HOURS} hours`, `${DAY_HOURS} saatlik bir günde doğru biten görev`), daily(plain[0].issues - unseen[0]), daily(plain[1].issues - unseen[1]), { sub: T(`${short} stops when its one computer has worked ${DAY_HOURS} hours. Vibe coding stops when the person has given ${HUMAN.typical.hours} hours of full attention, which is what we assume a person can give in a day.`, `${short}, tek bilgisayarın ${DAY_HOURS} saatlik çalışmasıyla sınırlı. Vibe coding ise kişinin bir günde verebileceği ${HUMAN.typical.hours} saatlik tam dikkatle sınırlı; bu ${HUMAN.typical.hours} saat bizim varsayımımız.`) }),
+          less(T('Attention the person gives for that', 'Bunun için kişinin ayırdığı süre'), plain[0].attention, plain[1].attention, minutes),
+          less(T('Tasks finished wrong that day', 'O gün yanlış biten görev'), unseen[0], unseen[1], daily, T(`Out of ${say(daily(plain[0].issues), 'en')} and ${say(daily(plain[1].issues), 'en')} finished. Counted over every run under the current rules, not the latest alone: ${short} got ${pooled[0].right} of ${pooled[0].n} tasks right, vibe coding ${pooled[1].right} of ${pooled[1].n}.`, `Biten ${say(daily(plain[0].issues), 'tr')} ve ${say(daily(plain[1].issues), 'tr')} görevden. Yalnızca son deneme değil, bugünkü kurallarla yapılan bütün denemeler sayıldı: ${short} ${pooled[0].n} görevin ${pooled[0].right} tanesini, vibe coding ${pooled[1].n} görevin ${pooled[1].right} tanesini doğru yaptı.`)),
+          row(T('Attention per task if the person also writes its text by hand', 'Kişi görevin metnini de elle yazarsa görev başına süresi'), minutes(written[0].each), minutes(written[1].each), { sub: T(`Every other figure takes the text as already there. Writing it takes about ${say(writes, 'en')} on either side; every result is checked here.`, `Diğer bütün rakamlar metni hazır sayıyor. Metni yazmak iki tarafta da yaklaşık ${say(writes, 'tr')} sürüyor; burada her sonuç kontrol ediliyor.`) }),
         ] },
-      { title: T('What it asks of the person', 'Kişiden ne istiyor'), note: T('Waiting is not counted: both sides can notify the person.', 'Beklemek sayılmaz: iki taraf da kişiye bildirim verebilir.'), measures: [
-        measure('steps', times, T('Times they step in', 'Kaç kez devreye giriyor'), T('less often', 'daha az'), { what: T('Handing over, answering, trying the app.', 'İş vermek, cevaplamak, uygulamayı denemek.') }),
-        measure('works', working, T('Working time', 'Çalıştığı süre'), T('needs less', 'daha az istiyor'), { what: T("A model plays the person; a real person's time would differ.", 'Kişiyi bir model oynuyor; gerçek bir insanın süresi farklı olur.'), zero: T('none needed', 'gerekmedi') }),
+      { title: T('What it asks of the person', 'Kişiye düşen iş'), note: T('Waiting is not counted, because both sides can notify the person when they are needed.', 'Bekleme süresi sayılmıyor, çünkü iki taraf da kişiye ihtiyaç olunca bildirim gönderebiliyor.'), measures: [
+        measure('steps', times, T('How often the person steps in', 'Kişi kaç kez devreye giriyor'), T('less often with {name}', '{name} ile daha az'), { what: T('To give a task, answer a question or try the app.', 'Görev vermek, soru cevaplamak ya da uygulamayı denemek için.') }),
+        { name: T(`Attention for the ${l.n} tasks, estimated`, `Kişinin ${l.n} göreve ayırdığı süre, tahmini`), what: T(`Reading, clicking and writing at average human speed. The second pair adds a check of every result ${short} delivers.`, `Ortalama bir insan hızıyla okumak, tıklamak ve yazmak. İkinci karşılaştırmada ${short} ile biten her sonuç da kontrol ediliyor.`), rough: true, better: T('less with {name}', '{name} ile daha az'), rows: [
+          own(together, plain, {}), own(T('with checks', 'kontrol dahil'), tried, { tried: true }),
+        ] },
       ] },
-      { title: T('Time and cost', 'Süre ve maliyet'), note: T('As measured, with no score: neither has a reference that does not depend on the other side.', 'Ölçüldüğü gibi, skorsuz: ikisinin de karşı taraftan bağımsız bir referansı yok.'), measures: [
-        measure('done', minutes, T('Until the work is done', 'İşin bitme süresi'), T('is faster', 'daha hızlı')),
-        measure('cost', money, T('Cost', 'Maliyet'), T('is cheaper', 'daha ucuz'), { what: T("The tool's own use at list price.", 'Aracın liste fiyatıyla kendi kullanımı.') }),
+      { title: T('Time and cost', 'Süre ve maliyet'), note: T(`For the ${l.n} connected tasks together, and for one of the ${one.tasks.length} separate tasks on average.`, `Birbirine bağlı ${l.n} görevin tamamı ve bağımsız ${one.tasks.length} görevin ortalaması için.`), measures: [
+        measure('done', minutes, T('Time', 'Süre'), T('faster with {name}', '{name} ile daha hızlı'), { what: T('Until the finished result, with an AI model in the place of the person. A real person reads and clicks more slowly, so with one it takes longer.', 'Bitmiş sonuca kadar; kişinin yerinde bir yapay zekâ modeli vardı. Gerçek bir kişi daha yavaş okuyup tıkladığı için onunla daha uzun sürer.') }),
+        measure('cost', money, T('Cost', 'Maliyet'), T('cheaper with {name}', '{name} ile daha ucuz'), { what: T(`The use of Claude at list price. What ${short} itself costs is not included.`, `Claude kullanımının liste fiyatı. ${short} ücreti dahil değil.`) }),
       ] },
-      { title: T('Delivered right', 'Doğru teslim edilen'), note: T('Right means that hidden tests pass, not that the tool said it was done.', 'Doğru, aracın "bitti" demesi değil, gizli testlerin geçmesidir.'), charts: [], rows: [
-        more(T(`Issues right, of ${l.n}`, `Doğru iş, ${l.n} işte`), l.solvedOnMain, v.solvedOnMain, l.n),
-        ...(l.journeys && v.journeys ? [more(T('Ways through the app that work', 'Uygulamada çalışan yolculuk'), l.journeys.worked, v.journeys.worked, l.journeys.of, T("a user's task that crosses several issues", 'birkaç işi birden kullanan bir kullanıcı adımı'))] : []),
-        row(T('Tests the project already had', 'Projenin eski testleri'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
-        more(T('One issue at a time, right', 'Tek tek verilen iş, doğru'), right(one.tool), right(one.vibe), one.tool.length),
-      ] },
-      { title: T('The gaps, one by one', 'Eksik bilgiler, tek tek'), note: T('How many attempts asked about it before writing code.', 'Kaç denemede kod yazmadan önce soruldu.'), charts: [], rows: gap.tasks.map((t) => {
+      { title: T('The unclear tasks, one by one', 'Belirsiz görevler, tek tek'), note: T('What was missing or unclear, and how many times the tool asked before it wrote code.', 'Eksik ya da belirsiz olan bilgi ve aracın kod yazmadan önce kaç kez soru sorduğu.'), charts: [], rows: gap.tasks.map((t) => {
         const [a, b] = [gap.at(t, arm), gap.at(t, VIBE)];
         return more(spec.gapNames?.[t] ?? gap.title(t), count(a, asked), count(b, asked), a.length);
       }) },
     ],
     notes: [
-      T('A model plays the person and tries an app much faster than anyone would, so how often they step in says more than how long they work. Its own cost is left out.', 'Kişiyi bir model oynuyor ve uygulamayı bir insandan çok daha hızlı deniyor; bu yüzden kaç kez devreye girdiği, ne kadar çalıştığından daha çok şey söyler. Bu modelin kendi maliyeti sayılmadı.'),
-      T('Writing the text of an issue is counted only in the row that says so.', 'İşin metnini yazmak yalnızca bunu söyleyen satırda sayıldı.'),
+      T('The AI model that played the person is the same on both sides. Its own cost is not included.', 'Kişiyi canlandıran yapay zekâ modeli iki tarafta da aynı. Bu modelin maliyeti dahil değil.'),
+      T(`The estimates take an average person. With a slower or a faster one, an hour of attention gets ${say(upTo(0), 'en')} tasks done right with ${short} and ${say(upTo(1), 'en')} with vibe coding.`, `Tahminler ortalama bir kişiye göre. Daha yavaş ya da daha hızlı bir kişinin bir saatiyle doğru biten görev: ${short} ile ${say(upTo(0), 'tr')}, vibe coding ile ${say(upTo(1), 'tr')}.`),
       ...(spec.notes ?? []),
     ],
     ...(spec.footer ? { footer: spec.footer } : {}),
