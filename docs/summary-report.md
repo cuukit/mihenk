@@ -51,6 +51,7 @@ is the task set the runs used, from the folder of the runs: the length of its is
 |---|---|
 | The scores | the connected tasks of the app delivery, separate tasks in an app that already works, asking when a task is unclear |
 | Checks on the finished app | user journeys that work from start to finish, the connected tasks right over all runs, the tests the project already had |
+| What the same attention gets done | a line per side: minutes of the person's attention against tasks done right, through the delivery, with the tool's results unchecked and checked |
 | What it asks of the person | how often they step in, and their attention for the connected tasks at average human speed (below, "The person's attention"); waiting is not counted |
 | Time and cost | from giving the work to the finished result, what the model's use cost |
 | The unclear tasks, one by one | how many times the tool asked before writing code |
@@ -99,6 +100,10 @@ What it holds to:
 A person's attention is what runs out first, and the two sides spend very different amounts
 of it on the same work: minutes for the connected tasks, side by side.
 
+The `reach` chart sets the two sides beside each other over the same minutes, which end
+where the slower side's own delivery ends. It says it is the person's time and not the
+clock, and how long the tool itself would need on one computer.
+
 **It is not made into tasks a day or an hour.** Independent checks of an earlier version
 that did so found that no record here carries such a figure. It rests on the hours a person
 gives and on a queue of ready tasks that never empties, both assumed; the tool's side rests
@@ -145,7 +150,7 @@ Where the two sides do not differ the same way round with each of them, the page
 | `title`, `subtitle` | The header. |
 | `labels` | Only to replace the page's own fixed words, which it has in English and Turkish: `theme`, `language`, `system`, `light`, `dark`, `repeats`, `interval`, `none`. |
 | `verdict` | One sentence under the header: what the figures do and do not allow. State it when they are not public figures. |
-| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. |
+| `series` | The columns, at most four: `id`, `name`, `sub`, `short` (the row label in charts). Their order fixes their colours; keep an entity at the same place across reports. `paint` names the colour instead: `["claude"]` is Claude's orange, `["lonca", "claude"]` Lonca's violet with orange stripes, for a tool that works through Claude. |
 | `stone` | The scores, drawn on the stone: `series` (which ids, in order; two read best) and `rows`, each `name`, `what` (one plain sentence: what is handed over and what is asked of the tool) and `values` per series id: `v` from 0 to 100, `lo` and `hi` when a range was measured, `range` (what the range is, when it is not a 95% interval), `count` (shown under the share: "8 of 8"), `note` (in the tooltip). `v: null` is drawn as not measured. |
 | `sections` | Each has `title`, `note`, and any of `measures`, `charts` and `rows`. |
 | `notes`, `footer` | What a reader needs to read the figures. |
@@ -186,6 +191,11 @@ Every chart has `type`, `title`, `subtitle` and `data`; `max` fixes the scale an
 | `interval` | per series `v`, and `lo` and `hi` when an interval was measured | a task score with its interval |
 | `segments` | `kinds` (`id`, `name`, `tone`: `good`, `critical`, `warning`, `neutral`) and per series `parts` (`kind`, `v`) | how attempts ended |
 | `trend` | `series` (whose colour), and points `name`, `v`, `label` in order | one tool over its versions |
+| `reach` | `x` (the name of the horizontal axis), `unit`, and lines, each a series `id`, a `label` and `at`: the one point that was delivered, `[minutes, tasks]` | how much the same attention gets done |
+
+A `reach` line starts at nothing and goes through its point: solid up to it, dashed where the
+rate is carried on, to the point of the side that needed the most. A file gives the point
+only, so it cannot draw a line nobody delivered. One series may have several lines.
 
 A series with `v: null` is drawn as "—": it was not measured. Say in the subtitle
 which direction is better when it is the lower one.

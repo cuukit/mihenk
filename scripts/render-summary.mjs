@@ -7,7 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PLACEHOLDER = '/*MIHENK_REPORT_DATA*/null';
-const CHART_TYPES = ['bars', 'interval', 'segments', 'trend'];
+const CHART_TYPES = ['bars', 'interval', 'segments', 'trend', 'reach'];
+const PAINTS = ['lonca', 'claude'];
 
 /** What is wrong with the data, as sentences; empty when it can be rendered. */
 export function problems(data) {
@@ -37,6 +38,7 @@ export function problems(data) {
     else if (langs?.includes(s.id)) out.push(`series id "${s.id}" is a language tag`);
     else if (ids.has(s.id)) out.push(`series id "${s.id}" appears twice`);
     else ids.add(s.id);
+    if (s?.paint !== undefined && !(Array.isArray(s.paint) && [1, 2].includes(s.paint.length) && s.paint.every((p) => PAINTS.includes(p)))) out.push(`series "${s.id}": paint is one or two of ${PAINTS.join(', ')}`);
   }
   // The stone draws a score as a length out of 100: a value outside that would draw a lie.
   const onScale = (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100;
@@ -72,6 +74,14 @@ export function problems(data) {
     for (const c of sec.charts ?? []) {
       if (!CHART_TYPES.includes(c.type)) out.push(`chart "${say(c.title)}": unknown type "${c.type}"`);
       if (c.type === 'trend') continue;
+      // Every line starts at nothing and goes through what was delivered: a file cannot draw another one.
+      if (c.type === 'reach') {
+        if (!c.data?.length || !text(c.x) || !text(c.unit)) out.push(`chart "${say(c.title)}": it needs data, the name of its axis and a unit`);
+        for (const d of c.data ?? []) {
+          if (!text(d.label)) out.push(`chart "${say(c.title)}": a line needs a label`);
+          if (!(Array.isArray(d.at) && d.at.length === 2 && d.at.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0))) out.push(`chart "${say(c.title)}": a line goes through one point, two numbers above zero`);
+        }
+      }
       for (const d of c.data ?? []) if (!ids.has(d.id)) out.push(`chart "${say(c.title)}": "${d.id}" is not a series`);
     }
     for (const r of sec.rows ?? []) {

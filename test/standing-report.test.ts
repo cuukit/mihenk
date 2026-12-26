@@ -72,7 +72,7 @@ describe('the standing report', () => {
     const data = build(spec(), root);
 
     expect(data.stone.rows.map((r: any) => r.name.en)).toEqual(['8 connected tasks', '1 separate tasks', 'Asking when a task is unclear']);
-    expect(data.sections.map((s: any) => s.title.en)).toEqual(['Checks on the finished app', 'What it asks of the person', 'Time and cost', 'The unclear tasks, one by one']);
+    expect(data.sections.map((s: any) => s.title.en)).toEqual(['What the same attention gets done', 'Checks on the finished app', 'What it asks of the person', 'Time and cost', 'The unclear tasks, one by one']);
     expect(problems(data)).toEqual([]);
     expect(render(readFileSync(new URL('../templates/summary-report.html', import.meta.url), 'utf8'), data)).toContain('Tool X 1.0');
   });
@@ -174,6 +174,30 @@ describe('the standing report', () => {
 
     expect(measureOf(data, 'Time').rows[0].values.tool.v).toBe(60);
     expect(measureOf(data, 'Cost').rows[0].values.tool.v).toBe(20);
+  });
+
+  it('draws how many tasks the same attention gets done, each line through what was delivered', () => {
+    delivery('20260101-worse', 'tool-x', { startedAt: '2026-01-01T10:00:00.000Z', solvedOnMain: 6 });
+    const data = build(spec({ delivery: { tool: ['20260102-new', '20260101-worse'], vibe: ['20260101-vibe'] } }), root);
+    const section = data.sections[0]; const [chart] = section.charts;
+    const own = measureOf(data, ATTENTION);
+
+    expect(section.title.en).toBe('What the same attention gets done');
+    expect(chart.data.map((d: any) => [d.id, d.label.en])).toEqual([['tool', 'Tool X 1.0, results not checked'], ['tool', 'Tool X 1.0, every result checked'], ['vibe', 'vibe coding']]);
+    // 14 of 16 right over both runs: the wrong ones are not counted as work done.
+    expect(chart.data.map((d: any) => d.at[1])).toEqual([7, 7, 8]);
+    expect(chart.data[0].at[0]).toBeCloseTo(own.rows[0].values.tool.v);
+    expect(chart.data[1].at[0]).toBeCloseTo(own.rows[1].values.tool.v);
+    expect(chart.data[2].at[0]).toBeCloseTo(own.rows[0].values.vibe.v);
+    expect(section.note.en).toMatch(/not the clock: Tool X 1\.0 works on by itself, and on one computer would need about \d+ hours?/);
+    expect(problems(data)).toEqual([]);
+  });
+
+  it("wears the tool's paint with Claude's over it, and vibe coding Claude's own", () => {
+    const paints = (d: any): unknown[] => d.series.map((x: any) => x.paint);
+
+    expect(paints(build(spec({ tool: { arm: 'tool-x', name: 'Tool X 1.0', paint: ['lonca', 'claude'] } }), root))).toEqual([['lonca', 'claude'], ['claude']]);
+    expect(paints(build(spec(), root))).toEqual([undefined, ['claude']]);
   });
 
   it('has no such row where the newest runs are the only ones', () => {

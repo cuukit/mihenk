@@ -269,6 +269,29 @@ export function build(spec, root) {
   // How often each unclear task was given, where that is one number for all of them.
   const given = [...new Set(gap.tasks.map((t) => gap.at(t, arm).length))];
   const each = given.length === 1 ? given[0] : null;
+  /**
+   * What the same attention gets done: a line per side through what it delivered, up to the
+   * attention the side that needs more gave to it. Only right tasks count, by the share over
+   * every run, so a side that is not checked carries its wrong ones.
+   */
+  const rightOf = pooled.map((p) => (l.n * p.right) / p.n);
+  const upToMinutes = Math.max(...plain, ...tried) * l.n;
+  const atEnd = upToMinutes / plain[0];
+  const hours = Math.max(1, Math.round((big[0].done * atEnd) / l.n / 60));
+  const reachLine = (id, label, min) => ({ id, label, at: [min * l.n, rightOf[id === 'tool' ? 0 : 1]] });
+  const name = spec.tool.short ?? spec.tool.name;
+  const sameTime = {
+    title: T('What the same attention gets done', 'Aynı süreyi ayıran kişi kaç görev bitiriyor'),
+    note: T(`An estimate. The dots are where the ${l.n} connected tasks were delivered; the dashed lines carry the same rate on, as long as tasks of this kind are ready. Only tasks done right count. The horizontal axis is the time the person gives, not the clock: ${name} works on by itself, and on one computer would need about ${hours} ${hours === 1 ? 'hour' : 'hours'} to reach the end of its top line.`, `Tahmin. Noktalar, birbirine bağlı ${l.n} görevin teslim edildiği yer; kesikli çizgiler, sırada bu türden hazır görev oldukça aynı hız sürerse ne olacağını gösteriyor. Yalnızca doğru biten görevler sayılıyor. Yatay eksen kişinin ayırdığı süre, geçen toplam süre değil: ${name} kendi başına çalışmayı sürdürüyor ve en üstteki çizginin sonuna varması tek bilgisayarda yaklaşık ${hours} saat alıyor.`),
+    charts: [{
+      type: 'reach', title: T('Tasks done right', 'Doğru biten görev sayısı'), unit: T('min', 'dk'), x: T("Minutes of the person's attention", 'Kişinin ayırdığı süre (dakika)'),
+      data: [
+        reachLine('tool', T(`${name}, results not checked`, `${name}, sonuçlar kontrol edilmezse`), plain[0]),
+        ...(looked ? [] : [reachLine('tool', T(`${name}, every result checked`, `${name}, her sonuç kontrol edilirse`), tried[0])]),
+        reachLine('vibe', same('vibe coding'), plain[1]),
+      ],
+    }],
+  };
   const writes = minutes(Math.round(written[0] - tried[0]));
   const latest = mine.length + theirs.length > 2;
   const share = (a, n) => Math.round((100 * a) / n);
@@ -288,8 +311,8 @@ export function build(spec, root) {
     subtitle: spec.subtitle ? T(`${spec.date}. ${say(spec.subtitle, 'en')}`, `${spec.date}. ${say(spec.subtitle, 'tr')}`) : spec.date,
     verdict: spec.verdict,
     series: [
-      { id: 'tool', name: spec.tool.name, ...(spec.tool.sub ? { sub: spec.tool.sub } : {}), short: spec.tool.short ?? spec.tool.name },
-      { id: 'vibe', name: 'Claude vibe coding', sub: T('the person works with Claude Code in one session, tries the app after each step and says what is wrong', 'kişi tek bir oturumda Claude Code ile çalışır, her adımda uygulamayı dener ve neyin yanlış olduğunu söyler'), short: 'vibe coding' },
+      { id: 'tool', name: spec.tool.name, ...(spec.tool.paint ? { paint: spec.tool.paint } : {}), ...(spec.tool.sub ? { sub: spec.tool.sub } : {}), short: spec.tool.short ?? spec.tool.name },
+      { id: 'vibe', name: 'Claude vibe coding', paint: ['claude'], sub: T('the person works with Claude Code in one session, tries the app after each step and says what is wrong', 'kişi tek bir oturumda Claude Code ile çalışır, her adımda uygulamayı dener ve neyin yanlış olduğunu söyler'), short: 'vibe coding' },
     ],
     // Only what has a reference of its own is a score: the hidden tests, and the fact that is known to be missing.
     stone: {
@@ -304,6 +327,7 @@ export function build(spec, root) {
       ],
     },
     sections: [
+      sameTime,
       { title: T('Checks on the finished app', 'Bitmiş uygulamanın kontrolü'), note: T('Everywhere on this page, right means that the hidden tests pass. Neither side could see them, and what a tool says of its own work does not count.', 'Bu sayfanın her yerinde doğru, gizli testlerin geçmesi demek. Bu testleri iki taraf da göremedi; aracın kendi işi için söylediği sayılmıyor.'), charts: [], rows: [
         ...(l.journeys && v.journeys ? [more(T('User journeys that work from start to finish', 'Baştan sona çalışan kullanıcı akışı'), l.journeys.worked, v.journeys.worked, l.journeys.of, T(`each uses several of the ${l.n} connected tasks`, `her akış, birbirine bağlı ${l.n} görevden birkaçını birlikte kullanıyor`))] : []),
         ...(latest ? [row(T(`The ${l.n} connected tasks, all runs together`, `Birbirine bağlı ${l.n} görev, bütün denemeler birlikte`), of(pooled[0].right, pooled[0].n), of(pooled[1].right, pooled[1].n), { sub: T(`tasks right in every run under the same rules, whatever the model setting: ${pooled[0].runs} runs with ${short}, ${pooled[1].runs} with vibe coding`, `model ayarı ne olursa olsun, aynı kurallarla yapılan bütün denemelerin toplamı (deneme sayısı: ${short} ${pooled[0].runs}, vibe coding ${pooled[1].runs})`), best: pooled[0].right * pooled[1].n === pooled[1].right * pooled[0].n ? undefined : [pooled[0].right * pooled[1].n > pooled[1].right * pooled[0].n ? 'tool' : 'vibe'] })] : []),
