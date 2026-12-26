@@ -171,13 +171,14 @@ describe('the standing report', () => {
     expect(() => build(spec(), root)).toThrow(/what the person had to read/);
   });
 
-  it('shows the newest delivery, not the best, and every earlier one below it', () => {
+  it('shows the newest delivery alone, not the best, and still counts the others in the share left wrong', () => {
     delivery('20260103-newer', 'tool-x', { startedAt: '2026-01-03T10:00:00.000Z', solvedOnMain: 6, mainGreen: false });
 
     const data = build(spec({ delivery: { tool: ['20260102-new', '20260103-newer'], vibe: ['20260101-vibe'] } }), root);
 
-    expect(data.stone.rows[0].values.tool).toMatchObject({ v: 75, note: { en: '6 of 8; before it 8 of 8' } });
-    expect(rowOf(data, 'An earlier delivery, 2026-01-02').values.tool.en).toBe('8 of 8');
+    expect(data.stone.rows[0].values.tool).toMatchObject({ v: 75, note: { en: '6 of 8; the newest delivery' } });
+    expect(rows(data).filter((r) => /delivery, \d{4}/.test(r.label.en))).toEqual([]);
+    expect(rowOf(data, 'Left wrong a day when nobody tries the results').sub.en).toContain('14 of 16');
   });
 
   it('a question put over work of its own is not asking about the gap', () => {

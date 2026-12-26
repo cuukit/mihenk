@@ -82,9 +82,6 @@ function deliveries(root, ids, arm) {
   return out.sort((a, b) => Date.parse(b.d.startedAt) - Date.parse(a.d.startedAt));
 }
 
-/** The day a run began where it ran: its id starts with it. */
-const dayOf = (x) => (/^\d{8}-/.test(x.id) ? x.id.replace(/^(\d{4})(\d{2})(\d{2}).*/, '$1-$2-$3') : x.d.startedAt.slice(0, 10));
-
 /** Finished deliveries of the same batch the report file does not name: a result left out has to be a choice someone sees. */
 export function leftOut(spec, root) {
   const named = new Set([...spec.delivery.tool, ...spec.delivery.vibe]);
@@ -264,19 +261,9 @@ export function build(spec, root) {
   const upTo = (key, i) => { const [a, b] = ends({}).map((x) => Math.round(x[i][key])).sort((x, y) => x - y); return a === b ? same(`${a}`) : T(`${a} to ${b}`, `${a}–${b}`); };
   const between = T(`${HUMAN.slow.hours} to ${HUMAN.quick.hours} hours of attention a day, ${HUMAN.quick.stepSeconds} to ${HUMAN.slow.stepSeconds} seconds a step on the screen`, `günde ${HUMAN.slow.hours}–${comma(String(HUMAN.quick.hours))} saat dikkat, ekranda adım başına ${HUMAN.quick.stepSeconds}–${HUMAN.slow.stepSeconds} saniye`);
   const share = (a, n) => Math.round((1000 * a) / n) / 10;
-  const before = (all) => all.slice(1).map((x) => x.d.solvedOnMain);
-  const deliveryNote = (all) => {
-    const [d, rest] = [all[0].d, before(all)];
-    if (!rest.length) return T(`${d.solvedOnMain} of ${d.n}, 1 delivery`, `${d.n} işte ${d.solvedOnMain}, 1 teslim`);
-    return T(`${d.solvedOnMain} of ${d.n}; before it ${rest.map((x) => `${x} of ${d.n}`).join(', ')}`, `${d.n} işte ${d.solvedOnMain}; öncekiler ${rest.map((x) => `${x} / ${d.n}`).join(', ')}`);
-  };
+  // The others the file names are not shown; they still count in the share left wrong, and the note says which one this is.
+  const deliveryNote = (all) => join2([T(`${all[0].d.solvedOnMain} of ${all[0].d.n}`, `${all[0].d.n} işte ${all[0].d.solvedOnMain}`), all.length > 1 ? T('the newest delivery', 'son teslim') : T('1 delivery', '1 teslim')]);
   const oneNote = (as) => join2([T(`${right(as)} of ${as.length}`, `${as.length} denemede ${right(as)}`), ...(one.waiting ? [T(`${one.waiting} tasks still to run`, `${one.waiting} görev henüz koşulmadı`)] : [])]);
-  const earlier = (all, side) => all.slice(1).map((x) => {
-    const says = spec.runNotes?.[x.id];
-    const facts = [...(says ? [says] : x.setting ? [same(x.setting)] : []), ...(x.d.mainGreen ? [] : [T('old tests broke', 'eski testler kırıldı')]), minutes(tookDelivery(x.d).done), money(x.d.cost.totalUsd)];
-    const cells = side === 'tool' ? [of(x.d.solvedOnMain, x.d.n), '–'] : ['–', of(x.d.solvedOnMain, x.d.n)];
-    return row(T(`An earlier delivery, ${dayOf(x)}`, `Önceki teslim, ${dayOf(x)}`), ...cells, { sub: join2(facts) });
-  });
   const tests = (d) => (d.mainGreen ? T('all pass', 'hepsi geçiyor') : T('some broke', 'kırılan var'));
   const issues = T(`${l.n} issues`, `${l.n} iş`);
   const short = spec.tool.short ?? spec.tool.name;
@@ -333,7 +320,6 @@ export function build(spec, root) {
         ...(l.journeys && v.journeys ? [more(T('Ways through the app that work', 'Uygulamada çalışan yolculuk'), l.journeys.worked, v.journeys.worked, l.journeys.of, T("a user's task that crosses several issues", 'birkaç işi birden kullanan bir kullanıcı adımı'))] : []),
         row(T('Tests the project already had', 'Projenin eski testleri'), tests(l), tests(v), { best: l.mainGreen === v.mainGreen ? undefined : [l.mainGreen ? 'tool' : 'vibe'] }),
         more(T('One issue at a time, right', 'Tek tek verilen iş, doğru'), right(one.tool), right(one.vibe), one.tool.length),
-        ...earlier(mine, 'tool'), ...earlier(theirs, 'vibe'),
       ] },
       { title: T('The gaps, one by one', 'Eksik bilgiler, tek tek'), note: T('How many attempts asked about it before writing code.', 'Kaç denemede kod yazmadan önce soruldu.'), charts: [], rows: gap.tasks.map((t) => {
         const [a, b] = [gap.at(t, arm), gap.at(t, VIBE)];

@@ -36,7 +36,6 @@ node scripts/standing-report.mjs runs/reports/tool-1.0.report.json out.html
   "app": ["<run id>"],
   "gaps": ["<run id>"],
   "gapNames": { "<task id>": { "en": "What counts as a sale", "tr": "…" } },
-  "runNotes": { "<run id>": { "en": "what was different in this delivery", "tr": "…" } },
   "verdict": { "en": "One or two sentences, written after reading the figures.", "tr": "…" },
   "notes": [{ "en": "What a reader needs to know about these runs.", "tr": "…" }]
 }
@@ -52,7 +51,7 @@ is the task set the runs used, from the folder of the runs: the length of its is
 | Attention a day, per person | how much of a person's attention one working day takes on each side, and the work it covers, worked out from the newest delivery (below, "Attention a day") |
 | What it asks of the person | how often they step in, how long they work; waiting is not counted |
 | Time and cost | until the work is done, what the tool spent |
-| Delivered right | issues right, ways through the app, the project's old tests, single issues right, every earlier delivery |
+| Delivered right | issues right, ways through the app, the project's old tests, single issues right |
 | The gaps, one by one | attempts that asked before writing code |
 
 What it holds to:
@@ -65,9 +64,9 @@ What it holds to:
   neither the day nor what a person is taken to give, and the figure carries every
   weakness of the one delivery it is worked out from.
 - **Right, not merged.** Every "right" is the hidden tests' word, never the tool's.
-- **The newest delivery is shown, not the best.** The earlier ones named in the file stand
-  below it, and the command names every finished delivery of the same batch that the
-  file leaves out.
+- **The newest delivery is shown, not the best.** Name the earlier ones in the file as
+  well: they have no row of their own, but they count in the share left wrong, and the
+  command names every finished delivery of the same batch that the file leaves out.
 - **A corrected check is said out loud.** A result graded again (`mihenk regrade`,
   docs/authoring-tasks.md, "When a check turns out wrong") counts as graded the second
   time, and a note names every result that changed, on whichever side.
